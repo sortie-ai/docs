@@ -228,8 +228,8 @@ curl http://localhost:7678/api/v1/state
         "hop_ceiling": 10
       },
       "paused": false,
-      "status_text": "Retry 3 in 5m: no agent slot was free",
-      "status_text_full": "The retry came due and was not dispatched: no agent slot was free. Retry 3 in 5m."
+      "status_text": "Retry 3 in 20s: no agent slot was free",
+      "status_text_full": "The retry came due and was not dispatched: no agent slot was free. Retry 3 in 20s."
     }
   ],
   "budget_exhausted": [
@@ -485,8 +485,8 @@ curl http://localhost:7678/api/v1/state
       "agent_kind": "claude-code",
       "configured_model": "claude-sonnet-4-5",
       "dispatched_at": "2026-03-26T14:02:41Z",
-      "status_text": "Retry 3 in 5m: no agent slot was free",
-      "status_text_full": "The retry came due and was not dispatched: no agent slot was free. Retry 3 in 5m.",
+      "status_text": "Retry 3 in 20s: no agent slot was free",
+      "status_text_full": "The retry came due and was not dispatched: no agent slot was free. Retry 3 in 20s.",
       "pr_loop": {"ci_failure": {"result": "unrecorded", "continuations": 0}, "review_comments": {"result": "unrecorded", "continuations": 0}, "bot_review": {"result": "unrecorded", "continuations": 0}, "merge_conflicts": {"result": "unrecorded", "continuations": 0}, "auto_merge": {"result": "unrecorded", "continuations": 0}}
     },
     {
@@ -953,12 +953,12 @@ When a retry comes due and cannot start, Sortie puts it back with `trigger` set 
 | `retry issue fetch failed` | The tracker read of the issue failed. | Advances |
 | `reaction retry paused by an open blocking issue` | Another issue that is not yet in a terminal state blocks this one, so its reaction retry waits. | Advances |
 | `reaction retry paused by issue state` | The issue is in a state that is neither active nor the handoff state, so its reaction retry waits. | Advances |
-| `no available orchestrator slots` | No concurrency slot is free for the issue's state. | Advances |
-| `no available SSH hosts` | Every SSH host is at its session limit. | Advances |
+| `no available orchestrator slots` | No concurrency slot is free for the issue's state. | Unchanged |
+| `no available SSH hosts` | Every SSH host is at its session limit. | Unchanged |
 | `retry agent kind unavailable` | The adapter for the retry's agent kind failed to start. | Advances |
 | `retry agent settings refused` | The agent settings in force for the retry fail an error-severity check. | Advances |
 
-A retry that is rescheduled this way and advances its attempt waits the backoff delay of the new attempt number, per the [backoff formula](/reference/state-machine/#backoff-formula). A reaction retry that stays paused is eventually dropped; see the retry timer row of the [transition triggers](/reference/state-machine/#transition-triggers).
+A retry that is rescheduled this way and advances its attempt waits the backoff delay of the new attempt number, per the [backoff formula](/reference/state-machine/#backoff-formula). A retry rescheduled for want of a slot or SSH host waits one `polling.interval_ms` instead, with no backoff step, and a worker exit that frees capacity makes it due at once; see [RetryQueued → Running](/reference/state-machine/#transition-details). A reaction retry that stays paused is eventually dropped; see the retry timer row of the [transition triggers](/reference/state-machine/#transition-triggers).
 
 A retry keeps the title, link, type, labels, and state it was scheduled with. Sortie stores them with the retry and restores them at startup, so a restart serves what was served before it. A retry stored by an earlier release has none of them until the next poll whose candidates include its issue, or until the retry next fires. A read never replaces a title or link the retry already holds. The retry stores `configured_model` and `dispatched_at` the same way.
 
@@ -3028,8 +3028,8 @@ When an issue is in the retry queue rather than actively running, `status` is `"
   "issue_identifier": "MT-650",
   "issue_id": "def456",
   "status": "retrying",
-  "status_text": "Retry 3 in 5m: no agent slot was free",
-  "status_text_full": "The retry came due and was not dispatched: no agent slot was free. Retry 3 in 5m.",
+  "status_text": "Retry 3 in 20s: no agent slot was free",
+  "status_text_full": "The retry came due and was not dispatched: no agent slot was free. Retry 3 in 20s.",
   "next_outcomes": [
     {"condition": "When retry 3 comes due", "text": "Sortie dispatches a new session on stage implement if the issue is still in an active state."}
   ],
@@ -3074,8 +3074,8 @@ When an issue is in the retry queue rather than actively running, `status` is `"
       "hop_ceiling": 10
     },
     "paused": false,
-    "status_text": "Retry 3 in 5m: no agent slot was free",
-    "status_text_full": "The retry came due and was not dispatched: no agent slot was free. Retry 3 in 5m."
+    "status_text": "Retry 3 in 20s: no agent slot was free",
+    "status_text_full": "The retry came due and was not dispatched: no agent slot was free. Retry 3 in 20s."
   },
   "budget_exhausted": null,
   "parked": null,
