@@ -147,6 +147,8 @@ warning: agent.kind.deprecated: agent kind "opencode" is deprecated and will be 
 
 A running Sortie logs a warning with the message `agent kind is deprecated and will be removed in a later release`, carrying the kind and its replacement as attributes. Both name `agent-client-protocol`, and the conversion above ends them. See the [CLI reference](/reference/cli/) for the check value and how often the warning repeats.
 
+When a later release removes the kind, a workflow that still names it keeps running for one more release, converted onto `agent-client-protocol` with `opencode acp`. The conversion carries the settings of the `opencode` block, except where `agent-client-protocol` is already the default kind and a rule still names `opencode`. The [workflow reference](/reference/workflow-config/#opencode) describes that case.
+
 ## Verify the first run
 
 Start Sortie and watch the first dispatch. The first session logs:
