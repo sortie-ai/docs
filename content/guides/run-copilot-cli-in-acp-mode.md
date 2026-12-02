@@ -7,7 +7,7 @@ date: 2026-11-04
 weight: 157
 url: /guides/run-copilot-cli-in-acp-mode/
 ---
-ACP mode is Copilot CLI's own protocol interface. Sortie drives it as the generic `agent-client-protocol` kind, launching `copilot --acp`, and keeps one Copilot CLI process open for the whole session. The older `copilot-cli` kind is deprecated: it keeps running, and `sortie validate` warns about it until the workflow names the other kind. This guide starts a Copilot CLI workflow in ACP mode and converts one that uses `copilot-cli`.
+ACP mode is Copilot CLI's own protocol interface. Sortie drives it as the generic `agent-client-protocol` kind, launching `copilot --acp`, and keeps one Copilot CLI process open for the whole session. The older `copilot-cli` kind is deprecated: it keeps running, and `sortie validate` warns about it until the workflow names the other kind. When a later release removes `copilot-cli`, a workflow that still names it keeps running for one more release, converted onto `agent-client-protocol`. Three settings do not survive that conversion, `max_autopilot_continues`, `no_custom_instructions: true` and a non-empty `mcp_config`, and [Convert each setting](#convert-each-setting) says what to do about each. The [workflow reference](/reference/workflow-config/#copilot-cli) lists what does carry over. This guide starts a Copilot CLI workflow in ACP mode and converts one that uses `copilot-cli`.
 
 Prerequisites: Copilot CLI installed and on `PATH` (`npm install -g @github/copilot`), and a working `WORKFLOW.md`.
 
