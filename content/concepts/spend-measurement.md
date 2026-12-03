@@ -13,7 +13,7 @@ Sortie never asks your provider for a bill. Every spend figure it shows is built
 
 An agent reports spend through a live source, a records source, or both, and Sortie reads them into one ledger per session.
 
-The **live source** is what the agent says while it works: the usage lines in its output stream, or the usage member of a protocol response. Claude Code and Codex report usage after each model request while the turn is still running. Copilot CLI, OpenCode, and every runtime on the `agent-client-protocol` kind report once, when the turn ends. That difference decides how quickly a limit can react, which the [limits section](#which-limits-reach-which-runs) below returns to.
+The **live source** is what the agent says while it works: the usage lines in its output stream, or the usage member of a protocol response. Claude Code and Codex report usage after each model request while the turn is still running. Copilot CLI and every runtime on the `agent-client-protocol` kind report once, when the turn ends. That difference decides how quickly a limit can react, which the [limits section](#which-limits-reach-which-runs) below returns to.
 
 The **records source** is what the agent writes to disk about itself: Claude Code's session journal, Codex's rollout file, Copilot CLI's session-state journal, OpenCode's session export, Gemini CLI's chat journal. The live stream is cheap and immediate, but it says nothing when a turn is cancelled, killed, or cut off before its usage line. The records survive that. Sortie reads them at the end of a turn the live source left unsettled, and at the start of a resumed session, so the requests that session already holds count as history and never as this run's spend. When the live source settled a turn but named no model, as on the `agent-client-protocol` kind, the records only split that settled amount by the model that served each request. That split is what lets a run under a model selector such as `auto` be priced per model.
 
@@ -60,7 +60,6 @@ The table below states, for each agent kind and each runtime on the `agent-clien
 | `claude-code` | Measured | During each turn | Session journal | Measured, journal read on the worker | US dollar amount per turn |
 | `codex` | Measured, prompt-cache writes included | During each turn | Rollout file | Measured, rollout file read on the worker | |
 | `copilot-cli` | Measured | When a turn ends | Session-state journal | Measured, journal read on the worker | Premium requests and AI credits |
-| `opencode` | Measured, subagent requests included | When a turn ends | Session export | Measured, export run on the worker | US dollar amount per request |
 | `agent-client-protocol` with Copilot CLI | Measured | When a turn ends | Session-state journal | Measured, journal read on the worker | Premium requests and AI credits |
 | `agent-client-protocol` with OpenCode | Measured, subagent requests included | When a turn ends | Session export | Measured, export run on the worker | US dollar amount per request |
 | `agent-client-protocol` with Gemini CLI | Measured on a model you name; a lower bound when Gemini CLI picks the model | When a turn ends | Chat journal | Measured, journal read on the worker | |
@@ -75,7 +74,7 @@ Gemini CLI, when its model is `auto` or left unset, makes a request to choose th
 
 The figure for an unrecognized runtime is always a lower bound because the protocol has not settled whether its usage counts are per turn or cumulative. Sortie reads them the way that can only undercount.
 
-The per-runtime mechanics live on the reference pages: [Claude Code](/reference/adapter-claude-code/), [Codex](/reference/adapter-codex/), [Copilot CLI](/reference/adapter-copilot/), [OpenCode](/reference/adapter-opencode/), the [Agent Client Protocol kind](/reference/adapter-agent-client-protocol/), [Gemini CLI on it](/reference/agent-client-protocol-gemini/), and [Kiro CLI on it](/reference/agent-client-protocol-kiro/).
+The per-runtime mechanics live on the reference pages: [Claude Code](/reference/adapter-claude-code/), [Codex](/reference/adapter-codex/), [Copilot CLI](/reference/adapter-copilot/), the [Agent Client Protocol kind](/reference/adapter-agent-client-protocol/), [Gemini CLI on it](/reference/agent-client-protocol-gemini/), [Kiro CLI on it](/reference/agent-client-protocol-kiro/), and [OpenCode on it](/reference/agent-client-protocol-opencode/).
 
 ## Which limits reach which runs
 

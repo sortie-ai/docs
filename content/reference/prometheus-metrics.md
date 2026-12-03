@@ -66,7 +66,7 @@ Monotonically increasing. Apply `rate()` or `increase()` to extract per-second o
 
 `sortie_tokens_total`, `sortie_agent_runtime_seconds_total`, and `sortie_worker_exits_total` carry a `model` label, so token use, runtime, and run outcomes can be split per model.
 
-When the agent reports how many tokens each model spent, each named model's share of a usage sample counts under that model. A model's share is how much its count grew since Sortie last credited it, and the shares never add up to more than the sample. Claude Code, Copilot CLI, OpenCode, and Gemini CLI over the Agent Client Protocol report such counts. A run that mixes models, such as a Claude Code run whose sub-agents use a different model, therefore feeds one series per model.
+When the agent reports how many tokens each model spent, each named model's share of a usage sample counts under that model. A model's share is how much its count grew since Sortie last credited it, and the shares never add up to more than the sample. Claude Code and Copilot CLI report such counts, and so do OpenCode and Gemini CLI over the Agent Client Protocol. A run that mixes models, such as a Claude Code run whose sub-agents use a different model, therefore feeds one series per model.
 
 Whatever the counts leave unclaimed, and every sample from an agent that reports no per-model counts, counts under the first of these that names a model:
 

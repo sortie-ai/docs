@@ -193,13 +193,12 @@ The worker writes `.sortie/mcp.json` for every agent kind. Getting its servers t
 | `claude-code` | A file derived from the generated one, `.sortie/claude-mcp.json`, on `--mcp-config`. See [Claude Code adapter reference](/reference/adapter-claude-code/#sorties-own-tools-and-the-mcp_config-field). | The same servers as an inline JSON document on `--mcp-config`. |
 | `copilot-cli` | A derived file, `.sortie/copilot-mcp.json`, on `--additional-mcp-config` as `@<path>`. See [Copilot CLI adapter reference](/reference/adapter-copilot/#sorties-own-tools-and-the-mcp_config-field). | The same servers as an inline JSON document on `--additional-mcp-config`. |
 | `codex` | The runtime accepts no config path, so the servers are re-expressed as configuration overrides on the app-server command line. See [Codex adapter reference](/reference/adapter-codex/#mcp). | The same overrides, sent on the SSH session's standard input instead of the command line. |
-| `opencode` | The runtime accepts no config path, so the servers are re-expressed as the `mcp` member of the runtime's inline configuration document, delivered in the turn's environment. See [OpenCode adapter reference](/reference/adapter-opencode/#mcp). | The same document, sent on the SSH session's standard input. |
 | `agent-client-protocol` | The servers are declared on `session/new`. A runtime that advertises HTTP MCP support gets Sortie's server over HTTP; any other runtime gets the stdio entries and no HTTP server. See [Agent Client Protocol adapter reference](/reference/adapter-agent-client-protocol/#mcp). | The servers are declared on `session/new` over HTTP. A runtime that does not advertise HTTP MCP support gets none. |
 | `mock` | None. The simulated session launches no process, so there is nothing to deliver to. | None. |
 
 On an SSH launch only HTTP servers are delivered. Sortie's own server reaches the runtime over the reverse forward described under [delivery over SSH](#delivery-over-ssh). A server from `mcp_config` that runs as a local program (stdio) is withheld, because the program would have to run on the worker host. An HTTP server from `mcp_config` is delivered with its URL and headers.
 
-A header value from `mcp_config` reaches `claude-code`, `copilot-cli`, `codex`, and `opencode` by reference. The configuration names an environment variable, `SORTIE_MCP_HEADER_<n>` with `<n>` numbered from 1 in byte order of server name and then header name, and Sortie sets that variable in the runtime's environment. The value never appears in a command line or in a configuration file. The `agent-client-protocol` kind has no reference form, so it carries the value inside the `session/new` request.
+A header value from `mcp_config` reaches `claude-code`, `copilot-cli`, and `codex` by reference. The configuration names an environment variable, `SORTIE_MCP_HEADER_<n>` with `<n>` numbered from 1 in byte order of server name and then header name, and Sortie sets that variable in the runtime's environment. The value never appears in a command line or in a configuration file. The `agent-client-protocol` kind has no reference form, so it carries the value inside the `session/new` request.
 
 A session that reaches no tools receives no advertisement either, whichever row it falls in. That is what keeps the prompt and the channel consistent: Sortie does not name a tool it cannot deliver.
 
@@ -217,7 +216,7 @@ An SSH launch keeps the server on the orchestrator host. This keeps the tracker 
 4. The server rejects a request for another path, a request whose `Origin` header names a non-loopback host, and a request without the bearer.
 5. The server exits when the session ends.
 
-Because a forward is part of the launch's own SSH connection, the `claude-code`, `copilot-cli`, and `opencode` kinds, which start one process per turn, open a new forward on every turn. The server lives for the whole session.
+Because a forward is part of the launch's own SSH connection, the `claude-code` and `copilot-cli` kinds, which start one process per turn, open a new forward on every turn. The server lives for the whole session.
 
 Each remote session start also opens one short extra SSH connection that runs `true` with the same forward, to learn whether the worker host accepts it before the agent launches. A forward the worker host refuses therefore declares its gap before the first prompt.
 

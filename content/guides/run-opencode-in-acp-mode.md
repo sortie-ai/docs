@@ -1,7 +1,7 @@
 ---
 title: "How to Run OpenCode in ACP Mode"
 linkTitle: "Run OpenCode in ACP Mode"
-description: "Run OpenCode under Sortie over the Agent Client Protocol, or move a workflow off the deprecated opencode kind: convert each setting, carry the provider credential to remote workers, and check the first run."
+description: "Run OpenCode under Sortie over the Agent Client Protocol: name the launch command, write each OpenCode setting, carry the provider credential to remote workers, check the first run, and end the conversion warning on a workflow that names OpenCode as its agent kind."
 author: Sortie AI
 date: 2026-11-04
 weight: 158
@@ -9,13 +9,13 @@ url: /guides/run-opencode-in-acp-mode/
 ---
 ACP mode is OpenCode's own protocol interface. Sortie drives it as the generic `agent-client-protocol` kind, launching `opencode acp` once per session and keeping that process open across turns.
 
-This guide takes a working `opencode` workflow to a protocol one. If you start from nothing, skip the conversion table and use the result as a template. The route itself, and what it delivers that the hand-written kind does not, is described in [OpenCode on the Agent Client Protocol](/reference/agent-client-protocol-opencode/).
+Sortie has no `opencode` agent kind. A `WORKFLOW.md` that names it loads [converted onto `agent-client-protocol`](/reference/workflow-config/#converted-agent-kinds), and Sortie warns about it until the file changes. This guide turns such a workflow into one that names `agent-client-protocol` itself, which ends the warning. If you start from nothing, skip the conversion table and use the result as a template. How OpenCode behaves under Sortie is described in [OpenCode on the Agent Client Protocol](/reference/agent-client-protocol-opencode/).
 
 ## Check the credential
 
-The protocol route reads the same provider credential the `opencode` kind did: whatever OpenCode itself reads, either a stored login from `opencode auth login` or the environment variable of your provider. Nothing about the credential changes when you switch kinds.
+OpenCode reads its own provider credential, either a stored login from `opencode auth login` or the environment variable of your provider. A converted workflow reads the same credential, so the edit below changes nothing about it.
 
-Sortie's qualification of this route ran under a stored provider login. If your host authenticates another way, a key in the environment for instance, run the first dispatch and read the result before relying on it.
+Sortie's qualification of OpenCode ran under a stored provider login. If your host authenticates another way, a key in the environment for instance, run the first dispatch and read the result before relying on it.
 
 ## Change the kind and the command
 
@@ -33,7 +33,7 @@ The generic kind reads `agent.command` only when it is the default kind, so a [d
 
 ## Convert the settings
 
-Here is a working `opencode` workflow, trimmed to its agent configuration:
+Here is a workflow that names `opencode`, trimmed to its agent configuration:
 
 ```yaml
 agent:
@@ -54,7 +54,15 @@ opencode:
     - bash
 ```
 
-And the same behavior on the protocol route:
+`sortie validate` reports the file as valid and prints one warning, check `agent.kind.retired`, that spells out what Sortie runs in its place:
+
+```
+warning: agent.kind.retired: agent kind "opencode" was removed, so this configuration was converted to agent kind "agent-client-protocol" (agent.kind); its sessions launch agent.command with the arguments acp with agent-client-protocol.effort set to "high", agent-client-protocol.env.OPENCODE_CONFIG_CONTENT set to "{\"model\":\"anthropic/claude-sonnet-4-6\",\"permission\":{\"bash\":\"allow\",\"codesearch\":\"deny\",\"doom_loop\":\"deny\",\"edit\":\"allow\",\"external_directory\":\"deny\",\"glob\":\"allow\",\"grep\":\"allow\",\"list\":\"deny\",\"lsp\":\"deny\",\"opencode_list_mcp_resources\":\"deny\",\"opencode_models\":\"deny\",\"opencode_read_mcp_resource\":\"deny\",\"opencode_session_move\":\"deny\",\"opencode_session_rename\":\"deny\",\"question\":\"deny\",\"read\":\"allow\",\"skill\":\"deny\",\"task\":\"deny\",\"todowrite\":\"deny\",\"webfetch\":\"deny\",\"websearch\":\"deny\"},\"share\":\"disabled\",\"compaction\":{\"auto\":false},\"agent\":{\"title\":{\"disable\":true}}}", agent-client-protocol.env.OPENCODE_DISABLE_AUTOUPDATE set to "true", agent-client-protocol.model set to "anthropic/claude-sonnet-4-6", agent-client-protocol.permissions set to "approve-all". This conversion is temporary and will be removed in a later release: name agent kind "agent-client-protocol" where the workflow names "opencode" and give it this invocation in agent.command and the settings above
+```
+
+The parenthesis lists every field that names `opencode`. After it come the launch command and each setting the conversion wrote. A setting it could not carry follows `not carried:`. A running Sortie writes the same text to its log, in the `detail` attribute of a `WARN` record. [Advisory warnings](/reference/cli/#advisory-warnings) describes that record and how often it repeats.
+
+Written into the file, the same configuration reads:
 
 ```yaml
 agent:
@@ -85,35 +93,30 @@ agent-client-protocol:
       }
 ```
 
-`OPENCODE_CONFIG_CONTENT` carries OpenCode's own configuration document as a JSON string. Sortie keeps every member you write there and adds its own switch that turns off OpenCode's session-title request. The `opencode` block disappears; every setting in it lands in one of the places below.
+`OPENCODE_CONFIG_CONTENT` carries OpenCode's own configuration document as a JSON string. Sortie keeps every member you write there and adds its own switch that turns off OpenCode's session-title request, so the `agent` member of the document in the warning needs no copying. The `opencode` block disappears; every setting in it lands in one of the places below.
 
-| `opencode` setting | Where it goes on the protocol route |
+| `opencode` setting | Where to write it |
 |---|---|
-| `model` | The document's `model` member, and the same id in `agent-client-protocol.model`, which scopes a usage-limit hold to that model. OpenCode runs its default model when it cannot resolve an id, on both routes, and prints nothing to say so. |
-| `agent` | The document's `default_agent` member, for example `"default_agent": "plan"`. The session reported the named agent as current. That agent's own guards were not observed on either route. |
-| `effort`, `variant` | `agent-client-protocol.effort`, set on the model's reasoning option when each session opens. Drop any `#level` suffix from the document's `model`: this route does not read it. A `variant` key in the block has no effect and draws the validate warning `agent-client-protocol.variant.not_read`. |
-| `thinking` | Nothing to set. OpenCode streams its reasoning on this route whatever any setting says. |
-| `dangerously_skip_permissions: true` | `agent-client-protocol.permissions: approve-all`. |
-| `dangerously_skip_permissions: false` | A `"*": "deny"` rule in the document's `permission` member, with `permissions` left unset. This denied the shell tool in the qualification run. |
-| `allowed_tools`, `denied_tools` | The document's `permission` member. The `opencode` kind wrote the allowlist as `allow` for each listed key and `deny` for each other key it knows; the example above spells that policy out. Denial was observed on this route. Allowing a tool is OpenCode's own rule grammar and was not observed here. |
-| `disable_autocompact` | The document's `compaction` member with `auto` set to `false`. The `opencode` kind defaulted this setting to `true`, so write the member even when your block never mentioned it. Its effect was observed on neither route. |
-| `mcp_config` | `agent-client-protocol.mcp_config`, same file and same meaning. The qualification observed Sortie's own tool server reaching OpenCode; it did not observe an operator's servers, so check that yours appear in the first run. |
+| `model` | The document's `model` member, and the same id in `agent-client-protocol.model`, which scopes a usage-limit hold to that model. OpenCode runs its default model when it cannot resolve an id, and prints nothing to say so. |
+| `agent` | The document's `default_agent` member, for example `"default_agent": "plan"`. |
+| `effort`, `variant` | `agent-client-protocol.effort`, set on the model's reasoning option when each session opens. Drop any `#level` suffix from the document's `model`, because `opencode acp` does not read it. A `variant` key in the `agent-client-protocol` block has no effect. |
+| `thinking` | Nothing to set. OpenCode streams its reasoning in ACP mode whatever any setting says. |
+| `dangerously_skip_permissions: true`, or the key left out | `agent-client-protocol.permissions: approve-all`. Without it, a request OpenCode asks about is refused, OpenCode ends the turn, and Sortie records it as failed. |
+| `dangerously_skip_permissions: false` | A `"*": "deny"` rule in the document's `permission` member, with `permissions` left unset. |
+| `allowed_tools`, `denied_tools` | The document's `permission` member, with `allow` for each allowed key and `deny` for each denied one. An allowlist also denies every other tool key the conversion knows, and the example above spells that policy out. Copy the member from the warning. |
+| `disable_autocompact: true`, or the key left out | The document's `compaction` member with `auto` set to `false`. |
+| `mcp_config` | `agent-client-protocol.mcp_config`, same file and same meaning. Check that your servers appear in the first run. |
+| `pure: true` | Nowhere. The conversion does not carry it, and the warning lists it after `not carried:`. |
 
-Three behaviors of the `opencode` kind came without a setting, and the protocol route needs each one written:
+The conversion also writes two settings that no `opencode` key asks for. Keep both. The document's `"share": "disabled"` member turns session sharing off, and the `env` entry `OPENCODE_DISABLE_AUTOUPDATE: "true"` stops OpenCode from updating itself.
 
-| What the `opencode` kind did on every launch | Where it goes on the protocol route |
-|---|---|
-| Approved every permission request, because `dangerously_skip_permissions` defaults to `true` | `agent-client-protocol.permissions: approve-all`. Without it, a request OpenCode asks about is refused, OpenCode ends the turn, and Sortie records it as failed. |
-| Turned session sharing off | The document's `"share": "disabled"` member. |
-| Set `OPENCODE_DISABLE_AUTOUPDATE=true` | The `agent-client-protocol.env` entry `OPENCODE_DISABLE_AUTOUPDATE: "true"`. |
-
-Every setting of the `opencode` block has a carrier. The things with none are consequences of the move: a reasoning level the model does not offer runs at the model's current level with a warning, where the `opencode` kind failed the turn before any model request; and run history starts a new series, as the first-run checklist describes.
+[Where each setting goes](/reference/agent-client-protocol-opencode/#where-each-setting-goes) records what Sortie's qualification of OpenCode observed for each of these settings, and what it did not.
 
 A dispatch rule that sets `env` replaces the top-level map whole, so it restates every entry it keeps, `OPENCODE_CONFIG_CONTENT` included. See [the generic kind's settings](/reference/adapter-agent-client-protocol/) for what each `agent-client-protocol` key does and which validate checks guard it.
 
 Keep provider keys out of the workflow file. OpenCode reads them from its own login or from Sortie's environment, and substitutes `{env:NAME}` references inside its configuration document.
 
-Validate the converted file:
+Validate the edited file. It prints no warning:
 
 ```bash
 $ sortie validate ./WORKFLOW.md
@@ -121,11 +124,27 @@ $ echo $?
 0
 ```
 
+### When a dispatch rule names `opencode`
+
+A [dispatch rule](/reference/workflow-config/#dispatch) cannot route to `agent-client-protocol` beside a different default kind. The conversion launches `opencode acp` for such a rule all the same, and its warning ends with `agent kind "agent-client-protocol" launches this invocation only as the default agent kind`. Make `agent-client-protocol` the default kind, as [described above](#change-the-kind-and-the-command), and route the other kind through a rule.
+
+When `agent-client-protocol` is already the default kind and a rule names `opencode`, the conversion writes nothing. The warning says that the rule's sessions keep `agent.command` and carry none of the `opencode` settings. Name `agent-client-protocol` in that rule, and write the settings the rule needs in the rule's own `agent-client-protocol` block.
+
+### Configurations that do not convert
+
+These fail the load instead of drawing the warning. Sortie does not start on them, and a running Sortie keeps the last configuration that loaded:
+
+- a tool named in both `opencode.allowed_tools` and `opencode.denied_tools`
+- `opencode.effort` and `opencode.variant` set together
+- an `opencode.model`, `opencode.agent`, `opencode.effort`, or `opencode.variant` that is not a string
+
+`sortie validate` reports each one under `config.opencode.<key>`, or under `config.dispatch.rules[<i>].opencode.<key>` for a rule's block. [Startup and configuration errors](/reference/errors/#startup-and-configuration-errors) lists the messages. Correct the `opencode` block, or write the `agent-client-protocol` configuration from the table above.
+
 ## Reach remote workers over SSH
 
 Skip this if every worker runs locally.
 
-The protocol route declares no credential variable, and neither did the `opencode` kind, so a provider key reaches an SSH worker only when `worker.ssh_pass_env` names it:
+Sortie carries no credential variable to a remote OpenCode by itself, for a converted workflow or an edited one, so a provider key reaches an SSH worker only when `worker.ssh_pass_env` names it:
 
 ```yaml
 worker:
@@ -135,19 +154,7 @@ worker:
     - ANTHROPIC_API_KEY
 ```
 
-Name the variable your provider reads. A stored login cannot travel this way, because only variable names do: run `opencode auth login` on the worker host instead. The `agent-client-protocol.env` entries, the configuration document included, travel to the worker on their own and need no listing. See [environment variables carried to a remote agent](/reference/workflow-config/#environment-variables-carried-to-a-remote-agent) for the full mechanism, and [OpenCode on the Agent Client Protocol](/reference/agent-client-protocol-opencode/) for how the route handles the credential.
-
-## The deprecation warning
-
-A workflow that names `opencode` keeps running. `sortie validate` prints this warning:
-
-```
-warning: agent.kind.deprecated: agent kind "opencode" is deprecated and will be removed in a later release; use agent kind "agent-client-protocol" instead
-```
-
-A running Sortie logs a warning with the message `agent kind is deprecated and will be removed in a later release`, carrying the kind and its replacement as attributes. Both name `agent-client-protocol`, and the conversion above ends them. See the [CLI reference](/reference/cli/) for the check value and how often the warning repeats.
-
-When a later release removes the kind, a workflow that still names it keeps running for one more release, converted onto `agent-client-protocol` with `opencode acp`. The conversion carries the settings of the `opencode` block, except where `agent-client-protocol` is already the default kind and a rule still names `opencode`. The [workflow reference](/reference/workflow-config/#opencode) describes that case.
+Name the variable your provider reads. A stored login cannot travel this way, because only variable names do: run `opencode auth login` on the worker host instead. The `agent-client-protocol.env` entries, the configuration document included, travel to the worker on their own and need no listing. See [environment variables carried to a remote agent](/reference/workflow-config/#environment-variables-carried-to-a-remote-agent) for the full mechanism, and [OpenCode on the Agent Client Protocol](/reference/agent-client-protocol-opencode/#credentials) for how OpenCode's credential is handled.
 
 ## Verify the first run
 
@@ -165,6 +172,6 @@ Then check these:
 - **Reasoning level.** If you set `effort` and the log carries a `reasoning level not applied by the agent` warning, the model does not offer that level and the session runs at the current one. Pick a name the model lists.
 - **Your tool policy.** A tool you denied does not run. A tool you allowed does.
 - **Your own MCP servers.** If you set `mcp_config`, confirm the agent can call them.
-- **History.** Runs on this route are recorded under `agent-client-protocol`, beside every other runtime that kind drives, so the `opencode` series in run history and `sortie stats` ends at the move. The by-model figures continue, because both kinds record the model OpenCode reports.
+- **History.** Runs are recorded under `agent-client-protocol`, beside every other runtime that kind drives, whether the workflow is converted or edited. A run recorded under `opencode` keeps that name in run history and `sortie stats`, as a group of its own. The by-model figures name the model OpenCode reports.
 
-Spend, its provenance and its lower bounds are measured the same way on both routes; see [spend measurement](/concepts/spend-measurement/).
+For how spend, its provenance and its lower bounds are measured, see [spend measurement](/concepts/spend-measurement/).

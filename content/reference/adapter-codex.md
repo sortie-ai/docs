@@ -475,7 +475,7 @@ The runtime reports each declared server's startup outcome on its own notificati
 
 These conditions fail the session with `response_error` when the merged configuration reaches the adapter, and the message names the offending server:
 
-| Condition | Also fails on `opencode` |
+| Condition | Also fails on `agent-client-protocol` |
 |---|---|
 | An entry carries neither `command` nor `url`, or carries both, or declares a `type` that contradicts the fields it carries | Yes |
 | An entry carries a key outside the modeled set: `type`, `command`, `args`, `env`, `url`, `headers`, `enabled` | Yes |

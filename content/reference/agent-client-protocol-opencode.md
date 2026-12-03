@@ -1,16 +1,16 @@
 ---
 title: "OpenCode on the Agent Client Protocol"
-description: "Reference for running OpenCode under Sortie in ACP mode: the launch command, how the model, permissions, reasoning level and agent are set, the provider credential locally and over SSH, spend and usage limits, tool delivery, and how this route compares with the hand-written OpenCode kind."
+description: "Reference for running OpenCode under Sortie in ACP mode: the launch command, how the model, permissions, reasoning level and agent are set, the provider credential locally and over SSH, spend and usage limits, and tool delivery."
 author: Sortie AI
 date: 2026-11-04
 weight: 149
 url: /reference/agent-client-protocol-opencode/
 ---
-[OpenCode](https://opencode.ai/docs/) runs under Sortie in ACP mode: the generic [`agent-client-protocol`](/reference/adapter-agent-client-protocol/) kind, where `agent.command` is `opencode acp`, the subcommand that puts OpenCode into protocol mode. The hand-written `opencode` kind is deprecated in favor of this route; [how to run OpenCode in ACP mode](/guides/run-opencode-in-acp-mode/) covers the move and holds the setting-by-setting conversion table.
+[OpenCode](https://opencode.ai/docs/) runs under Sortie in ACP mode: the generic [`agent-client-protocol`](/reference/adapter-agent-client-protocol/) kind, where `agent.command` is `opencode acp`, the subcommand that puts OpenCode into protocol mode. A workflow that names `opencode` as its agent kind loads [converted onto this kind](/reference/workflow-config/#converted-agent-kinds), and [how to run OpenCode in ACP mode](/guides/run-opencode-in-acp-mode/) shows what to write instead.
 
 Sample workflow: [`examples/WORKFLOW.agent-client-protocol.opencode.md`](https://github.com/sortie-ai/sortie/blob/main/examples/WORKFLOW.agent-client-protocol.opencode.md).
 
-See also: [Agent Client Protocol adapter reference](/reference/adapter-agent-client-protocol/) for the transport-level mechanism this page assumes, [OpenCode adapter reference](/reference/adapter-opencode/) for the hand-written kind, [environment variables](/reference/environment/#agent-runtime-variables) for how a runtime's credential reaches its subprocess, [error reference](/reference/errors/#agent-errors) for all agent error kinds.
+See also: [Agent Client Protocol adapter reference](/reference/adapter-agent-client-protocol/) for the transport-level mechanism this page assumes, [environment variables](/reference/environment/#agent-runtime-variables) for how a runtime's credential reaches its subprocess, [error reference](/reference/errors/#agent-errors) for all agent error kinds.
 
 Every measurement behind this page ran on Linux against OpenCode 2.2.5, on one pinned Google model, under the host's stored provider login. A claim that no measurement covers is stated as not observed.
 
@@ -29,7 +29,7 @@ agent-client-protocol:
     OPENCODE_DISABLE_AUTOUPDATE: "true"
 ```
 
-The sample installs OpenCode with `npm install -g @opencode/cli`. `acp` is the only subcommand this route uses, and it takes neither a model switch nor a posture switch. The route needs no version check of its own: a command that does not answer the protocol handshake fails before the first turn. A session export or usage-limits output that does not parse drops that one read and leaves the turn unaffected.
+The sample installs OpenCode with `npm install -g @opencode/cli`. `acp` is the only subcommand this route uses, and it takes neither a model switch nor a posture switch. Sortie checks no OpenCode version. A command that does not answer the protocol handshake fails before the first turn. A session export or usage-limits output that does not parse drops that one read and leaves the turn unaffected.
 
 OpenCode reads `opencode.json` and `.opencode/agents` from the workspace, so a repository's own files apply to a run. Run the agent inside a hardened sandbox.
 
@@ -66,14 +66,7 @@ The generic kind page explains what [`env`, `permissions`, `effort` and `config_
 
 **Permissions.** OpenCode's default rules allow every tool except a read of a `.env` file, which asks. With `permissions` unset, Sortie refuses each such request and emits a notice that the run is unattended and nobody can approve it. OpenCode then ends the turn at once, without giving the model another step, and Sortie records it as `turn_failed`, a failure it retries with backoff. The measured read of `.env` ended this way, and so did a shell call under a rule that asks about every tool. With `approve-all`, the same read completed. A tool that OpenCode's own rules deny raises no request and stays denied under either value. A document `{"permission":{"*":"deny"}}` kept the shell tool from running, with no permission request raised. The deny direction was measured; the allow direction is OpenCode's own rule grammar and was not measured.
 
-**Reasoning level.** `effort` is set on OpenCode's `effort` option, which it lists under the reasoning-level category when the model has levels. Measured on the pinned model, the option offered `minimal`, `low`, `medium`, `high` and `default`, and one setting request, sent before the first prompt, took `high`. A `#<level>` suffix on the document's model id is not read. A level the model does not offer, or a model with no levels, runs at the current level with a warning in Sortie's log. A `variant` key from the hand-written kind has no effect; `sortie validate` warns about it. `config_options` never reaches the `model` or the reasoning-level option.
-
-### Settings of the hand-written kind without a carrier
-
-Every `opencode` setting has a carrier on this route. Two behaviors do not:
-
-- The hand-written kind fails a turn before any model request when the configured level is one the model lacks. On this route that failure has no carrier; the turn warns and runs, because a level never fails a session here.
-- Run history and `sortie stats` key runs by kind, so runs on this route appear under `agent-client-protocol`, a series shared by every protocol runtime. The by-model table is unaffected, because both kinds record the provider and model that OpenCode's session export names.
+**Reasoning level.** `effort` is set on OpenCode's `effort` option, which it lists under the reasoning-level category when the model has levels. Measured on the pinned model, the option offered `minimal`, `low`, `medium`, `high` and `default`, and one setting request, sent before the first prompt, took `high`. A `#<level>` suffix on the document's model id is not read. A level the model does not offer, or a model with no levels, runs at the current level with a warning in Sortie's log. `config_options` never reaches the `model` or the reasoning-level option.
 
 ---
 
@@ -98,11 +91,23 @@ Sortie measures an OpenCode run in tokens and in US dollars per request, locally
 - **Ceilings.** A live run through the orchestrator stopped at the token ceiling from the export's figure. The qualification grades the wire-level token figure a gap, because the prompt response did not carry it.
 - **Lower bounds.** A free model reports a dollar cost of `0` beside non-zero tokens, which Sortie reads as no amount, so the model's cost is a lower bound. A subagent runs in a child session whose export Sortie reads once; a child that fails, goes unnamed, or cannot be read leaves its turn a lower bound.
 
+Run history and `sortie stats` group these runs under `agent-client-protocol`, together with every other runtime on that kind. The by-model table names the provider and model from OpenCode's session export.
+
 [How Sortie measures spend](/concepts/spend-measurement/) explains provenance and lower bounds, and [how to control costs](/guides/control-costs/) shows what to configure. The generic page's [token accounting](/reference/adapter-agent-client-protocol/#token-accounting) section covers the mechanism shared with other runtimes.
 
 ### Usage windows
 
-After each turn that reached the runtime, Sortie runs OpenCode's own usage-limits command on the host that runs the agent, the worker host for an SSH launch. The command exists only on releases that ship the usage-limits feature. On OpenCode 2.2.5 it does not, the session logs the pull as unsupported, and no window was reported on either route; the turn is unaffected. The labels and the reset reading on a release that has the command are the ones under [usage limits](/reference/adapter-opencode/#usage-limits) on the hand-written kind's page. The mechanism shared across runtimes is under [usage limits](/reference/adapter-agent-client-protocol/#usage-limits).
+After each turn that reached the runtime, Sortie runs OpenCode's own usage-limits command, `opencode api --standalone experimental.usage.limits`, on the host that runs the agent, the worker host for an SSH launch. The command answers from OpenCode's console sign-in, and Sortie reports the limits of that console subscription.
+
+| Console limit | Label |
+|---|---|
+| `rolling` | `Rolling limit` |
+| `weekly` | `Weekly limit` |
+| `monthly` | `Monthly limit` |
+
+The share used is the limit's `percent`, and the reset time is its `resetsAt`. A limit the console marks as limited has status `exhausted`; every other limit has no status.
+
+Sortie stops asking for the rest of the session when the command cannot answer: a release without the command, an OpenCode that is not signed in to its console, an account with no console subscription, or a command that outlives its timeout. On OpenCode 2.2.5 the command does not exist, the session logs the pull as unsupported, and no window was reported; the turn is unaffected. The mechanism shared across runtimes is under [usage limits](/reference/adapter-agent-client-protocol/#usage-limits).
 
 ### A usage-limit refusal
 
@@ -143,34 +148,10 @@ OpenCode's handshake reports the name `OpenCode`, advertises session loading, an
 
 ---
 
-## Compared with the hand-written kind
-
-No measured row puts this route below the hand-written kind, and the qualification rates it eligible and conformant. Turn outcome, retry classification and permission handling are usable here, where the hand-written kind's stream has gaps: a cancellation leaves no outcome there, and the stream has no terminal for a question to a person.
-
-| Capability | Hand-written kind | This route |
-|---|---|---|
-| Spend and the token and dollar ceilings, local and over SSH | Per-request counts from the stream, settled per served model from the session export | The same export, parser and amounts; equal |
-| Usage windows | Pulled by OpenCode's usage-limits command | The same command and reading; equal. Not reported on the release measured, on either route |
-| Usage-limit refusal | Same four names, with the delay the stream carries | Same four names, with the delay read from the session export |
-| Tool-server delivery | In the launch's configuration document | Over HTTP in the session-creation request; equal |
-| Session continuation | `--session`, once the export confirms the session | `session/load`; equal |
-| Turn outcome, retry classification, permission handling | Gaps on the stream | Usable |
-| Credential on a remote launch | Reaches the worker only through `worker.ssh_pass_env` | The same |
-| Offline validation | Refuses wrong-typed `opencode` keys, `effort` with `variant`, and a tool in both lists | Checks the types of its own keys and the `permissions` value; no refusal guards a failure this route can reach |
-| Model, agent, level, permissions, sharing, compaction, auto-update | Keys of the `opencode` block | The carriers under [where each setting goes](#where-each-setting-goes); a configuration edit, no capability withdrawn |
-| Version check | Refuses a version it cannot read and any major other than 2 | None beyond the handshake; a launch with no version refusal is an accepted difference |
-| Level the model lacks | Fails the turn before any model request | Warns and runs at the current level |
-| Run history series | Runs keyed `opencode` | Runs keyed `agent-client-protocol`; the by-model table continues |
-
-Credential verification against a refused or absent credential is not observed on this route.
-
----
-
 ## Related pages
 
 - [Agent Client Protocol adapter reference](/reference/adapter-agent-client-protocol/): the runtime-neutral transport this page assumes
-- [How to run OpenCode in ACP mode](/guides/run-opencode-in-acp-mode/): moving off the hand-written kind, with the conversion table
-- [OpenCode adapter reference](/reference/adapter-opencode/): the hand-written kind
+- [How to run OpenCode in ACP mode](/guides/run-opencode-in-acp-mode/): what to write in a workflow that names `opencode` as its agent kind
 - [Copilot CLI on the Agent Client Protocol](/reference/agent-client-protocol-copilot/): a second runtime on the same route
 - [WORKFLOW.md configuration reference](/reference/workflow-config/): the full `agent` and `agent-client-protocol` schema
 - [How Sortie measures spend](/concepts/spend-measurement/) and [how to control costs](/guides/control-costs/)
