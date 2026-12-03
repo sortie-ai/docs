@@ -222,7 +222,7 @@ Two overlay behaviors matter when you build on this example:
 - A key you write in a rule replaces the inherited value whole. A list such as `allowed_tools` is replaced, not extended.
 - `null` removes an inherited key, so the agent kind falls back to its own default. Suppose the top-level block sets `effort: medium` and a rule sets only a cheaper `model`. The rule would ask the cheaper model for a level chosen for another one, and `sortie validate` warns with `agent.effort.inherited`. Write `effort: null` in the rule to clear the level, or write the level the cheaper model should use.
 
-A rule that sends issues to a different agent kind carries that kind's whole block. With `agent: opencode` in a rule and an `opencode:` block under it, you need no top-level `opencode:` block.
+A rule that sends issues to a different agent kind carries that kind's whole block. With `agent: codex` in a rule and a `codex:` block under it, you need no top-level `codex:` block.
 
 The agent budgets and timeouts, such as `agent.max_tokens` and `agent.turn_timeout_ms`, stay workflow-wide and are not rule settings. See the [`dispatch` reference](/reference/workflow-config/#rule-settings-blocks) for the keys a rule's block cannot write.
 

@@ -114,7 +114,7 @@ If the launch fails before the agent runs at all, with this line, the host is mi
 level=WARN msg="agent stderr" line="sortie: dd is required on the remote host to receive environment variables"
 ```
 
-Sortie needs `dd` on the host for any launch that carries a variable, which includes every remote `opencode` launch whatever your configuration says. It ships with coreutils and busybox, so most images have it; distroless and scratch-based images often do not. Install it and the retry succeeds.
+Sortie needs `dd` on the host for any launch that carries a variable, which includes every remote launch of OpenCode whatever your configuration says. It ships with coreutils and busybox, so most images have it; distroless and scratch-based images often do not. Install it and the retry succeeds.
 
 ## Let remote agents use Sortie's tools
 
@@ -330,6 +330,6 @@ The key pieces:
 - **Least-loaded dispatch**: Sortie balances work across hosts automatically
 - **Retry affinity**: failed sessions prefer the same host on retry, avoiding redundant workspace setup
 - **Agent tools**: available to every agent kind except `mock` over a reverse forward, provided each host's `sshd` allows it; a session on a host that refuses runs without them
-- **Token usage**: reported remotely on `claude-code`, `codex`, and `opencode`; `copilot-cli` and `agent-client-protocol` report none over SSH, because both recover their figures from files the runtime writes on the machine that ran it, which the adapter reads only on a local launch, so token budgets and cost estimates go inert for those sessions
+- **Token usage**: a runtime is measured over SSH exactly when it is measured locally; see [runs on SSH worker hosts](/concepts/spend-measurement/#runs-on-ssh-worker-hosts)
 
 For the full SSH configuration schema, see the [WORKFLOW.md reference](/reference/workflow-config/). For environment variables injected into hooks during SSH dispatch, see the [environment variables reference](/reference/environment/).

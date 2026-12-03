@@ -57,19 +57,18 @@ The Claude Code adapter stores its subprocess PID and stdio pipes there. A futur
 
 The practical consequence: when the Copilot CLI adapter shipped, the orchestrator launched, monitored, and retried Copilot sessions using the exact same code paths it uses for Claude Code. No new retry logic. No new stall detection. No new reconciliation rules. The stall detector checks "time since last `AgentEvent`," and it doesn't know or care whether that event came from a Claude Code JSONL stream or a Copilot CLI JSONL stream.
 
-Today, the agent side already spans five materially different shapes:
+Today, the agent side already spans materially different shapes:
 
 | Adapter | Native protocol | Session model |
 |---|---|---|
 | Claude Code | CLI JSONL stdout | One subprocess per turn |
 | Copilot CLI | CLI JSON stdout stream | One subprocess per turn |
 | Codex | JSON-RPC app server | One persistent subprocess across turns |
-| OpenCode CLI | Newline-delimited JSON envelopes plus a second subprocess for final usage recovery (`opencode session export --standalone --sanitize`) | One subprocess per turn, plus one usage-recovery subprocess after each turn |
 | Agent Client Protocol | Newline-delimited JSON-RPC 2.0 over stdio, a shared vendor-neutral protocol several runtimes implement | One persistent subprocess across turns |
 
-That spread is why the interface is organized around lifecycle and normalized events rather than around one CLI's flags or transport. Claude Code and Copilot CLI look similar from a distance, but Codex keeps a long-lived server process, and OpenCode needs a second pass to recover authoritative token usage.
+That spread is why the interface is organized around lifecycle and normalized events rather than around one CLI's flags or transport. Claude Code and Copilot CLI look similar from a distance, but Codex keeps a long-lived server process, and the Agent Client Protocol adapter speaks a protocol that several runtimes share.
 
-The Agent Client Protocol adapter is a different kind of entry in this table: it is one package that drives whichever runtime `agent.command` names, so it does not correspond to one vendor CLI the way the other four rows do. Kiro CLI is one such runtime, run in [ACP mode](/guides/run-kiro-cli-in-acp-mode/). The orchestrator still reacts to the same event vocabulary regardless.
+The Agent Client Protocol adapter is a different kind of entry in this table: it is one package that drives whichever runtime `agent.command` names, so it does not correspond to one vendor CLI the way the other rows do. Kiro CLI is one such runtime, run in [ACP mode](/guides/run-kiro-cli-in-acp-mode/), and [OpenCode](/guides/run-opencode-in-acp-mode/) is another. The orchestrator still reacts to the same event vocabulary regardless.
 
 ## CI and SCM: the same pattern, extended
 
@@ -149,7 +148,7 @@ The design bet underlying all of this: the agent and tracker landscape will keep
 - [Claude Code adapter reference](/reference/adapter-claude-code/) for agent integration details
 - [Copilot CLI adapter reference](/reference/adapter-copilot/) for agent integration details
 - [Codex adapter reference](/reference/adapter-codex/) for agent integration details
-- [OpenCode CLI adapter reference](/reference/adapter-opencode/) for agent integration details
+- [OpenCode on the Agent Client Protocol](/reference/agent-client-protocol-opencode/) for running OpenCode through the generic kind
 - [Kiro CLI on the Agent Client Protocol](/reference/agent-client-protocol-kiro/) for running Kiro CLI through the generic kind
 - [Agent Client Protocol adapter reference](/reference/adapter-agent-client-protocol/) for the generic, runtime-neutral kind
 - [Workflow file reference](/reference/workflow-config/) for `tracker.kind` and `agent.kind` configuration
