@@ -238,6 +238,33 @@ An attempt whose settings fail validation does not start a session. A retry is s
 
 A resumed session keeps its session identifier when the model or level changes, and the new settings go with it.
 
+### Change the model and the launch switches on a protocol runtime
+
+When `agent-client-protocol` is the default kind, a rule can give an issue its own model and its own launch switches without routing to another kind. A rule cannot write `agent.command`, so the switches that differ go in `agent-client-protocol.args`, which a rule's block replaces whole:
+
+```yaml
+agent:
+  kind: agent-client-protocol
+  command: copilot --acp --allow-all-tools
+
+agent-client-protocol:
+  model: <default-model-id>
+  args: [--model, <default-model-id>]
+
+dispatch:
+  rules:
+    - name: hard
+      match:
+        labels: ["hard"]
+      agent-client-protocol:
+        model: <strong-model-id>
+        args: [--model, <strong-model-id>, --deny-tool, "shell(git push)"]
+```
+
+An issue labeled `hard` launches `copilot --acp --allow-all-tools --model <strong-model-id> --deny-tool "shell(git push)"`. The rule restates `--model` because its `args` list replaces the top-level list, and `[]` clears the inherited list. Each element is one argument, so the rule's `shell(git push)` needs no quoting. A switch every rule shares, such as `--allow-all-tools`, can stay in `agent.command`.
+
+`model` is the runtime's model id. Sortie sets it on the session's model option each time a session opens, and a model the session does not offer fails the session start. A runtime that lists no model option starts with one warning and runs the model its launch selects, which is why the example pairs `model` with the runtime's own switch. See [`model`](/reference/adapter-agent-client-protocol/#model) and [`args`](/reference/adapter-agent-client-protocol/#args) for the failure cases and the argument rules.
+
 ## Route by issue title
 
 `match.title` matches words in the issue title. Use it when teams mark issues with a prefix instead of a label, for example `[docs] Update install steps`:

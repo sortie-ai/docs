@@ -31,7 +31,7 @@ Install the CLI with `npm install -g @github/copilot` and confirm `copilot` is o
 | `--allow-all-tools` | Approves every tool permission request, Sortie's own tools included. The sample workflow uses it. An unattended run needs this switch or `--allow-all`, which approves the same requests and also grants path verification and URL access; see [the permission posture](#the-permission-posture). |
 | `--model <id>` | Selects the model for the session. Without it the account default applies. |
 
-The sample leaves `--model` out. Pass it as shown to pin a model. An id the runtime does not know does not fail the launch: the run executes on the account default and nothing marks it, so confirm the id against what the account offers. The `agent-client-protocol.model` key does not select a model; it only scopes a [usage-limit hold](#usage-limit-refusals).
+The sample leaves `--model` out. Pass it as shown to pin a model, in `agent.command` or in `agent-client-protocol.args`, and set `agent-client-protocol.model` to the same id. Where the session lists a select option under the protocol's `model` category, Sortie sets that option to the id each time a session opens, and an id the option does not offer fails the session start. Where the session lists none, Sortie logs one warning, `model not applied by the agent`, and the run uses the `--model` id. An id the runtime does not know does not fail the launch: the run executes on the account default and nothing marks it, so confirm the id against what the account offers. The key also scopes a [usage-limit hold](#usage-limit-refusals).
 
 A switch the runtime rejects, or a combination it cannot start, fails the run before its first turn with the runtime's exit status and error text. Two cases were measured: an unknown `--reasoning-effort` level exits before the handshake, and a model that has no reasoning configuration fails session creation when a level is set.
 
@@ -60,13 +60,13 @@ The `agent-client-protocol.permissions` setting, described in the [configuration
 
 ## Where the earlier kind's settings go
 
-The `copilot-cli` block has no counterpart on this route. Its settings move to one of four places. The [migration guide](/guides/run-copilot-cli-in-acp-mode/) holds the setting-by-setting table.
+The `copilot-cli` block has no counterpart on this route. Its settings move to one of four places. A switch a dispatch rule changes goes in `agent-client-protocol.args`, which a rule's block replaces whole, and a switch every rule shares can stay in `agent.command`. The [migration guide](/guides/run-copilot-cli-in-acp-mode/) holds the setting-by-setting table.
 
-**Switches in `agent.command`.** Each of these was measured to take effect when passed to `copilot --acp`:
+**Switches in `agent-client-protocol.args` or `agent.command`.** Each of these was measured to take effect when passed to `copilot --acp`:
 
 | Switch | Effect |
 |---|---|
-| `--model <id>` | Selects the model. |
+| `--model <id>` | Selects the model. Pair it with `agent-client-protocol.model` set to the same id. |
 | `--reasoning-effort <level>` | Sets the reasoning level. `low`, `medium`, `high`, `xhigh` and `max` are the values the runtime lists. |
 | `--allow-tool <rule>`, `--deny-tool <rule>` | Approve or deny the calls a rule names; see [the permission posture](#the-permission-posture). |
 | `--available-tools <list>`, `--excluded-tools <list>` | Scope the tools the model sees. |
@@ -75,7 +75,7 @@ The `copilot-cli` block has no counterpart on this route. Its settings move to o
 
 A value that holds a space needs the list form of [`agent.command`](/reference/workflow-config/#agent). `--experimental` is accepted, and so is `experimental` in the runtime's own `settings.json`; the effect of the switch itself was measured on neither route.
 
-An `agent.command` switch rides every launch of a session, the [credential-verification](/reference/workflow-config/#credential-verification) request included. `--available-tools` and `--no-custom-instructions` in the command change what that request carries: with either, it runs with the tools the launch configures instead of the `view` tool alone.
+A switch in `args` or `agent.command` rides every launch of a session, the [credential-verification](/reference/workflow-config/#credential-verification) request included. An `args` element holds a value with a space as written. `--available-tools` and `--no-custom-instructions` in the command or in `args` change what that request carries: with either, it runs with the tools the launch configures instead of the `view` tool alone.
 
 **Keys of the `agent-client-protocol` block.** `mcp_config` carries HTTP and SSE tool servers. `config_options` carries `agent: <name>`; see [naming an agent](#naming-an-agent). `effort` sets the reasoning level, and its measured counterpart here is the switch above. Copilot CLI lists its `reasoning_effort` option under the protocol's reasoning-level category, so the key reaches it, and a name the option does not offer draws a warning in Sortie's log and leaves the level as it was. Setting the level through the key was not observed against Copilot CLI; the switch was.
 
@@ -195,7 +195,7 @@ A quota with no limit is not reported, and the quotas carry no status. A session
 
 A provider refusal arrives as a `session.error` event whose type is `quota` or `rate_limit`. The runtime sends the event only to a client that subscribed to it in `initialize`, and then ends the turn with a normal stop reason, which would read as success. Sortie subscribes only when `agent.command` names the `copilot` executable or the `@github/copilot` package. Behind a wrapper script that names neither, a refused turn reads as a successful one.
 
-With the subscription in place, the turn ends as a usage-limit refusal, and the hold covers the model named by `agent-client-protocol.model` when that is set. A `quota` refusal waits for the latest reset among the exhausted windows of the pull that follows the turn; a window with no future reset leaves the refusal with no reset time, retried on the exponential backoff. A `rate_limit` refusal has no window and retries on the same backoff. Any other error type leaves the turn's outcome as it was. A refusal that the runtime follows with an automatic switch to another model was not observed, and a turn that switches and finishes would read as refused.
+With the subscription in place, the turn ends as a usage-limit refusal, and the hold covers the model named by `agent-client-protocol.model` when that is set. A dispatch rule that writes its own `model` holds its own model. A `quota` refusal waits for the latest reset among the exhausted windows of the pull that follows the turn; a window with no future reset leaves the refusal with no reset time, retried on the exponential backoff. A `rate_limit` refusal has no window and retries on the same backoff. Any other error type leaves the turn's outcome as it was. A refusal that the runtime follows with an automatic switch to another model was not observed, and a turn that switches and finishes would read as refused.
 
 ---
 
@@ -251,7 +251,7 @@ The comparison rests on the qualification of this route and on the earlier kind'
 | Usage-limit refusal | The same event and parser. This route needs `agent.command` to name the runtime. |
 | Tool-server delivery of Sortie's own tools | Delivered locally and over SSH. |
 | Session continuation | Restores the session and its memory. |
-| `model`, `effort`, `denied_tools`, `available_tools`, `excluded_tools`, `disable_builtin_mcps` | A switch in `agent.command`, measured to take effect. |
+| `model`, `effort`, `denied_tools`, `available_tools`, `excluded_tools`, `disable_builtin_mcps` | A switch in `agent-client-protocol.args`, measured to take effect. |
 | Asking the user | No asking path appeared. |
 
 ### Not observed

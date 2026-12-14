@@ -37,14 +37,14 @@ OpenCode reads `opencode.json` and `.opencode/agents` from the workspace, so a r
 
 | What you set | Where it goes on this route |
 |---|---|
-| Model | The `model` member of OpenCode's configuration document, which you pass in `agent-client-protocol.env` as `OPENCODE_CONFIG_CONTENT`. Also set [`agent-client-protocol.model`](/reference/workflow-config/#agent-client-protocol) to the same id, which is the model a usage-limit hold stops. |
+| Model | [`agent-client-protocol.model`](/reference/workflow-config/#agent-client-protocol), which Sortie sets on the session's `model` option each time a session opens and which names the model a usage-limit hold stops. The option's values are `provider/model` ids, and an id it does not offer fails the session start. The `model` member of OpenCode's configuration document, which you pass in `agent-client-protocol.env` as `OPENCODE_CONFIG_CONTENT`, also selects a model, and an id OpenCode cannot resolve there runs its default model with nothing to say so. |
 | Named agent | The `default_agent` member of the same document. |
 | Whether a tool call that OpenCode asks about is approved | `agent-client-protocol.permissions: approve-all`. |
 | Which tools are allowed or denied | The `permission` member of the same document. |
 | Reasoning level | `agent-client-protocol.effort`. |
 | Auto-update, session sharing, compaction | `OPENCODE_DISABLE_AUTOUPDATE` in `agent-client-protocol.env`; the `share` and `compaction` members of the document. |
 
-A workflow that pins the model and the agent:
+A workflow that pins the model and the agent, with the model in both places:
 
 ```yaml
 agent-client-protocol:

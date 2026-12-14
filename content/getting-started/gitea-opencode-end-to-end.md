@@ -204,7 +204,7 @@ Two credentials are in play, and they do different jobs. `SORTIE_GITEA_TOKEN` au
 
 OpenCode takes that configuration as a JSON document, and `OPENCODE_CONFIG_CONTENT` in `agent-client-protocol.env` is how the workflow hands it over. For a fully self-hosted stack, the document declares a custom provider named `local` that carries the `baseURL` of your local endpoint, and a `model` member that selects `local/your-model`, meaning "the `local` provider, then that model". The [OpenCode provider docs](https://opencode.ai/docs/providers/) cover the provider schema. No cloud model API key is involved, and the model that writes your code runs on hardware you control.
 
-`agent-client-protocol.model` repeats the same id. Sortie does not pass it to OpenCode; it names the model that a usage-limit hold applies to. Check that the id in both places matches the one your server lists, because OpenCode runs its default model when it cannot resolve an id, and prints nothing to say so.
+`agent-client-protocol.model` repeats the same id. Sortie sets it on OpenCode's model option when each session opens, and it names the model that a usage-limit hold applies to. Check that the id in both places matches the one your server lists, because OpenCode runs its default model when it cannot resolve the id in the document, and prints nothing to say so.
 
 The other two entries keep the run self-contained. `OPENCODE_DISABLE_AUTOUPDATE` stops OpenCode from updating itself mid-session, and `"share": "disabled"` turns off OpenCode's session sharing. For every setting and how each maps from older configurations, see the [guide to running OpenCode in ACP mode](/guides/run-opencode-in-acp-mode/).
 

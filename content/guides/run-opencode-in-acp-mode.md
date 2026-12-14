@@ -27,7 +27,7 @@ agent:
   command: opencode acp
 ```
 
-`opencode acp` takes no switch for a model, an agent or a permission setting. OpenCode reads those from its own configuration document, which the next section writes into `agent-client-protocol.env`.
+`opencode acp` takes no switch for a model, an agent or a permission setting. The model goes in `agent-client-protocol.model`. OpenCode reads the agent and the permission setting from its own configuration document, which the next section writes into `agent-client-protocol.env`.
 
 The generic kind reads `agent.command` only when it is the default kind, so a [dispatch rule](/reference/workflow-config/#dispatch) cannot route to it beside a different default kind. Make it the default through `agent.kind` or `dispatch.default.agent`.
 
@@ -97,7 +97,7 @@ agent-client-protocol:
 
 | `opencode` setting | Where to write it |
 |---|---|
-| `model` | The document's `model` member, and the same id in `agent-client-protocol.model`, which scopes a usage-limit hold to that model. OpenCode runs its default model when it cannot resolve an id, and prints nothing to say so. |
+| `model` | `agent-client-protocol.model`, which Sortie sets on OpenCode's `model` option each time a session opens and which scopes a usage-limit hold to that model. An id the option does not offer fails the session start. The conversion also writes the id into the document's `model` member, where OpenCode runs its default model when it cannot resolve the id, and prints nothing to say so. |
 | `agent` | The document's `default_agent` member, for example `"default_agent": "plan"`. |
 | `effort`, `variant` | `agent-client-protocol.effort`, set on the model's reasoning option when each session opens. Drop any `#level` suffix from the document's `model`, because `opencode acp` does not read it. A `variant` key in the `agent-client-protocol` block has no effect. |
 | `thinking` | Nothing to set. OpenCode streams its reasoning in ACP mode whatever any setting says. |
@@ -112,7 +112,7 @@ The conversion also writes two settings that no `opencode` key asks for. Keep bo
 
 [Where each setting goes](/reference/agent-client-protocol-opencode/#where-each-setting-goes) records what Sortie's qualification of OpenCode observed for each of these settings, and what it did not.
 
-A dispatch rule that sets `env` replaces the top-level map whole, so it restates every entry it keeps, `OPENCODE_CONFIG_CONTENT` included. See [the generic kind's settings](/reference/adapter-agent-client-protocol/) for what each `agent-client-protocol` key does and which validate checks guard it.
+A dispatch rule that sets `env` replaces the top-level map whole, so it restates every entry it keeps, `OPENCODE_CONFIG_CONTENT` included. A rule that only runs another model writes `model` in its own `agent-client-protocol` block and restates no `env`. See [the generic kind's settings](/reference/adapter-agent-client-protocol/) for what each `agent-client-protocol` key does and which validate checks guard it.
 
 Keep provider keys out of the workflow file. OpenCode reads them from its own login or from Sortie's environment, and substitutes `{env:NAME}` references inside its configuration document.
 
