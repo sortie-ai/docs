@@ -496,7 +496,7 @@ The `gitlab` kind also provides an SCM adapter and a CI status provider, so a Gi
 
 Both roles take `api_key` and `endpoint` from a top-level `gitlab:` block ([adapter pass-through configuration](/reference/workflow-config/#adapter-pass-through-configuration)), falling back to the `tracker` block's values for any key that block omits when `tracker.kind` is also `gitlab`. `endpoint` behaves exactly as it does for the tracker, defaulting to `https://gitlab.com` and taking the instance root rather than the API path.
 
-The CI status provider also requires `project`; the SCM adapter ignores it, because owner and repo arrive with each call. Neither role makes a network call when the adapter is built.
+Neither role reads `project`, because owner and repo arrive with each call; a `project` key in the `gitlab:` block is ignored. Neither role makes a network call when the adapter is built.
 
 ### SCM read operations
 
@@ -605,7 +605,7 @@ The platform's own mergeability check is not a backstop here: a merge request wi
 
 ### CI status provider
 
-The CI status provider drives the [`ci_failure` reaction](/reference/reactions/#reactionsci_failure). Reading a ref's CI status resolves the given ref to a commit SHA and the pipeline GitLab reports as that commit's current one, then reads that pipeline's commit-status list to exhaustion and normalizes each entry to a check run. A commit with no pipeline yields an empty check-run list and a pending result, the same convention the GitHub and Gitea providers use.
+The CI status provider drives the [`ci_failure` reaction](/reference/reactions/#reactionsci_failure). Reading a ref's CI status resolves the given ref to a commit SHA and the pipeline GitLab reports as that commit's current one, then reads that pipeline's commit-status list to exhaustion and normalizes each entry to a check run. A commit with no pipeline yields an empty check-run list and a pending result, the same convention the GitHub and Gitea providers use. The read targets the project named by the pull request's `owner` and `repo`, built [the same way as the SCM routes](#scm-read-operations), so it works when issues are tracked in a different project.
 
 The commit-status read scopes to one pipeline twice: on the wire, through the `pipeline_id` query parameter, and again after decoding, by discarding any entry whose own `pipeline_id` differs, across every page the read walks. The second check is what keeps the scope correct against a deployment that ignores the query parameter, whether the mismatched entries land on the first page or a later one.
 

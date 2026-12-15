@@ -407,7 +407,7 @@ A failed GraphQL read surfaces as an error, and the reaction retries it with bac
 
 ### CI status provider
 
-The CI status provider drives the [`ci_failure` reaction](/reference/reactions/#reactionsci_failure). Reading a ref's CI status (`GET /repos/{owner}/{repo}/commits/{ref}/check-runs`, paginated) reduces the check runs through the same aggregate rule every forge provider shares; neither the route's own `total_count` nor a platform-computed verdict is trusted.
+The CI status provider drives the [`ci_failure` reaction](/reference/reactions/#reactionsci_failure). Reading a ref's CI status (`GET /repos/{owner}/{repo}/commits/{ref}/check-runs`, paginated) reduces the check runs through the same aggregate rule every forge provider shares; neither the route's own `total_count` nor a platform-computed verdict is trusted. `{owner}/{repo}` is the repository the pull request lives in, taken from the pull request's `owner` and `repo`, never from `tracker.project`. The job and job-log reads below use the same repository.
 
 Two of the conclusion mappings are Sortie's own policy rather than a pass-through of GitHub's check-run conclusion: a run reporting `action_required` maps to failing, because the agent cannot perform the manual UI action a check like this is waiting on, and a run reporting `stale` maps to pending, because the check run that superseded it carries the conclusion that actually matters. Every other recognized conclusion maps to its direct domain equivalent; an unrecognized value maps to pending.
 

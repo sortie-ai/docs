@@ -115,11 +115,11 @@ gh label create needs-human --repo myorg/myrepo --color "D93F0B"
 
 ## How Sortie finds the repository and branch
 
-CI feedback needs a repository to query and a ref to check. It gets these from two sources, and you don't need extra config for either.
+CI feedback needs credentials, a repository to query, and a ref to check. You don't need extra config for any of them.
 
-**Repository coordinates** come from the tracker adapter. When `reactions.ci_failure.provider` matches `tracker.kind`, the `tracker` block already contains `api_key` and `project` (owner/repo for GitHub and Gitea, a namespace path or numeric ID for GitLab). CI feedback reuses these credentials. No additional configuration needed.
+**Credentials** come from the tracker adapter. When `reactions.ci_failure.provider` matches `tracker.kind`, CI feedback reuses the `api_key` and `endpoint` in the `tracker` block. No additional configuration needed.
 
-**The pull request identity** comes from `.sortie/scm.json` in the workspace. Your `after_run` hook writes this file after pushing code and opening the pull request. CI feedback needs `pr_number`, `owner`, and `repo` alongside `branch`; all four fields must be present for Sortie to seed a CI watch, and `branch` and `sha` alone do not qualify:
+**The repository and the pull request identity** come from `.sortie/scm.json` in the workspace. CI feedback reads the repository named by its `owner` and `repo`, never `tracker.project`, so issues can be tracked in one repository while pull requests open in another. Your `after_run` hook writes this file after pushing code and opening the pull request. CI feedback needs `pr_number`, `owner`, and `repo` alongside `branch`; all four fields must be present for Sortie to seed a CI watch, and `branch` and `sha` alone do not qualify:
 
 ```json
 {"branch": "sortie/PROJ-123", "sha": "abc123def456", "pushed_at": "2026-04-10T12:00:00Z", "pr_number": 42, "owner": "myorg", "repo": "myrepo"}
