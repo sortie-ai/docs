@@ -518,14 +518,17 @@ The reviewers, notes, and label-event routes all paginate through the same `Link
 
 ### Mergeability
 
-GitLab exposes mergeability as a single `detailed_merge_status` string rather than GitHub's `mergeable_state` enum. The adapter maps four values and treats everything else as blocked:
+GitLab exposes mergeability as a single `detailed_merge_status` string rather than GitHub's `mergeable_state` enum. The adapter maps the values below and treats everything else as blocked. The same merge request read carries a `has_conflicts` boolean, which the adapter consults only for the statuses in the first row:
 
 | `detailed_merge_status` | Mergeability |
 |---|---|
+| `locked_paths`, `need_rebase`, `not_approved`, or `security_policy_pipeline_check`, with `has_conflicts` true | Dirty |
 | `mergeable` | Clean |
 | `conflict` | Dirty |
 | `unchecked`, `checking`, `preparing`, `approvals_syncing` | Unknown |
-| Any other value, including one the adapter does not recognize | Blocked, logged at WARN when unrecognized |
+| Any other value, including one the adapter does not recognize, and the first row's statuses when `has_conflicts` is false | Blocked, logged at WARN when unrecognized |
+
+GitLab reports only the first failing check as `detailed_merge_status`, so a merge request that conflicts can carry one of the first row's statuses instead of `conflict`. The adapter relies on `has_conflicts` to see the conflict behind them, and maps the merge request to Dirty, which starts the [`merge_conflicts`](/reference/reactions/#reactionsmerge_conflicts) reaction. It ignores `has_conflicts` for every other status, because GitLab also sets it for a missing source branch and for a merge request without commits, and only behind those statuses does the adapter know the source branch exists and holds commits.
 
 The adapter never reports [`unstable`](/reference/reactions/#normalized-mergeability-states). A pipeline whose only failing job carries `allow_failure: true` reports `success`, so its merge request reports `mergeable` and maps to clean; the warning survives only in the pipeline's own detailed status, which no merge read consults.
 
