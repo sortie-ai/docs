@@ -80,6 +80,8 @@ The generated static site in `public/` is deployed to Cloudflare Workers via Wra
 npx wrangler deploy
 ```
 
+The build downloads the description of Sortie's HTTP API from the latest release and renders the API reference from it. It therefore needs network access, and a production build fails while no release carries `openapi.json`. `npm run server` renders the reference from the description on Sortie's main branch instead. Set `HUGO_PARAMS_APIDESCRIPTIONURL` to build against another published description.
+
 ### Check Links
 
 Every pull request runs the Links workflow, which builds the site and checks its links and anchors with [lychee](https://github.com/lycheeverse/lychee). To run the same check locally:

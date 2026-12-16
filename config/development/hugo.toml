@@ -1,0 +1,4 @@
+# A local preview renders the API reference from the main branch, which carries
+# the description before any release does. Production keeps the release asset.
+[params]
+apiDescriptionURL = "https://raw.githubusercontent.com/sortie-ai/sortie/main/docs/openapi.json"

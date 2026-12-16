@@ -112,701 +112,7 @@ Returns a full runtime snapshot: running sessions, retry queue, budget-exhausted
 curl http://localhost:7678/api/v1/state
 ```
 
-### Response
-
-```json
-{
-  "generated_at": "2026-03-26T14:30:00Z",
-  "version": "1.19.0",
-  "started_at": "2026-03-26T13:28:10Z",
-  "counts": {
-    "running": 1,
-    "retrying": 1,
-    "budget_exhausted": 1,
-    "parked": 1,
-    "pending_reactions": 2,
-    "between_stages": 1,
-    "held": 1,
-    "attention": 4
-  },
-  "running": [
-    {
-      "issue_id": "abc123",
-      "issue_identifier": "MT-649",
-      "issue_title": "Fix the flaky login test",
-      "issue_url": "https://tracker.example.com/browse/MT-649",
-      "issue_labels": ["bug", "backend"],
-      "issue_type": "Bug",
-      "state": "In Progress",
-      "session_id": "session-abc-001",
-      "turn_count": 7,
-      "self_review_active": false,
-      "self_review_iteration": 0,
-      "last_event": "turn_completed",
-      "last_message": "",
-      "started_at": "2026-03-26T14:10:12Z",
-      "dispatched_at": "2026-03-26T13:41:08Z",
-      "last_event_at": "2026-03-26T14:29:59Z",
-      "workspace_path": "/tmp/sortie_workspaces/MT-649",
-      "tokens": {
-        "input_tokens": 12500,
-        "output_tokens": 3200,
-        "total_tokens": 15700,
-        "cache_read_tokens": 8400,
-        "cache_write_tokens": 1200
-      },
-      "uncached_tokens": 7300,
-      "model_name": "<model-id-reported-by-the-agent>",
-      "rule_name": "bugfix",
-      "stage_lineage": null,
-      "stage_position": null,
-      "configured_model": "claude-sonnet-4-5",
-      "configured_effort": "medium",
-      "workflow_file": "WORKFLOW.md",
-      "agent_kind": "claude-code",
-      "api_request_count": 12,
-      "requests_by_model": {
-        "<model-id-reported-by-the-agent>": 12
-      },
-      "skills": [{"skill": "ce-plan"}, {"skill": "ce-work", "tool_error": true}],
-      "tool_time_percent": 34.7,
-      "api_time_percent": 51.2,
-      "tokens_measured": true,
-      "usage_arrival": "incremental",
-      "usage_attribution": "per_model",
-      "tokens_pending": false,
-      "tokens_awaited": false,
-      "api_requests_measured": true,
-      "used_sessions": 2,
-      "budget_sessions": 5,
-      "issue_tokens_completed": 105000,
-      "unmeasured_sessions": 0,
-      "used_tokens": 112300,
-      "used_tokens_complete": true,
-      "budget_tokens": 500000,
-      "budget_usd": 25,
-      "estimated_cost_usd": 0.06372,
-      "cost_status": "estimated",
-      "issue_estimated_cost_usd": 0.49872,
-      "issue_cost_status": "estimated",
-      "status_text": "Turn 7",
-      "status_text_full": "Running, turn 7.",
-      "dispatch_id": "RLQFSIOFERWGDW2HZY45W55VXK",
-      "quiet_at": "2026-03-26T14:32:29Z",
-      "stall_at": "2026-03-26T14:34:59Z",
-      "stall_text": null,
-      "stall_text_full": null,
-      "stall_off_text": null
-    }
-  ],
-  "retrying": [
-    {
-      "issue_id": "def456",
-      "issue_identifier": "MT-650",
-      "issue_title": "Retry the export job",
-      "issue_url": "https://tracker.example.com/browse/MT-650",
-      "issue_type": "Task",
-      "issue_labels": ["export"],
-      "state": "In Progress",
-      "dispatched_at": "2026-03-26T14:02:41Z",
-      "attempt": 3,
-      "due_at": "2026-03-26T14:35:00Z",
-      "error": "no available orchestrator slots",
-      "trigger": "timer",
-      "rule_name": "implement",
-      "agent_kind": "claude-code",
-      "configured_model": "claude-sonnet-4-5",
-      "stage_lineage": {
-        "chain_id": "7q2m4x9b1k5d8f3h6j0n2p4rst",
-        "previous": "specify",
-        "previous_outcome": "succeeded"
-      },
-      "stage_position": {
-        "chain": ["specify", "implement"],
-        "current": "implement",
-        "hop_count": 1,
-        "hop_ceiling": 10
-      },
-      "paused": false,
-      "status_text": "Retry 3 in 20s: no agent slot was free",
-      "status_text_full": "The retry came due and was not dispatched: no agent slot was free. Retry 3 in 20s."
-    }
-  ],
-  "budget_exhausted": [
-    {
-      "issue_id": "ghi789",
-      "issue_identifier": "MT-651",
-      "issue_title": "Migrate the billing tables",
-      "issue_url": "https://tracker.example.com/browse/MT-651",
-      "issue_type": "Task",
-      "issue_labels": [],
-      "state": "In Progress",
-      "dispatched_at": "2026-03-26T13:31:07Z",
-      "reason": "session_budget",
-      "used_sessions": 3,
-      "budget_sessions": 3,
-      "used_tokens": null,
-      "budget_tokens": null,
-      "used_usd": null,
-      "used_usd_complete": null,
-      "budget_usd": null,
-      "unmeasured_sessions": null,
-      "stopped_in_flight": null,
-      "exhausted_at": "2026-03-26T14:12:00Z",
-      "stage_lineage": null,
-      "stage_position": null,
-      "agent_kind": "claude-code",
-      "configured_model": "claude-sonnet-4-5",
-      "status_text": "Held: session budget reached",
-      "status_text_full": "Held at the session budget of 3. Sessions used: 3."
-    }
-  ],
-  "parked": [
-    {
-      "issue_id": "jkl012",
-      "issue_identifier": "MT-652",
-      "issue_title": "Rotate the signing keys",
-      "issue_url": "https://tracker.example.com/browse/MT-652",
-      "issue_type": "Task",
-      "issue_labels": ["security"],
-      "state": "In Progress",
-      "dispatched_at": "2026-03-26T13:41:20Z",
-      "reason": "agent_blocked",
-      "parked_state": "In Progress",
-      "label": "needs-human",
-      "label_applied": true,
-      "parked_at": "2026-03-26T14:05:00Z",
-      "rule_name": "bugfix",
-      "stage_position": null,
-      "agent_kind": "claude-code",
-      "configured_model": "claude-sonnet-4-5",
-      "status_text": "Parked: the agent needs a person",
-      "status_text_full": "Parked: the agent stopped because it cannot go on without a person. Parking label: `needs-human`."
-    }
-  ],
-  "pending_reactions": [
-    {
-      "issue_id": "mno345",
-      "issue_identifier": "MT-653",
-      "issue_title": "Add the export button",
-      "issue_url": "https://tracker.example.com/browse/MT-653",
-      "issue_type": "Story",
-      "issue_labels": ["export"],
-      "state": "In Review",
-      "kind": "ci",
-      "config_key": "ci_failure",
-      "pull_request": {
-        "number": 931,
-        "repository": "acme/web",
-        "url": "https://github.com/acme/web/pull/931",
-        "branch": "sortie/MT-653",
-        "head_sha": "4f1c2a9e8b7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b"
-      },
-      "created_at": "2026-03-26T14:09:30Z",
-      "dispatched_at": "2026-03-26T13:58:03Z",
-      "next_poll_at": "2026-03-26T14:31:40Z",
-      "wait": "poll_interval",
-      "used_attempts": 2,
-      "max_attempts": 2,
-      "escalated_at": "2026-03-26T14:26:40Z",
-      "escalation_trigger": "budget_exhausted",
-      "watch_ends_at": null,
-      "last_check": {
-        "observed_at": "2026-03-26T14:26:40Z",
-        "head_sha": "9b7e3d1c0a2f4e6b8d0c1a3e5f7b9d2c4e6a8f0b",
-        "status": "failing",
-        "failing_checks": ["Test"],
-        "failing": 1,
-        "pending": 0,
-        "passing": 4
-      },
-      "rule_name": "implement",
-      "stage_position": {
-        "chain": ["specify", "implement"],
-        "current": "implement",
-        "hop_count": 1,
-        "hop_ceiling": 10
-      },
-      "agent_kind": "claude-code",
-      "configured_model": "claude-sonnet-4-5",
-      "status_text": "CI escalated on #931",
-      "status_text_full": "Sortie escalated failing CI on PR #931; it keeps watching the pull request. CI fixes used: 2 of 2."
-    },
-    {
-      "issue_id": "mno345",
-      "issue_identifier": "MT-653",
-      "issue_title": "Add the export button",
-      "issue_url": "https://tracker.example.com/browse/MT-653",
-      "issue_type": "Story",
-      "issue_labels": ["export"],
-      "state": "In Review",
-      "kind": "review",
-      "config_key": "review_comments",
-      "pull_request": {
-        "number": 931,
-        "repository": "acme/web",
-        "url": "https://github.com/acme/web/pull/931",
-        "branch": "sortie/MT-653",
-        "head_sha": "4f1c2a9e8b7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b"
-      },
-      "created_at": "2026-03-26T14:09:30Z",
-      "dispatched_at": "2026-03-26T13:58:03Z",
-      "next_poll_at": "2026-03-26T14:30:55Z",
-      "wait": "debounce",
-      "used_attempts": 1,
-      "max_attempts": 3,
-      "escalated_at": null,
-      "watch_ends_at": "2026-03-26T14:39:30Z",
-      "last_check": {
-        "observed_at": "2026-03-26T14:29:58Z",
-        "actionable_comments": 3,
-        "new_comments": 1
-      },
-      "rule_name": "implement",
-      "stage_position": {
-        "chain": ["specify", "implement"],
-        "current": "implement",
-        "hop_count": 1,
-        "hop_ceiling": 10
-      },
-      "agent_kind": "claude-code",
-      "configured_model": "claude-sonnet-4-5",
-      "status_text": "1 new review comment on #931; next check in 55s",
-      "status_text_full": "Waiting for 1 new review comment on PR #931 (3 actionable) to settle; next check in 55s. Review fix runs used: 1 of 3."
-    }
-  ],
-  "between_stages": [
-    {
-      "issue_id": "stu901",
-      "issue_identifier": "MT-655",
-      "issue_title": "Plan the export schema",
-      "issue_url": "https://tracker.example.com/browse/MT-655",
-      "issue_type": "Story",
-      "issue_labels": ["export", "stage-implement"],
-      "state": "In Progress",
-      "source_rule": "specify",
-      "target_rule": "implement",
-      "target_label": "stage-implement",
-      "hopped_at": "2026-03-26T14:28:15Z",
-      "dispatched_at": "2026-03-26T14:03:41Z",
-      "rule_name": "implement",
-      "stage_position": {
-        "chain": ["specify", "implement"],
-        "current": "implement",
-        "hop_count": 1,
-        "hop_ceiling": 10
-      },
-      "agent_kind": "claude-code",
-      "configured_model": "claude-sonnet-4-5",
-      "hold": null,
-      "status_text": "Between stages: specify to implement",
-      "status_text_full": "Moved from stage specify to stage implement, and Sortie added `stage-implement`; implement starts when a poll tick reads that label on the issue."
-    }
-  ],
-  "active": [
-    {
-      "issue_id": "ghi789",
-      "issue_identifier": "MT-651",
-      "issue_title": "Migrate the billing tables",
-      "issue_url": "https://tracker.example.com/browse/MT-651",
-      "status": "budget_exhausted",
-      "stage_position": null,
-      "agent_kind": "claude-code",
-      "configured_model": "claude-sonnet-4-5",
-      "dispatched_at": "2026-03-26T13:31:07Z",
-      "status_text": "Held: session budget reached",
-      "status_text_full": "Held at the session budget of 3. Sessions used: 3.",
-      "pr_loop": {"ci_failure": {"result": "unrecorded", "continuations": 0}, "review_comments": {"result": "unrecorded", "continuations": 0}, "bot_review": {"result": "unrecorded", "continuations": 0}, "merge_conflicts": {"result": "unrecorded", "continuations": 0}, "auto_merge": {"result": "unrecorded", "continuations": 0}}
-    },
-    {
-      "issue_id": "abc123",
-      "issue_identifier": "MT-649",
-      "issue_title": "Fix the flaky login test",
-      "issue_url": "https://tracker.example.com/browse/MT-649",
-      "status": "running",
-      "rule_name": "bugfix",
-      "stage_position": null,
-      "agent_kind": "claude-code",
-      "configured_model": "claude-sonnet-4-5",
-      "dispatched_at": "2026-03-26T13:41:08Z",
-      "status_text": "Turn 7",
-      "status_text_full": "Running, turn 7.",
-      "pr_loop": {"ci_failure": {"result": "unrecorded", "continuations": 0}, "review_comments": {"result": "unrecorded", "continuations": 0}, "bot_review": {"result": "unrecorded", "continuations": 0}, "merge_conflicts": {"result": "unrecorded", "continuations": 0}, "auto_merge": {"result": "unrecorded", "continuations": 0}}
-    },
-    {
-      "issue_id": "jkl012",
-      "issue_identifier": "MT-652",
-      "issue_title": "Rotate the signing keys",
-      "issue_url": "https://tracker.example.com/browse/MT-652",
-      "status": "parked",
-      "rule_name": "bugfix",
-      "stage_position": null,
-      "agent_kind": "claude-code",
-      "configured_model": "claude-sonnet-4-5",
-      "dispatched_at": "2026-03-26T13:41:20Z",
-      "status_text": "Parked: the agent needs a person",
-      "status_text_full": "Parked: the agent stopped because it cannot go on without a person. Parking label: `needs-human`.",
-      "pr_loop": {"ci_failure": {"result": "unrecorded", "continuations": 0}, "review_comments": {"result": "unrecorded", "continuations": 0}, "bot_review": {"result": "unrecorded", "continuations": 0}, "merge_conflicts": {"result": "unrecorded", "continuations": 0}, "auto_merge": {"result": "unrecorded", "continuations": 0}}
-    },
-    {
-      "issue_id": "mno345",
-      "issue_identifier": "MT-653",
-      "issue_title": "Add the export button",
-      "issue_url": "https://tracker.example.com/browse/MT-653",
-      "status": "pending_reactions",
-      "rule_name": "implement",
-      "stage_position": {
-        "chain": ["specify", "implement"],
-        "current": "implement",
-        "hop_count": 1,
-        "hop_ceiling": 10
-      },
-      "agent_kind": "claude-code",
-      "configured_model": "claude-sonnet-4-5",
-      "reaction_kind": "ci",
-      "dispatched_at": "2026-03-26T13:58:03Z",
-      "status_text": "CI escalated on #931",
-      "status_text_full": "Sortie escalated failing CI on PR #931; it keeps watching the pull request. CI fixes used: 2 of 2.",
-      "pr_loop": {"ci_failure": {"result": "escalated", "continuations": 2}, "review_comments": {"result": "acted", "continuations": 1}, "bot_review": {"result": "quiet", "continuations": 0}, "merge_conflicts": {"result": "quiet", "continuations": 0}, "auto_merge": {"result": "unrecorded", "continuations": 0}}
-    },
-    {
-      "issue_id": "def456",
-      "issue_identifier": "MT-650",
-      "issue_title": "Retry the export job",
-      "issue_url": "https://tracker.example.com/browse/MT-650",
-      "status": "retrying",
-      "rule_name": "implement",
-      "stage_position": {
-        "chain": ["specify", "implement"],
-        "current": "implement",
-        "hop_count": 1,
-        "hop_ceiling": 10
-      },
-      "agent_kind": "claude-code",
-      "configured_model": "claude-sonnet-4-5",
-      "dispatched_at": "2026-03-26T14:02:41Z",
-      "status_text": "Retry 3 in 20s: no agent slot was free",
-      "status_text_full": "The retry came due and was not dispatched: no agent slot was free. Retry 3 in 20s.",
-      "pr_loop": {"ci_failure": {"result": "unrecorded", "continuations": 0}, "review_comments": {"result": "unrecorded", "continuations": 0}, "bot_review": {"result": "unrecorded", "continuations": 0}, "merge_conflicts": {"result": "unrecorded", "continuations": 0}, "auto_merge": {"result": "unrecorded", "continuations": 0}}
-    },
-    {
-      "issue_id": "stu901",
-      "issue_identifier": "MT-655",
-      "issue_title": "Plan the export schema",
-      "issue_url": "https://tracker.example.com/browse/MT-655",
-      "status": "between_stages",
-      "rule_name": "implement",
-      "stage_position": {
-        "chain": ["specify", "implement"],
-        "current": "implement",
-        "hop_count": 1,
-        "hop_ceiling": 10
-      },
-      "agent_kind": "claude-code",
-      "configured_model": "claude-sonnet-4-5",
-      "dispatched_at": "2026-03-26T14:03:41Z",
-      "status_text": "Between stages: specify to implement",
-      "status_text_full": "Moved from stage specify to stage implement, and Sortie added `stage-implement`; implement starts when a poll tick reads that label on the issue.",
-      "pr_loop": {"ci_failure": {"result": "unrecorded", "continuations": 0}, "review_comments": {"result": "unrecorded", "continuations": 0}, "bot_review": {"result": "unrecorded", "continuations": 0}, "merge_conflicts": {"result": "unrecorded", "continuations": 0}, "auto_merge": {"result": "unrecorded", "continuations": 0}}
-    }
-  ],
-  "held": [
-    {
-      "issue_id": "vwx234",
-      "issue_identifier": "MT-656",
-      "issue_title": "Wire the export queue",
-      "issue_url": "https://tracker.example.com/browse/MT-656",
-      "issue_type": "Story",
-      "issue_labels": ["export"],
-      "state": "To Do",
-      "hold": {
-        "reason": "blocked_by",
-        "held_since": "2026-03-26T14:12:30Z",
-        "blockers": [
-          {"issue_id": "stu901", "issue_identifier": "MT-655", "state": "In Progress"}
-        ],
-        "slot": null,
-        "resets_at": null,
-        "reason_text": "Blocked by MT-655 (In Progress)",
-        "release_text": "Released when the blocker reaches a terminal state."
-      },
-      "status_text": "Blocked by MT-655 (In Progress)",
-      "status_text_full": "Blocked by MT-655 (In Progress). Sortie dispatches the issue once the blocker reaches a terminal state."
-    }
-  ],
-  "attention": [
-    {
-      "id": "436a04996ce8317d45cdb082d7ee656a",
-      "kind": "workflow_reload_failed",
-      "severity": "critical",
-      "since": "2026-03-26T14:29:41Z",
-      "acknowledged_at": null,
-      "reason_text": "WORKFLOW.md failed to load",
-      "why_text": "WORKFLOW.md failed to load (config: agent.turn_timeout_ms: must be greater than 0), so poll ticks dispatch nothing until it loads, and the configuration that last loaded stays in effect.",
-      "clears_text": "Clears when WORKFLOW.md loads again, which Sortie tries each time the file is saved and on every poll tick.",
-      "action": {"kind": "acknowledge"},
-      "evidence": {
-        "file": "WORKFLOW.md",
-        "error": "config: agent.turn_timeout_ms: must be greater than 0"
-      }
-    },
-    {
-      "id": "9ee206201099385b431c9bb01911553f",
-      "kind": "parked",
-      "severity": "warning",
-      "since": "2026-03-26T14:05:00Z",
-      "acknowledged_at": null,
-      "issue_id": "jkl012",
-      "issue_identifier": "MT-652",
-      "issue_title": "Rotate the signing keys",
-      "issue_url": "https://tracker.example.com/browse/MT-652",
-      "reason_text": "Parked: the agent needs a person",
-      "why_text": "The agent stopped because it cannot go on without a person, so Sortie parked the issue under the label `needs-human`.",
-      "clears_text": "Clears when a poll tick finds `needs-human` removed from the issue, or the issue moved out of In Progress.",
-      "action": {"kind": "open_issue", "url": "https://tracker.example.com/browse/MT-652"},
-      "evidence": {
-        "reason": "agent_blocked",
-        "label": "needs-human"
-      }
-    },
-    {
-      "id": "464f9ff8ea54c4c6cfb43af394234d57",
-      "kind": "budget_held",
-      "severity": "warning",
-      "since": "2026-03-26T14:12:00Z",
-      "acknowledged_at": null,
-      "issue_id": "ghi789",
-      "issue_identifier": "MT-651",
-      "issue_title": "Migrate the billing tables",
-      "issue_url": "https://tracker.example.com/browse/MT-651",
-      "reason_text": "Session budget reached",
-      "why_text": "The issue has used 3 sessions of its budget of 3.",
-      "clears_text": "Clears on the next poll tick after `agent.max_sessions` is raised above 3 or is removed, or after the issue leaves the active tracker states.",
-      "action": {"kind": "acknowledge"},
-      "evidence": {
-        "reason": "session_budget",
-        "used_sessions": 3,
-        "budget_sessions": 3
-      }
-    },
-    {
-      "id": "cf5210ceffa49562e16b5c7c7a9aeb36",
-      "kind": "reaction_escalated",
-      "severity": "warning",
-      "since": "2026-03-26T14:26:40Z",
-      "acknowledged_at": null,
-      "issue_id": "mno345",
-      "issue_identifier": "MT-653",
-      "issue_title": "Add the export button",
-      "issue_url": "https://tracker.example.com/browse/MT-653",
-      "reason_text": "CI escalated on #931",
-      "why_text": "Sortie escalated failing CI on PR #931 after 2 of 2 CI fixes; the latest check found Test failing.",
-      "clears_text": "Clears when a check of PR #931 passes, a new commit lands on it, it merges or closes, `reactions.ci_failure.max_retries` rises above 2, or the issue reaches a terminal tracker state or leaves In Review.",
-      "action": {"kind": "open_pull_request", "url": "https://github.com/acme/web/pull/931"},
-      "evidence": {
-        "reaction_kind": "ci",
-        "config_key": "ci_failure",
-        "pull_request": {
-          "number": 931,
-          "repository": "acme/web",
-          "url": "https://github.com/acme/web/pull/931",
-          "branch": "sortie/MT-653",
-          "head_sha": "4f1c2a9e8b7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b"
-        },
-        "escalation_trigger": "budget_exhausted",
-        "used_attempts": 2,
-        "max_attempts": 2,
-        "last_check": {
-          "observed_at": "2026-03-26T14:26:40Z",
-          "head_sha": "9b7e3d1c0a2f4e6b8d0c1a3e5f7b9d2c4e6a8f0b",
-          "status": "failing",
-          "failing_checks": ["Test"],
-          "failing": 1,
-          "pending": 0,
-          "passing": 4
-        }
-      }
-    }
-  ],
-  "agent_totals": {
-    "input_tokens": 45000,
-    "output_tokens": 18200,
-    "total_tokens": 63200,
-    "cache_read_tokens": 31500,
-    "cache_write_tokens": 4800,
-    "seconds_running": 2847.3,
-    "unmeasured_sessions": 3,
-    "running_unreported": 0,
-    "running_non_reporting": 0
-  },
-  "rate_limits": {
-    "claude-code": {
-      "reported_at": "2026-03-26T14:02:00Z",
-      "windows": [
-        {
-          "label": "5-hour limit",
-          "used_percent": null,
-          "status": "allowed",
-          "resets_at": "2026-03-26T17:00:00Z",
-          "reported_at": "2026-03-26T14:02:00Z",
-          "amount": null
-        },
-        {
-          "label": "Weekly limit",
-          "used_percent": 82,
-          "status": "warning",
-          "resets_at": "2026-03-28T09:00:00Z",
-          "reported_at": "2026-03-26T11:40:00Z",
-          "amount": null
-        }
-      ]
-    }
-  },
-  "active_estimated_cost_usd": 0.06372,
-  "cost_unpriced_running": 0,
-  "spend_ceiling": {
-    "daily": {
-      "budget_usd": 100,
-      "used_usd": 41.27,
-      "used_usd_complete": true,
-      "holds_dispatch": false,
-      "resets_at": "2026-03-27T00:00:00Z"
-    },
-    "weekly": {
-      "budget_usd": 400,
-      "used_usd": 212.5,
-      "used_usd_complete": true,
-      "holds_dispatch": false,
-      "resets_at": "2026-03-30T00:00:00Z"
-    },
-    "monthly": null
-  },
-  "config": {
-    "tracker": {
-      "kind": "jira",
-      "project": "PROJ",
-      "project_url": "https://acme.atlassian.net/browse/PROJ",
-      "active_states": ["To Do", "In Progress"],
-      "in_progress_state": "In Progress",
-      "handoff_state": "In Review",
-      "terminal_states": ["Done"]
-    },
-    "polling": {
-      "interval_ms": 30000
-    },
-    "agent": {
-      "kind": "claude-code",
-      "usage_arrival": "incremental",
-      "max_turns": 20,
-      "stall_timeout_ms": 300000,
-      "max_retry_backoff_ms": 300000,
-      "max_sessions": 5,
-      "max_tokens": 500000,
-      "max_cost_usd": 25,
-      "max_concurrent_agents": 4,
-      "max_concurrent_agents_by_state": {}
-    },
-    "worker": {
-      "ssh_hosts": [],
-      "max_concurrent_agents_per_host": null
-    },
-    "dispatch": {
-      "rules": [
-        {
-          "name": "specify",
-          "selected_by": "match",
-          "match": {"issue_type": ["Story"]},
-          "next": "implement",
-          "agent_kind": "claude-code",
-          "usage_arrival": "incremental"
-        },
-        {
-          "name": "implement",
-          "selected_by": "stage",
-          "stage": "stage-implement",
-          "agent_kind": "claude-code",
-          "usage_arrival": "incremental"
-        },
-        {
-          "name": "bugfix",
-          "selected_by": "match",
-          "match": {"labels": ["bug"], "priority": {"op": "lte", "value": 2}},
-          "agent_kind": "claude-code",
-          "usage_arrival": "incremental"
-        }
-      ],
-      "default": null,
-      "chains": [["specify", "implement"]],
-      "max_consecutive_hops": null,
-      "hop_ceiling": 10
-    },
-    "reactions": {
-      "ci_failure": {
-        "max_retries": 2,
-        "triage": false,
-        "escalation": "label",
-        "escalation_label": "needs-human"
-      },
-      "review_comments": {
-        "max_continuation_turns": 3,
-        "debounce_ms": 60000,
-        "poll_interval_ms": 120000,
-        "triage": false,
-        "escalation": "label",
-        "escalation_label": "needs-human"
-      },
-      "bot_review": {
-        "max_continuation_turns": 5,
-        "poll_interval_ms": 60000,
-        "bot_usernames": ["review-bot"],
-        "triage": false,
-        "escalation": "none"
-      },
-      "merge_conflicts": {
-        "max_retries": 1,
-        "poll_interval_ms": 60000,
-        "triage": false,
-        "escalation": "label",
-        "escalation_label": "needs-human"
-      },
-      "auto_merge": {
-        "strategy": "squash",
-        "require_ci": true,
-        "delete_branch": true,
-        "poll_interval_ms": 60000,
-        "max_retries": null,
-        "escalation": "label",
-        "escalation_label": "needs-human"
-      }
-    },
-    "token_rates": {
-      "claude-code": {
-        "input_per_mtok": 3,
-        "output_per_mtok": 15,
-        "cache_read_per_mtok": 0.3,
-        "cache_write_per_mtok": null,
-        "complete": true,
-        "per_kind": true
-      },
-      "codex": {
-        "input_per_mtok": 2.5,
-        "output_per_mtok": null,
-        "cache_read_per_mtok": null,
-        "cache_write_per_mtok": null,
-        "complete": false,
-        "per_kind": true
-      }
-    }
-  },
-  "health": {
-    "database": {"status": "pass", "checked_at": "2026-03-26T14:29:58Z", "last_success_at": "2026-03-26T14:29:58Z", "consecutive_failures": 0, "failing_since": null},
-    "preflight": {"status": "fail", "checked_at": "2026-03-26T14:29:58Z", "last_success_at": "2026-03-26T14:29:28Z", "consecutive_failures": 1, "failing_since": "2026-03-26T14:29:58Z", "error": "dispatch preflight failed: workflow file cannot be loaded: config: agent.turn_timeout_ms: must be greater than 0"},
-    "workflow": {"file": "WORKFLOW.md", "status": "fail", "checked_at": "2026-03-26T14:29:58Z", "last_success_at": "2026-03-26T14:29:28Z", "consecutive_failures": 2, "failing_since": "2026-03-26T14:29:41Z", "error": "config: agent.turn_timeout_ms: must be greater than 0"},
-    "poll": {"status": "fail", "checked_at": "2026-03-26T14:29:58Z", "last_success_at": "2026-03-26T14:29:28Z", "consecutive_failures": 1, "failing_since": "2026-03-26T14:29:58Z", "outcome": "preflight_failed", "next_poll_at": "2026-03-26T14:30:28Z", "summary_text": "The latest poll stopped at the dispatch preflight before reading the tracker; the last successful poll was 32s ago."},
-    "scm": {"provider": "github", "status": "pass", "checked_at": "2026-03-26T14:29:58Z", "last_success_at": "2026-03-26T14:29:58Z", "consecutive_failures": 0, "failing_since": null}
-  }
-}
-```
+{{% http-api route="GET /api/v1/state" %}}
 
 ### Field notes
 
@@ -1168,18 +474,18 @@ Sortie keeps the list in memory only. It is empty until a poll tick has run the 
 
 The `hold` of a `held[]` entry and of a `between_stages[]` entry has these members.
 
-| Field | Type | Description |
-|---|---|---|
-| `reason` | string | Why the pass held the issue; one of the values below. A client that meets a value it does not know shows `reason_text` and `release_text`. |
-| `held_since` | string | When a dispatch pass first held the issue, in UTC. Never `null`. It does not change while later passes keep the issue held, whatever their reasons, nor across a tick that ends before the loop. It is new when a pass that runs the loop does not hold the issue and a later pass does, and after a restart. |
-| `blockers` | array or `null` | Non-null exactly for `blocked_by`: every blocker whose state is empty or not terminal, in the order the tracker returned them. Each has `issue_id`, `issue_identifier`, `display_identifier` (omitted when empty), and `state` (omitted when the tracker returned none; masked). |
-| `slot` | object or `null` | Non-null exactly for `agent_slots_full`. `scope` is `global` or `state`. `state` is the issue's tracker state as the pass read it, present exactly for scope `state`, and masked. `used` is the number of sessions running against the limit, and `limit` is the limit. |
-| `resets_at` | string or `null` | Non-null exactly for the spend reasons and `usage_limit`: when the holding window or usage limit resets, in UTC. |
-| `agent_kind` | string or absent | Present exactly for `usage_limit`: the agent kind whose new sessions the hold stops. |
-| `model_only` | boolean or absent | Present and `true` for a `usage_limit` hold that stops the agent kind on one configured model alone. Absent when the hold stops every model of the kind. |
-| `model` | string or absent | The configured model a `model_only` hold stops. Absent for a hold on every model and for the runtime's default model. |
-| `reason_text` | string | A short sentence that says why. It ends without a period. |
-| `release_text` | string | One sentence that says what releases the hold. It ends with a period. |
+| Field | Description |
+|---|---|
+| `reason` | Why the pass held the issue; one of the values below. A client that meets a value it does not know shows `reason_text` and `release_text`. |
+| `held_since` | When a dispatch pass first held the issue, in UTC. Never `null`. It does not change while later passes keep the issue held, whatever their reasons, nor across a tick that ends before the loop. It is new when a pass that runs the loop does not hold the issue and a later pass does, and after a restart. |
+| `blockers` | Non-null exactly for `blocked_by`: every blocker whose state is empty or not terminal, in the order the tracker returned them. Each has `issue_id`, `issue_identifier`, `display_identifier` (omitted when empty), and `state` (omitted when the tracker returned none; masked). |
+| `slot` | Non-null exactly for `agent_slots_full`. `scope` is `global` or `state`. `state` is the issue's tracker state as the pass read it, present exactly for scope `state`, and masked. `used` is the number of sessions running against the limit, and `limit` is the limit. |
+| `resets_at` | Non-null exactly for the spend reasons and `usage_limit`: when the holding window or usage limit resets, in UTC. |
+| `agent_kind` | Present exactly for `usage_limit`: the agent kind whose new sessions the hold stops. |
+| `model_only` | Present and `true` for a `usage_limit` hold that stops the agent kind on one configured model alone. Absent when the hold stops every model of the kind. |
+| `model` | The configured model a `model_only` hold stops. Absent for a hold on every model and for the runtime's default model. |
+| `reason_text` | A short sentence that says why. It ends without a period. |
+| `release_text` | One sentence that says what releases the hold. It ends with a period. |
 
 | `reason` | The pass held the issue because |
 |---|---|
@@ -1198,20 +504,20 @@ A hold has one reason. While a spend window holds, an issue that a full capacity
 
 **`attention[]` entries:** Things that need a person. Sortie derives the list on each request from the rows above and the `health` block and stores it nowhere, so an item exists exactly while its cause holds and disappears on the first request after the cause clears. The list is always present, `[]` when nothing needs a person, and `counts.attention` is the number of items whose `acknowledged_at` is `null`. A person can [acknowledge an item](#post-apiv1attentionidacknowledge-acknowledge-an-attention-item) to record that it was seen. The item stays in the list, with `acknowledged_at` set, until its cause clears, and no longer counts. A client that shows the list needs no ordering, wording, or counting rules of its own: the order, the sentences, and the action come with each item.
 
-| Field | Type | Description |
-|---|---|---|
-| `id` | string | 32 lowercase hexadecimal characters. It stays the same while the cause holds, across requests and across a restart, and a recurrence of the cause gets a new one. Sortie stores an acknowledgement under it, and the acknowledge endpoint takes it in the path. See [item IDs](#attention-item-ids). |
-| `kind` | string | What the item is about; see the table below. |
-| `severity` | string | `critical` marks a cause under which poll ticks dispatch nothing for any issue. `warning` marks a cause about one issue. The severity belongs to the kind and does not grow with age. |
-| `since` | string or `null` | When the cause began, in UTC. `null` only for a park whose stored time cannot be read. |
-| `acknowledged_at` | string or `null` | When a person first acknowledged the item, in UTC. `null` while nobody has. Always present. |
-| `issue_id`, `issue_identifier` | string | The tracker-internal issue ID and the human-readable key, copied from the source row. Absent on an item about the process. |
-| `display_identifier`, `issue_title`, `issue_url` | string | Copied from the source row as that row serves them. Each omitted when empty, and absent on an item about the process. |
-| `reason_text` | string | A short phrase that says what needs a person. It ends without a period. |
-| `why_text` | string | One sentence that says why it needs a person. |
-| `clears_text` | string | One sentence that says what clears the item. |
-| `action` | object | The one action a client should offer. `kind` is `open_issue`, `open_pull_request`, or `acknowledge`. `url` is present exactly for `open_issue` (the issue's link) and `open_pull_request` (the pull request's link). `acknowledge` is the action of an item with nothing to open. Any current item can be acknowledged, whatever its `action.kind`. |
-| `evidence` | object | The facts behind the item; members below. Always present, and `{}` when the kind carries none. |
+| Field | Description |
+|---|---|
+| `id` | 32 lowercase hexadecimal characters. It stays the same while the cause holds, across requests and across a restart, and a recurrence of the cause gets a new one. Sortie stores an acknowledgement under it, and the acknowledge endpoint takes it in the path. See [item IDs](#attention-item-ids). |
+| `kind` | What the item is about; see the table below. |
+| `severity` | `critical` marks a cause under which poll ticks dispatch nothing for any issue. `warning` marks a cause about one issue. The severity belongs to the kind and does not grow with age. |
+| `since` | When the cause began, in UTC. `null` only for a park whose stored time cannot be read. |
+| `acknowledged_at` | When a person first acknowledged the item, in UTC. `null` while nobody has. Always present. |
+| `issue_id`, `issue_identifier` | The tracker-internal issue ID and the human-readable key, copied from the source row. Absent on an item about the process. |
+| `display_identifier`, `issue_title`, `issue_url` | Copied from the source row as that row serves them. Each omitted when empty, and absent on an item about the process. |
+| `reason_text` | A short phrase that says what needs a person. It ends without a period. |
+| `why_text` | One sentence that says why it needs a person. |
+| `clears_text` | One sentence that says what clears the item. |
+| `action` | The one action a client should offer. `kind` is `open_issue`, `open_pull_request`, or `acknowledge`. `url` is present exactly for `open_issue` (the issue's link) and `open_pull_request` (the pull request's link). `acknowledge` is the action of an item with nothing to open. Any current item can be acknowledged, whatever its `action.kind`. |
+| `evidence` | The facts behind the item; members below. Always present, and `{}` when the kind carries none. |
 
 `kind` values, with the cause that raises each:
 
@@ -1258,7 +564,7 @@ A `reaction_escalated` item for a row rebuilt after a restart carries `open_issu
 
 What clears each cause is the source's own rule, and `clears_text` words it. A park lifts when a person removes its label after Sortie has seen it there, or moves the issue to another tracker state. A hold leaves the set when a poll tick finds the issue no longer at a ceiling or among the candidates, for example after the ceiling is raised or removed. A reaction escalation ends on the facts under [standing escalations](/reference/reactions/#standing-escalations). A reload failure ends with the next load that succeeds, and a preflight failure with the next preflight that passes.
 
-Items are ordered by `severity` (`critical` before `warning`), then by `since` (`null` first, then ascending), then by `id` ascending. The order is total, so the same state serves the same list. The `attention` array of the example above holds the failed reload first, because it is `critical`, then the park, the hold, and the CI escalation in the order of their `since`. It holds no `preflight_failed` item, because the preflight error is the load error.
+Items are ordered by `severity` (`critical` before `warning`), then by `since` (`null` first, then ascending), then by `id` ascending. The order is total, so the same state serves the same list.
 
 #### Attention item IDs
 
@@ -1289,10 +595,10 @@ Sortie stores an acknowledgement, so it survives a restart for as long as the it
 
 The value is an object with one member for each key of `config.reactions`, named as in `WORKFLOW.md`, and `{}` when `config.reactions` is empty. The `label_commands` member covers the review and fix label commands together. Each member holds two keys:
 
-| Field | Type | Description |
-|---|---|---|
-| `result` | string | `escalated` when a kind of the reaction began an escalation in the pass, one that has since ended included. Otherwise `acted` when Sortie applied a triage verdict, merged the pull request, moved the issue after the merge, or scheduled a run for the reaction in the pass. Otherwise `quiet` when Sortie watched the pull request for the reaction and had nothing to act on. Otherwise `unrecorded`. |
-| `continuations` | integer | The runs Sortie scheduled for the reaction in the pass, `0` when none. A run that a budget hold kept from starting still counts. |
+| Field | Description |
+|---|---|
+| `result` | `escalated` when a kind of the reaction began an escalation in the pass, one that has since ended included. Otherwise `acted` when Sortie applied a triage verdict, merged the pull request, moved the issue after the merge, or scheduled a run for the reaction in the pass. Otherwise `quiet` when Sortie watched the pull request for the reaction and had nothing to act on. Otherwise `unrecorded`. |
+| `continuations` | The runs Sortie scheduled for the reaction in the pass, `0` when none. A run that a budget hold kept from starting still counts. |
 
 `unrecorded` means Sortie has no record, which differs from `quiet`, where Sortie watched and found nothing to act on. Every member reads `unrecorded` for a pass with no `chain_id` or no `dispatched_at`, and for a pass that began before Sortie recorded reaction activity.
 
@@ -1302,10 +608,10 @@ The value is an object with one member for each key of `config.reactions`, named
 
 Every row of `running`, `retrying`, `budget_exhausted`, `parked`, `pending_reactions`, `between_stages`, and `held` carries a pair of sentences that say in plain English what the issue is doing, what it waits on, or how it ended. Every entry of [`active`](#field-notes) carries the pair of its deciding row. The `poll` check of [`health`](#field-notes) carries one further sentence, `summary_text`, that follows the rules below. The per-issue response of [`GET /api/v1/{identifier}`](#get-apiv1identifier-issue-detail) carries the same pair on its rows and once for the issue, and every [`issue_outcome`](#issue-outcome) carries a pair too.
 
-| Field | Type | Description |
-|---|---|---|
-| `status_text` | string | The short sentence, for a row or a lane. It ends without a period. |
-| `status_text_full` | string | The long sentence, for an issue page. It ends with a period. |
+| Field | Description |
+|---|---|
+| `status_text` | The short sentence, for a row or a lane. It ends without a period. |
+| `status_text_full` | The long sentence, for an issue page. It ends with a period. |
 
 - Both keys are always present and never empty. A sentence that cannot be rendered reads `Status not available`, and Sortie logs the failure.
 - Sentences are English and are not translated.
@@ -1317,8 +623,6 @@ Every row of `running`, `retrying`, `budget_exhausted`, `parked`, `pending_react
 - A sentence is masked like `issue_title`, so a value Sortie knows to be a secret reads `[redacted]`.
 - A retry sentence that quotes the error of the run before it quotes the plain sentence the retry's `error` serves, not the stored text.
 - The sentences are for display. Every field a sentence is built from stays in the response, so a client that needs data reads those fields and does not parse the text.
-
-The examples on this page show the sentences for the values they hold, with a snapshot generated at `2026-03-26T14:30:00Z`.
 
 #### Dispatch time and stage position
 
@@ -1440,14 +744,14 @@ Most members follow the last successful load of `WORKFLOW.md`; a reload that fai
 
 **`health`:** The health of Sortie's own checks, so a client sees a failed reload, a failed preflight, or a failing tracker without reading the log. It holds a member per check: `database`, `preflight`, `workflow`, `poll`, and `scm`. Every check carries the members of the first table, and `workflow`, `poll`, and `scm` add members of their own. A time Sortie does not have is `null`.
 
-| Field | Type | Description |
-|---|---|---|
-| `status` | string | `fail` exactly when `consecutive_failures` is above `0`, otherwise `pass`. A check that has not run yet reads `pass`. |
-| `checked_at` | string or `null` | When the latest run ended, in UTC. `null` until the check has run. |
-| `last_success_at` | string or `null` | When a run last passed, in UTC. `null` until one has. |
-| `consecutive_failures` | integer | The runs that failed since `last_success_at`, the latest one included. `0` while the check passes. |
-| `failing_since` | string or `null` | When the first of those runs ended, in UTC. `null` while the check passes. |
-| `error` | string or absent | The latest failure's text. A value registered as a secret reads `[redacted]`, and the workflow file's full path is shortened to its base name. Absent while the check passes. |
+| Field | Description |
+|---|---|
+| `status` | `fail` exactly when `consecutive_failures` is above `0`, otherwise `pass`. A check that has not run yet reads `pass`. |
+| `checked_at` | When the latest run ended, in UTC. `null` until the check has run. |
+| `last_success_at` | When a run last passed, in UTC. `null` until one has. |
+| `consecutive_failures` | The runs that failed since `last_success_at`, the latest one included. `0` while the check passes. |
+| `failing_since` | When the first of those runs ended, in UTC. `null` while the check passes. |
+| `error` | The latest failure's text. A value registered as a secret reads `[redacted]`, and the workflow file's full path is shortened to its base name. Absent while the check passes. |
 
 | Check | What feeds it | Members of its own |
 |---|---|---|
@@ -1506,152 +810,62 @@ An issue with no `issue_outcome` matches neither ending bound, so a request that
 
 Sortie checks every parameter before it reads anything. A parameter outside this table, a parameter given more than once, and a value outside the ranges above answer `400`, so a misspelled filter never returns unfiltered rows.
 
-### Response
-
-```json
-{
-  "runs": [
-    {
-      "run_id": 42,
-      "issue_id": "abc123",
-      "issue_identifier": "MT-649",
-      "issue_title": "Fix the flaky login test",
-      "issue_url": "https://tracker.example.com/browse/MT-649",
-      "attempt": 2,
-      "status": "succeeded",
-      "error": null,
-      "declared_outcome": null,
-      "agent_text": null,
-      "rule_name": "implement",
-      "agent_kind": "claude-code",
-      "configured_model": "claude-sonnet-4-20250514",
-      "configured_effort": "high",
-      "model_name": "claude-sonnet-4-20250514",
-      "workflow_file": "WORKFLOW.md",
-      "started_at": "2026-03-26T14:10:12Z",
-      "completed_at": "2026-03-26T14:31:47Z",
-      "dispatched_at": "2026-03-26T13:48:20Z",
-      "turns_completed": 9,
-      "tokens": {
-        "input_tokens": 52000,
-        "output_tokens": 9100,
-        "total_tokens": 61100,
-        "cache_read_tokens": 30000,
-        "cache_write_tokens": 4000
-      },
-      "uncached_tokens": 31100,
-      "usage_completeness": "complete",
-      "usage_provenance": [{"source": "output", "strategy": "live"}],
-      "vendor_amounts": [],
-      "unmeasured_cause": null,
-      "unmeasured_units": [],
-      "estimated_cost_usd": 0.1923,
-      "cost_status": "estimated",
-      "model_usage": [
-        {
-          "model": "claude-sonnet-4-20250514",
-          "tokens": {
-            "input_tokens": 52000,
-            "output_tokens": 9100,
-            "total_tokens": 61100,
-            "cache_read_tokens": 30000,
-            "cache_write_tokens": 4000
-          },
-          "uncached_tokens": 31100,
-          "estimated_cost_usd": 0.1923,
-          "cost_status": "estimated",
-          "unrated_classes": [],
-          "price_source": "embedded"
-        }
-      ],
-      "chain_id": "3c8v5n2w7r1t4y6u9i0o8p2asd",
-      "stage_previous": "specify",
-      "stage_previous_outcome": "succeeded",
-      "stage_target": "review",
-      "stage_result": "advanced",
-      "stage_chain": ["specify", "implement"],
-      "self_review": {
-        "final_verdict": "pass",
-        "total_iterations": 2,
-        "cap_reached": false
-      },
-      "origin_recorded": true,
-      "trigger": "ci_fix",
-      "reaction_kind": "ci",
-      "reaction_config_key": "ci_failure",
-      "session_id": "session-abc-002",
-      "ssh_host": "",
-      "dispatch_id": "K2VD7QXN4MZB5TLH6RYC3PWJ2F",
-      "skills": [{"skill": "ce-plan"}, {"skill": "ce-work", "tool_error": true}],
-      "pr_loop": {"ci_failure": {"result": "acted", "continuations": 1}, "review_comments": {"result": "unrecorded", "continuations": 0}, "bot_review": {"result": "unrecorded", "continuations": 0}, "merge_conflicts": {"result": "unrecorded", "continuations": 0}, "auto_merge": {"result": "unrecorded", "continuations": 0}},
-      "issue_outcome": {
-        "kind": "merged",
-        "observed_at": "2026-03-26T15:02:09Z",
-        "merge_path": "auto_merge",
-        "pull_request": {"number": 311, "repository": "acme/shop"},
-        "status_text": "Merged #311",
-        "status_text_full": "Ended merged: auto-merge merged PR #311."
-      }
-    }
-  ],
-  "next_cursor": "42"
-}
-```
-
-`runs` is `[]` when no run matches.
+{{% http-api route="GET /api/v1/runs" %}}
 
 ### Field notes
+
+`runs` is `[]` when no run matches.
 
 Runs are ordered by descending `run_id`, which is the order Sortie recorded them. Sortie records a run when it completes, so this is completion order. `next_cursor` is `null` on the last page. Otherwise it is the `run_id` of the page's last run, as a string; pass it back as `cursor` together with the same filters to read the next page. A run recorded between two requests never moves a served run to another page.
 
 **Run fields:**
 
-| Field | Type | Description |
-|---|---|---|
-| `run_id` | integer | The run's key in run history, and the paging key. |
-| `issue_id` | string | The tracker's issue ID. |
-| `issue_identifier` | string | The issue identifier the run was recorded under. |
-| `display_identifier` | string | The qualified form of the identifier for trackers where the identifier alone is ambiguous, such as `"owner/repo#9"`. Omitted when empty. |
-| `issue_title` | string | The issue title recorded with the run. Omitted when empty. Masked. |
-| `issue_url` | string | The tracker's web link to the issue. Omitted when empty. Masked. |
-| `attempt` | integer | One-based attempt number. |
-| `status` | string | Terminal outcome of the run: `"succeeded"`, `"failed"`, `"cancelled"`, `"ci_failed"`, `"needs_person"`, `"budget_stopped"`, or `"usage_limited"`. `"usage_limited"` is a run a provider usage limit refused before it produced output, with a reset time reported. `"budget_stopped"` is a session the per-issue token or money ceiling cancelled while it was still running; `error` then carries the figures behind the stop as a sentence: the tokens used and the ceiling, as in `Sortie stopped the run because the issue used 1.5M tokens, reaching its limit of 1M.`, or the estimated cost and the ceiling, as in `Sortie stopped the run because the issue's estimated cost, $12.40, reached its limit of $10.00.` |
-| `error` | string or `null` | The run's error message. `null` when the run recorded none. Masked. A withheld handoff, an agent error, a worker stage error, a failed CI check, a budget stop, and the reason Sortie cancelled the run (a stall, the issue reaching a final or inactive state, or shutdown) read as a plain sentence, such as `Sortie stopped the session before the agent finished turn 1.` or `The agent sent no event within the stall timeout, so Sortie stopped the run.`, with any message the agent supplied kept after a colon unless it only repeats the sentence; every other error is served as stored. |
-| `declared_outcome` | string or `null` | The status the agent ended the run on: `"blocked"`, `"needs-human-review"`, or `"no-change-needed"`. It states what the agent declared, and `status` stays the disposition Sortie recorded, so a `needs-human-review` run whose handoff Sortie withheld reads `"failed"` with its declaration. `null` when the run ended on no recognized status, and for a run recorded before Sortie stored it. Never `""`. |
-| `agent_text` | string or `null` | The agent's statement that came with the status in `declared_outcome`, after the cleanup described under [stop statement](/reference/agent-extensions/#stop-statement). `null` when the agent wrote none and whenever `declared_outcome` is `null`. Never `""`. Masked when Sortie serves it, so a value registered as a secret after the run is replaced too. |
-| `rule_name` | string | The [dispatch rule](/reference/workflow-config/#dispatch) that routed the run. Omitted when none did. |
-| `agent_kind` | string | The agent adapter kind that ran the session. Omitted when empty. |
-| `configured_model`, `configured_effort` | string | What the run was asked to run, as in [configured and reported model](#configured-and-reported-model). Omitted when unset. |
-| `model_name` | string | The model the runtime reported running. Omitted when it reported none. |
-| `workflow_file` | string | The workflow file that drove the run. Omitted when empty. |
-| `started_at`, `completed_at` | string | Timestamps as recorded. |
-| `dispatched_at` | string or `null` | When Sortie dispatched the first run of the pass the run belongs to, as in [dispatch time and stage position](#dispatch-time-and-stage-position). `null` when the pass cannot be dated. |
-| `turns_completed` | integer | Agent turns the run completed. |
-| `tokens` | object | The five token members of a running row's `tokens`. Each member is `null` when `usage_completeness` is `"unmeasured"`. A measured zero is `0`. |
-| `uncached_tokens` | integer or `null` | The run's tokens without cache reads: `tokens.total_tokens` less `tokens.cache_read_tokens`, floored at zero, so cache writes stay in it. A sibling of `tokens`, not a member of it. `null` exactly when `usage_completeness` is `"unmeasured"`. |
-| `usage_completeness` | string | How far the run's token figure reaches. `"complete"`: it covers every turn. `"lower_bound"`: a turn spent tokens that no source counted, so the figures in `tokens` are lower bounds. `"unmeasured"`: no token figure arrived, so the run's spend is unknown, not zero. Always present; a run recorded before Sortie kept provenance gets the value its recorded figures imply. [Spend measurement](/concepts/spend-measurement/) explains how each agent kind reaches these values. |
-| `usage_provenance` | array or `null` | The sources that settled the run's token figure, as objects with `source` and `strategy`. `source` is `"protocol"` (the agent protocol's own messages), `"output"` (the runtime's own output, in a format of its own), or `"journal"` (the runtime's session records on the host that ran it). `strategy` is `"live"` (read as the reports arrived) or `"records"` (read from the session records when the turn ended). `"live"` pairs come first, then the rest by `source` and `strategy`. `[]` when no source settled a figure. `null` for a run recorded before Sortie kept provenance. |
-| `vendor_amounts` | array or `null` | The amounts the agent reported for the run in a unit other than US dollars, never converted: another currency code, or a vendor unit such as `credits`. Each element holds `unit`, `model` (the model the source attributed the amount to, `""` when it named none), `amount`, and `lower_bound` (`true` when the run may have spent more in that unit). Ordered by `unit`, then `model`. `[]` when there are none. `null` for a run recorded before Sortie kept provenance. A US-dollar amount is not listed; it can price a model's part, which `price_source` `"agent"` marks. |
-| `unmeasured_cause` | string or `null` | Why the run has no token figure. `null` unless `usage_completeness` is `"unmeasured"`. `"amounts_only"`: the agent reported amounts, in any unit US dollars included, and no token figure. `"ended_early"`: the run did not succeed and ended without a usage report. `"no_usage"`: the run succeeded and its agent sent no usage. `"unknown"`: the run was recorded before Sortie kept provenance. |
-| `unmeasured_units` | array of string | The distinct units the run reported, ascending, `USD` included, when `unmeasured_cause` is `"amounts_only"`. `[]` otherwise. |
-| `estimated_cost_usd` | number or `null` | The estimated USD cost recorded when the run finished, from `tokens` and the rates in force then for the run's models ([`token_rates`](/reference/workflow-config/#token_rates) entries over the [price table](/reference/workflow-config/#price_table)), unrounded. A model's part that no rate prices takes the US-dollar amount the agent reported for that model instead. Never priced again, so a later edit of the rates does not change it. Non-`null` exactly when `cost_status` is `"estimated"` or `"partial"`. |
-| `cost_status` | string | The status recorded with the cost. `"unmeasured"` when `usage_completeness` is `"unmeasured"`. `"estimated"` when `usage_completeness` is `"complete"` and the run either spent no tokens or had every token class it spent priced. `"partial"` when the estimate is a lower bound: `usage_completeness` is `"lower_bound"` and the run was priced or spent no tokens, a token class it spent had no rate, a model's part was left unpriced beside a priced one, or an agent-reported amount that priced a part is itself a lower bound. `"unpriced"` when the run spent tokens and nothing priced any of them when it finished, or the run reported its spend only as a total. |
-| `model_usage` | array | The run's spend split by model, one element per model the run spent tokens on, ordered by `model`. Always present, never `null`. `[]` when the run recorded no per-model spend: an unmeasured run, a run that spent nothing, and a run that reported only a total with no split by token class. See [`model_usage` elements](#model_usage-elements). |
-| `chain_id` | string | The stage chain the run belongs to. Omitted when empty. |
-| `stage_previous`, `stage_previous_outcome` | string | The rule whose hop led to the run, and the outcome of the run that made it. Omitted when empty. |
-| `stage_target`, `stage_result` | string | The rule the run's own hop decision targeted, and its result: `"advanced"`, `"partial"`, `"failed"`, or `"ceiling"`. Omitted when the run reached no decision. |
-| `stage_chain` | array of string or `null` | The stage chain the run's rule stands on, as the rule names of the chain in `next` order: the chain `stage_position.chain` serves for the run's `rule_name` and `stage_previous`. It follows the configuration in effect, so a reload that edits the chains changes it for runs recorded before the reload. Always present. `null` when the run has no `rule_name`, when its rule is on no chain, and when the server holds no workflow shape. Not masked. |
-| `self_review` | object or `null` | `null` when the run recorded no self-review or the record cannot be read. Otherwise `final_verdict` (`"none"` when the record holds no verdict; masked), `total_iterations`, and `cap_reached`. The per-iteration audit trail is not served. |
-| `origin_recorded` | boolean | `false` for a run recorded before Sortie stored its origin. The five origin members below are then `null`. |
-| `trigger` | string or `null` | What started the retry whose fire dispatched the run: `"error"`, `"usage_limit"`, `"continuation"`, `"stall"`, or `"ci_fix"`. `"usage_limit"` is a retry that waits for a provider usage limit to reset. A CI fix retry reads `"ci_fix"`, and a retry of a run a reaction dispatched keeps that run's `reaction_kind` with its own trigger. `""` for a dispatch from the poll tick, for a retry that a review, bot review, merge conflict, or label command reaction started, and for a recorded CI result. `null` when the retry was queued before Sortie stored what started it. |
-| `reaction_kind` | string or `null` | The reaction kind of the retry that dispatched the run, using the values of a retrying entry's `reaction_kind`. `""` when none. |
-| `reaction_config_key` | string or `null` | The key of the `reactions` section of `WORKFLOW.md` that `reaction_kind` is configured under. `""` when `reaction_kind` is empty. |
-| `session_id` | string or `null` | The agent session the run used. `""` when it started none. Not masked. |
-| `ssh_host` | string or `null` | The SSH worker the run executed on. `""` for a local run. |
-| `dispatch_id` | string or `null` | The run's dispatch ID, the `dispatch_id` its running row carried. Pass it to [`GET /api/v1/runs/{dispatch_id}/events`](#get-apiv1runsdispatch_idevents-run-events) to read the run's agent events. `""` on a recorded CI result, and `null` on a run recorded before Sortie stored dispatch IDs. A run with either has no agent events. |
-| `pr_loop` | object or `null` | What each configured pull request reaction recorded in the pass the run's `chain_id` names; see [pull request reaction history](#pull-request-reaction-history). Always present, and `null` on a run inside an issue group or `history.runs`. |
-| `skills` | array of object | Every skill call of the run, in completion order, repeats included and with no limit. Each element holds `skill`, the skill name, and `tool_error` as `true` when the call failed. Omitted when the run made no skill call, when its agent reports none, and for a run recorded before Sortie kept the list. The list stays complete when the run's oldest events are no longer kept. |
-| `issue_outcome` | object or `null` | How the run's issue ended. The same object on every run of the issue. `null` when Sortie has not seen the issue end. See [Issue outcome](#issue-outcome). |
+| Field | Description |
+|---|---|
+| `run_id` | The run's key in run history, and the paging key. |
+| `issue_id` | The tracker's issue ID. |
+| `issue_identifier` | The issue identifier the run was recorded under. |
+| `display_identifier` | The qualified form of the identifier for trackers where the identifier alone is ambiguous, such as `"owner/repo#9"`. Omitted when empty. |
+| `issue_title` | The issue title recorded with the run. Omitted when empty. Masked. |
+| `issue_url` | The tracker's web link to the issue. Omitted when empty. Masked. |
+| `attempt` | One-based attempt number. |
+| `status` | Terminal outcome of the run: `"succeeded"`, `"failed"`, `"cancelled"`, `"ci_failed"`, `"needs_person"`, `"budget_stopped"`, or `"usage_limited"`. `"usage_limited"` is a run a provider usage limit refused before it produced output, with a reset time reported. `"budget_stopped"` is a session the per-issue token or money ceiling cancelled while it was still running; `error` then carries the figures behind the stop as a sentence: the tokens used and the ceiling, as in `Sortie stopped the run because the issue used 1.5M tokens, reaching its limit of 1M.`, or the estimated cost and the ceiling, as in `Sortie stopped the run because the issue's estimated cost, $12.40, reached its limit of $10.00.` |
+| `error` | The run's error message. `null` when the run recorded none. Masked. A withheld handoff, an agent error, a worker stage error, a failed CI check, a budget stop, and the reason Sortie cancelled the run (a stall, the issue reaching a final or inactive state, or shutdown) read as a plain sentence, such as `Sortie stopped the session before the agent finished turn 1.` or `The agent sent no event within the stall timeout, so Sortie stopped the run.`, with any message the agent supplied kept after a colon unless it only repeats the sentence; every other error is served as stored. |
+| `declared_outcome` | The status the agent ended the run on: `"blocked"`, `"needs-human-review"`, or `"no-change-needed"`. It states what the agent declared, and `status` stays the disposition Sortie recorded, so a `needs-human-review` run whose handoff Sortie withheld reads `"failed"` with its declaration. `null` when the run ended on no recognized status, and for a run recorded before Sortie stored it. Never `""`. |
+| `agent_text` | The agent's statement that came with the status in `declared_outcome`, after the cleanup described under [stop statement](/reference/agent-extensions/#stop-statement). `null` when the agent wrote none and whenever `declared_outcome` is `null`. Never `""`. Masked when Sortie serves it, so a value registered as a secret after the run is replaced too. |
+| `rule_name` | The [dispatch rule](/reference/workflow-config/#dispatch) that routed the run. Omitted when none did. |
+| `agent_kind` | The agent adapter kind that ran the session. Omitted when empty. |
+| `configured_model`, `configured_effort` | What the run was asked to run, as in [configured and reported model](#configured-and-reported-model). Omitted when unset. |
+| `model_name` | The model the runtime reported running. Omitted when it reported none. |
+| `workflow_file` | The workflow file that drove the run. Omitted when empty. |
+| `started_at`, `completed_at` | Timestamps as recorded. |
+| `dispatched_at` | When Sortie dispatched the first run of the pass the run belongs to, as in [dispatch time and stage position](#dispatch-time-and-stage-position). `null` when the pass cannot be dated. |
+| `turns_completed` | Agent turns the run completed. |
+| `tokens` | The five token members of a running row's `tokens`. Each member is `null` when `usage_completeness` is `"unmeasured"`. A measured zero is `0`. |
+| `uncached_tokens` | The run's tokens without cache reads: `tokens.total_tokens` less `tokens.cache_read_tokens`, floored at zero, so cache writes stay in it. A sibling of `tokens`, not a member of it. `null` exactly when `usage_completeness` is `"unmeasured"`. |
+| `usage_completeness` | How far the run's token figure reaches. `"complete"`: it covers every turn. `"lower_bound"`: a turn spent tokens that no source counted, so the figures in `tokens` are lower bounds. `"unmeasured"`: no token figure arrived, so the run's spend is unknown, not zero. Always present; a run recorded before Sortie kept provenance gets the value its recorded figures imply. [Spend measurement](/concepts/spend-measurement/) explains how each agent kind reaches these values. |
+| `usage_provenance` | The sources that settled the run's token figure, as objects with `source` and `strategy`. `source` is `"protocol"` (the agent protocol's own messages), `"output"` (the runtime's own output, in a format of its own), or `"journal"` (the runtime's session records on the host that ran it). `strategy` is `"live"` (read as the reports arrived) or `"records"` (read from the session records when the turn ended). `"live"` pairs come first, then the rest by `source` and `strategy`. `[]` when no source settled a figure. `null` for a run recorded before Sortie kept provenance. |
+| `vendor_amounts` | The amounts the agent reported for the run in a unit other than US dollars, never converted: another currency code, or a vendor unit such as `credits`. Each element holds `unit`, `model` (the model the source attributed the amount to, `""` when it named none), `amount`, and `lower_bound` (`true` when the run may have spent more in that unit). Ordered by `unit`, then `model`. `[]` when there are none. `null` for a run recorded before Sortie kept provenance. A US-dollar amount is not listed; it can price a model's part, which `price_source` `"agent"` marks. |
+| `unmeasured_cause` | Why the run has no token figure. `null` unless `usage_completeness` is `"unmeasured"`. `"amounts_only"`: the agent reported amounts, in any unit US dollars included, and no token figure. `"ended_early"`: the run did not succeed and ended without a usage report. `"no_usage"`: the run succeeded and its agent sent no usage. `"unknown"`: the run was recorded before Sortie kept provenance. |
+| `unmeasured_units` | The distinct units the run reported, ascending, `USD` included, when `unmeasured_cause` is `"amounts_only"`. `[]` otherwise. |
+| `estimated_cost_usd` | The estimated USD cost recorded when the run finished, from `tokens` and the rates in force then for the run's models ([`token_rates`](/reference/workflow-config/#token_rates) entries over the [price table](/reference/workflow-config/#price_table)), unrounded. A model's part that no rate prices takes the US-dollar amount the agent reported for that model instead. Never priced again, so a later edit of the rates does not change it. Non-`null` exactly when `cost_status` is `"estimated"` or `"partial"`. |
+| `cost_status` | The status recorded with the cost. `"unmeasured"` when `usage_completeness` is `"unmeasured"`. `"estimated"` when `usage_completeness` is `"complete"` and the run either spent no tokens or had every token class it spent priced. `"partial"` when the estimate is a lower bound: `usage_completeness` is `"lower_bound"` and the run was priced or spent no tokens, a token class it spent had no rate, a model's part was left unpriced beside a priced one, or an agent-reported amount that priced a part is itself a lower bound. `"unpriced"` when the run spent tokens and nothing priced any of them when it finished, or the run reported its spend only as a total. |
+| `model_usage` | The run's spend split by model, one element per model the run spent tokens on, ordered by `model`. Always present, never `null`. `[]` when the run recorded no per-model spend: an unmeasured run, a run that spent nothing, and a run that reported only a total with no split by token class. See [`model_usage` elements](#model_usage-elements). |
+| `chain_id` | The stage chain the run belongs to. Omitted when empty. |
+| `stage_previous`, `stage_previous_outcome` | The rule whose hop led to the run, and the outcome of the run that made it. Omitted when empty. |
+| `stage_target`, `stage_result` | The rule the run's own hop decision targeted, and its result: `"advanced"`, `"partial"`, `"failed"`, or `"ceiling"`. Omitted when the run reached no decision. |
+| `stage_chain` | The stage chain the run's rule stands on, as the rule names of the chain in `next` order: the chain `stage_position.chain` serves for the run's `rule_name` and `stage_previous`. It follows the configuration in effect, so a reload that edits the chains changes it for runs recorded before the reload. Always present. `null` when the run has no `rule_name`, when its rule is on no chain, and when the server holds no workflow shape. Not masked. |
+| `self_review` | `null` when the run recorded no self-review or the record cannot be read. Otherwise `final_verdict` (`"none"` when the record holds no verdict; masked), `total_iterations`, and `cap_reached`. The per-iteration audit trail is not served. |
+| `origin_recorded` | `false` for a run recorded before Sortie stored its origin. The five origin members below are then `null`. |
+| `trigger` | What started the retry whose fire dispatched the run: `"error"`, `"usage_limit"`, `"continuation"`, `"stall"`, or `"ci_fix"`. `"usage_limit"` is a retry that waits for a provider usage limit to reset. A CI fix retry reads `"ci_fix"`, and a retry of a run a reaction dispatched keeps that run's `reaction_kind` with its own trigger. `""` for a dispatch from the poll tick, for a retry that a review, bot review, merge conflict, or label command reaction started, and for a recorded CI result. `null` when the retry was queued before Sortie stored what started it. |
+| `reaction_kind` | The reaction kind of the retry that dispatched the run, using the values of a retrying entry's `reaction_kind`. `""` when none. |
+| `reaction_config_key` | The key of the `reactions` section of `WORKFLOW.md` that `reaction_kind` is configured under. `""` when `reaction_kind` is empty. |
+| `session_id` | The agent session the run used. `""` when it started none. Not masked. |
+| `ssh_host` | The SSH worker the run executed on. `""` for a local run. |
+| `dispatch_id` | The run's dispatch ID, the `dispatch_id` its running row carried. Pass it to [`GET /api/v1/runs/{dispatch_id}/events`](#get-apiv1runsdispatch_idevents-run-events) to read the run's agent events. `""` on a recorded CI result, and `null` on a run recorded before Sortie stored dispatch IDs. A run with either has no agent events. |
+| `pr_loop` | What each configured pull request reaction recorded in the pass the run's `chain_id` names; see [pull request reaction history](#pull-request-reaction-history). Always present, and `null` on a run inside an issue group or `history.runs`. |
+| `skills` | Every skill call of the run, in completion order, repeats included and with no limit. Each element holds `skill`, the skill name, and `tool_error` as `true` when the call failed. Omitted when the run made no skill call, when its agent reports none, and for a run recorded before Sortie kept the list. The list stays complete when the run's oldest events are no longer kept. |
+| `issue_outcome` | How the run's issue ended. The same object on every run of the issue. `null` when Sortie has not seen the issue end. See [Issue outcome](#issue-outcome). |
 
 A run whose agent ended it with a status carries both members, shown here as the fields that differ. Such a run keeps the disposition Sortie recorded in `status`:
 
@@ -1668,15 +882,15 @@ A run whose agent ended it with a status carries both members, shown here as the
 
 Each element is one model's part of the run's spend. It carries no price table version.
 
-| Field | Type | Description |
-|---|---|---|
-| `model` | string | The model the tokens were spent on, as the runtime named it. `""` when it named none. Not masked. |
-| `tokens` | object | The five token members of a running row's `tokens`, for this model. No member is `null`, and `total_tokens` is `input_tokens` plus `output_tokens`. |
-| `uncached_tokens` | integer | `tokens.total_tokens` less `tokens.cache_read_tokens`, floored at zero. |
-| `estimated_cost_usd` | number or `null` | The USD cost recorded for this model's part, unrounded and never priced again. Non-`null` exactly when `cost_status` is `"estimated"` or `"partial"`. |
-| `cost_status` | string | `"estimated"`, `"partial"` when a token class the model spent has no rate or the agent-reported amount that priced the part is a lower bound, or `"unpriced"`. A part recorded without a price reads `"unpriced"` with a `null` cost. |
-| `unrated_classes` | array or `null` | The token classes whose missing rate left the part `"partial"` or `"unpriced"`, from `input`, `output`, `cache_read`, and `cache_write`, in that order. `[]` when the part names none. `null` when the part records no classes, because it has no recorded price or was priced before the classes were kept; `null` never means `[]`. |
-| `price_source` | string or `null` | What priced the part: `"operator"` (a [`token_rates`](/reference/workflow-config/#token_rates) entry or a [price table](/reference/workflow-config/#price_table) of your own), `"fetched"` (the shared price table Sortie downloads), `"embedded"` (the price table built into the binary), or `"agent"` (the US-dollar amount the agent reported for the model, used for a model no rate prices). `null` when the part has no recorded price, and for a part recorded before Sortie kept the source. |
+| Field | Description |
+|---|---|
+| `model` | The model the tokens were spent on, as the runtime named it. `""` when it named none. Not masked. |
+| `tokens` | The five token members of a running row's `tokens`, for this model. No member is `null`, and `total_tokens` is `input_tokens` plus `output_tokens`. |
+| `uncached_tokens` | `tokens.total_tokens` less `tokens.cache_read_tokens`, floored at zero. |
+| `estimated_cost_usd` | The USD cost recorded for this model's part, unrounded and never priced again. Non-`null` exactly when `cost_status` is `"estimated"` or `"partial"`. |
+| `cost_status` | `"estimated"`, `"partial"` when a token class the model spent has no rate or the agent-reported amount that priced the part is a lower bound, or `"unpriced"`. A part recorded without a price reads `"unpriced"` with a `null` cost. |
+| `unrated_classes` | The token classes whose missing rate left the part `"partial"` or `"unpriced"`, from `input`, `output`, `cache_read`, and `cache_write`, in that order. `[]` when the part names none. `null` when the part records no classes, because it has no recorded price or was priced before the classes were kept; `null` never means `[]`. |
+| `price_source` | What priced the part: `"operator"` (a [`token_rates`](/reference/workflow-config/#token_rates) entry or a [price table](/reference/workflow-config/#price_table) of your own), `"fetched"` (the shared price table Sortie downloads), `"embedded"` (the price table built into the binary), or `"agent"` (the US-dollar amount the agent reported for the model, used for a model no rate prices). `null` when the part has no recorded price, and for a part recorded before Sortie kept the source. |
 
 A `status` of `"ci_failed"` marks a recorded CI result rather than an agent session: it has no `agent_kind`, and each origin member and `dispatch_id` is `""`.
 
@@ -1700,14 +914,14 @@ An unset value is an empty string, not `NULL`. All three columns are empty on ru
 
 `issue_outcome` records how the issue's latest work ended, with the time Sortie observed the ending. It belongs to the issue, not to a run. It is `null` while Sortie has not seen the issue end.
 
-| Member | Type | Description |
-|---|---|---|
-| `kind` | string | `"handed_off"`: Sortie moved the issue to its handoff state, or to another non-terminal target, for a person to take over. `"merged"`: Sortie observed the issue's pull request merged. `"terminal"`: Sortie read the issue in a terminal tracker state, or moved it to one. |
-| `observed_at` | string | When Sortie observed the ending, in UTC. This is the time Sortie saw it, not the time the tracker or forge recorded it. |
-| `state` | string | The tracker state the handoff wrote, or the terminal state Sortie read. Present for `"handed_off"` and `"terminal"`. Masked. |
-| `merge_path` | string | The [reaction](/reference/reactions/) that observed the merge: `"auto_merge"` or `"merge_completion"`. Present for `"merged"`. |
-| `pull_request` | object | The merged pull request: `number` and `repository` (`owner/repo`, masked). Present for `"merged"`. |
-| `status_text`, `status_text_full` | string | The [status sentences](#status-sentences) of how the issue ended, worded from the outcome alone. Always present. |
+| Member | Description |
+|---|---|
+| `kind` | `"handed_off"`: Sortie moved the issue to its handoff state, or to another non-terminal target, for a person to take over. `"merged"`: Sortie observed the issue's pull request merged. `"terminal"`: Sortie read the issue in a terminal tracker state, or moved it to one. |
+| `observed_at` | When Sortie observed the ending, in UTC. This is the time Sortie saw it, not the time the tracker or forge recorded it. |
+| `state` | The tracker state the handoff wrote, or the terminal state Sortie read. Present for `"handed_off"` and `"terminal"`. Masked. |
+| `merge_path` | The [reaction](/reference/reactions/) that observed the merge: `"auto_merge"` or `"merge_completion"`. Present for `"merged"`. |
+| `pull_request` | The merged pull request: `number` and `repository` (`owner/repo`, masked). Present for `"merged"`. |
+| `status_text`, `status_text_full` | The [status sentences](#status-sentences) of how the issue ended, worded from the outcome alone. Always present. |
 
 Sortie records the outcome when it observes the ending:
 
@@ -1761,151 +975,29 @@ The parameters of `GET /api/v1/runs` that select by run id, completion time, or 
 
 Sortie checks every parameter before it reads anything. A parameter outside this table, a parameter given more than once, and a value outside the ranges above answer `400`, so a misspelled filter never returns unfiltered issues.
 
-### Response
-
-```json
-{
-  "groups": [
-    {
-      "issue_id": "abc123",
-      "issue_identifier": "MT-649",
-      "issue_title": "Fix the flaky login test",
-      "issue_url": "https://tracker.example.com/browse/MT-649",
-      "status": "history",
-      "status_text": "Merged #311",
-      "status_text_full": "Ended merged: auto-merge merged PR #311.",
-      "issue_outcome": {
-        "kind": "merged",
-        "observed_at": "2026-03-26T15:02:09Z",
-        "merge_path": "auto_merge",
-        "pull_request": {"number": 311, "repository": "acme/shop"},
-        "status_text": "Merged #311",
-        "status_text_full": "Ended merged: auto-merge merged PR #311."
-      },
-      "runs": [
-        {
-          "run_id": 42,
-          "issue_id": "abc123",
-          "issue_identifier": "MT-649",
-          "issue_title": "Fix the flaky login test",
-          "issue_url": "https://tracker.example.com/browse/MT-649",
-          "attempt": 2,
-          "status": "succeeded",
-          "error": null,
-          "declared_outcome": null,
-          "agent_text": null,
-          "rule_name": "implement",
-          "agent_kind": "claude-code",
-          "configured_model": "claude-sonnet-4-5",
-          "started_at": "2026-03-26T14:10:12Z",
-          "completed_at": "2026-03-26T14:31:47Z",
-          "dispatched_at": "2026-03-26T13:48:20Z",
-          "turns_completed": 8,
-          "tokens": {
-            "input_tokens": 52000,
-            "output_tokens": 9100,
-            "total_tokens": 61100,
-            "cache_read_tokens": 30000,
-            "cache_write_tokens": 4000
-          },
-          "uncached_tokens": 31100,
-          "usage_completeness": "complete",
-          "usage_provenance": [{"source": "output", "strategy": "live"}],
-          "vendor_amounts": [],
-          "unmeasured_cause": null,
-          "unmeasured_units": [],
-          "estimated_cost_usd": 0.1923,
-          "cost_status": "estimated",
-          "model_usage": [
-            {
-              "model": "claude-sonnet-4-5",
-              "tokens": {
-                "input_tokens": 52000,
-                "output_tokens": 9100,
-                "total_tokens": 61100,
-                "cache_read_tokens": 30000,
-                "cache_write_tokens": 4000
-              },
-              "uncached_tokens": 31100,
-              "estimated_cost_usd": 0.1923,
-              "cost_status": "estimated",
-              "unrated_classes": [],
-              "price_source": "embedded"
-            }
-          ],
-          "self_review": null,
-          "origin_recorded": true,
-          "trigger": "",
-          "reaction_kind": "",
-          "reaction_config_key": "",
-          "session_id": "session-abc-002",
-          "ssh_host": "",
-          "dispatch_id": "K2VD7QXN4MZB5TLH6RYC3PWJ2F",
-          "stage_chain": ["specify", "implement"],
-          "pr_loop": null,
-          "issue_outcome": {
-            "kind": "merged",
-            "observed_at": "2026-03-26T15:02:09Z",
-            "merge_path": "auto_merge",
-            "pull_request": {"number": 311, "repository": "acme/shop"},
-            "status_text": "Merged #311",
-            "status_text_full": "Ended merged: auto-merge merged PR #311."
-          },
-          "chain_id": "3c8v5n2w7r1t4y6u9i0o8p2asd",
-          "stage_previous": "specify",
-          "stage_previous_outcome": "succeeded",
-          "stage_target": "review",
-          "stage_result": "advanced"
-        }
-      ],
-      "next_cursor": null,
-      "totals": {
-        "run_count": 1,
-        "unmeasured_runs": 0,
-        "tokens": {
-          "input_tokens": 52000,
-          "output_tokens": 9100,
-          "total_tokens": 61100,
-          "cache_read_tokens": 30000,
-          "cache_write_tokens": 4000
-        },
-        "uncached_tokens": 31100,
-        "tokens_complete": true,
-        "estimated_cost_usd": 0.1923,
-        "cost_status": "estimated",
-        "unmeasured_cause": null,
-        "unmeasured_units": [],
-        "vendor_amounts": [],
-        "agent_priced_usd": null,
-        "agent_priced_models": []
-      }
-    }
-  ],
-  "next_cursor": "42"
-}
-```
-
-`groups` is `[]` when no issue matches.
+{{% http-api route="GET /api/v1/runs/issues" %}}
 
 ### Field notes
+
+`groups` is `[]` when no issue matches.
 
 Groups are ordered by the `run_id` of each issue's newest matching run, descending. `next_cursor` is `null` on the last page. Otherwise it is that `run_id` for the page's last group, as a string; pass it back as `cursor` together with the same filters to read the next page. Every issue appears once in a traversal, and a run recorded between two requests never moves a served issue to another page.
 
 **Group fields:**
 
-| Field | Type | Description |
-|---|---|---|
-| `issue_id` | string | The tracker's issue ID. |
-| `issue_identifier` | string | The issue identifier of the issue's newest run. |
-| `display_identifier` | string | The qualified form of the identifier for trackers where the identifier alone is ambiguous, such as `"owner/repo#9"`. Omitted when empty. |
-| `issue_title` | string | The issue title recorded with the issue's newest run. Omitted when empty. Masked. |
-| `issue_url` | string | The tracker's web link to the issue, from the same run. Omitted when empty. Masked. |
-| `status` | string | What the issue is doing now: one of the live values of `status` in [`GET /api/v1/{identifier}`](#get-apiv1identifier-issue-detail), or `"history"` when the issue is not active and only run history knows it. |
-| `status_text`, `status_text_full` | string | The issue's [status sentences](#status-sentences), the pair `GET /api/v1/{identifier}` serves for it. For `"history"` they word how the issue ended. |
-| `issue_outcome` | object or `null` | How the issue ended, or `null` when Sortie has not seen it end. See [Issue outcome](#issue-outcome). |
-| `runs` | array of object | The issue's newest matching runs, newest first, at most 5. Each has the shape of a run under [`GET /api/v1/runs`](#get-apiv1runs-run-history). None is newer than the issue's newest matching run. |
-| `next_cursor` | string or `null` | `null` when `runs` holds every matching run of the issue. Otherwise the `run_id` of the last run in `runs`, as a string; pass it as `cursor` to `GET /api/v1/runs` with `issue_id` set to this group's `issue_id` and the same `rule`, `status`, and `stage` to read the rest. |
-| `totals` | object | The issue's spend over all of its runs, whatever the filters select. It has the members of `totals` in the [history member](#history-member). |
+| Field | Description |
+|---|---|
+| `issue_id` | The tracker's issue ID. |
+| `issue_identifier` | The issue identifier of the issue's newest run. |
+| `display_identifier` | The qualified form of the identifier for trackers where the identifier alone is ambiguous, such as `"owner/repo#9"`. Omitted when empty. |
+| `issue_title` | The issue title recorded with the issue's newest run. Omitted when empty. Masked. |
+| `issue_url` | The tracker's web link to the issue, from the same run. Omitted when empty. Masked. |
+| `status` | What the issue is doing now: one of the live values of `status` in [`GET /api/v1/{identifier}`](#get-apiv1identifier-issue-detail), or `"history"` when the issue is not active and only run history knows it. |
+| `status_text`, `status_text_full` | The issue's [status sentences](#status-sentences), the pair `GET /api/v1/{identifier}` serves for it. For `"history"` they word how the issue ended. |
+| `issue_outcome` | How the issue ended, or `null` when Sortie has not seen it end. See [Issue outcome](#issue-outcome). |
+| `runs` | The issue's newest matching runs, newest first, at most 5. Each has the shape of a run under [`GET /api/v1/runs`](#get-apiv1runs-run-history). None is newer than the issue's newest matching run. |
+| `next_cursor` | `null` when `runs` holds every matching run of the issue. Otherwise the `run_id` of the last run in `runs`, as a string; pass it as `cursor` to `GET /api/v1/runs` with `issue_id` set to this group's `issue_id` and the same `rule`, `status`, and `stage` to read the rest. |
+| `totals` | The issue's spend over all of its runs, whatever the filters select. It has the members of `totals` in the [history member](#history-member). |
 
 The filters narrow `runs` to the matching runs, but `issue_identifier`, the title, the link, and `totals` describe the issue as a whole.
 
@@ -1928,61 +1020,15 @@ Returns the agent events Sortie kept for one run, oldest first, each with a plai
 curl http://localhost:7678/api/v1/runs/RLQFSIOFERWGDW2HZY45W55VXK/events
 ```
 
-### Response
-
-```json
-{
-  "dispatch_id": "RLQFSIOFERWGDW2HZY45W55VXK",
-  "first_seq": 1,
-  "events": [
-    {
-      "seq": 1,
-      "at": "2026-03-26T14:10:14Z",
-      "event": "session_started",
-      "message": "",
-      "session_id": "session-abc-001",
-      "text": "Session started."
-    },
-    {
-      "seq": 41,
-      "at": "2026-03-26T14:29:31Z",
-      "event": "tool_result",
-      "message": "",
-      "tool_name": "Bash",
-      "tool_kind": "shell",
-      "tool_argument": "go test ./...",
-      "duration_ms": 2400,
-      "tool_error": false,
-      "text": "Ran go test ./... in 2.4s.",
-      "tool_line": "go test ./..."
-    },
-    {
-      "seq": 42,
-      "at": "2026-03-26T14:29:59Z",
-      "event": "turn_completed",
-      "message": "Working on tests",
-      "usage": {
-        "input_tokens": 12500,
-        "output_tokens": 3200,
-        "total_tokens": 15700,
-        "cache_read_tokens": 8400,
-        "cache_write_tokens": 1200
-      },
-      "text": "Turn completed: Working on tests."
-    }
-  ]
-}
-```
-
-The example leaves out events 2 to 40.
+{{% http-api route="GET /api/v1/runs/{dispatch_id}/events" %}}
 
 ### Field notes
 
-| Field | Type | Description |
-|---|---|---|
-| `dispatch_id` | string | The dispatch ID from the path. |
-| `first_seq` | integer or `null` | The `seq` of the first event served. A value above `1` means the run's earlier events were dropped while it ran. `null` when `events` is `[]`, which only a running run that has kept no event yet serves. |
-| `events` | array of object | The events, oldest first. |
+| Field | Description |
+|---|---|
+| `dispatch_id` | The dispatch ID from the path. |
+| `first_seq` | The `seq` of the first event served. A value above `1` means the run's earlier events were dropped while it ran. `null` when `events` is `[]`, which only a running run that has kept no event yet serves. |
+| `events` | The events, oldest first. |
 
 **Event members:**
 
@@ -2064,352 +1110,11 @@ A timestamp without an offset, a zero or negative duration, a duration in days s
 
 Sortie checks every parameter before it reads anything, so a malformed request never returns an unbounded report in place of a bounded one.
 
-### Response
+{{% http-api route="GET /api/v1/stats" %}}
 
-The body is compact JSON with the shape of the command's `--format json` output. [Output formats](/reference/cli/#output-formats) in the CLI reference defines every field, including `summary.issues`, `spend` (see [spend by period](/reference/cli/#spend-by-period) for how the server picks `spend.period` and which turns a bucket counts), `by_model`, `by_trigger`, `by_origin`, and `by_provenance`. The example is for a workflow that defines no stage chain, so `by_chain` and `chain_funnels` are `[]`, and it lists one group in each breakdown that is not split by outcome, trigger, or usage provenance. `summary` also holds `failed`, `stopped`, and `cancelled`, the runs by outcome, which add up to `runs` with `succeeded`. Every `tokens` object carries `uncached`, `total` less `cache_read`, so `uncached` plus `cache_read` equals `total`. The example trims each `spend` bucket to the members that differ from bucket to bucket, leaving out `tokens` and the lower-bound run counts.
+### Field notes
 
-```json
-{
-  "generated_at": "2026-02-01T09:00:00Z",
-  "workflow_path": "/srv/sortie/WORKFLOW.md",
-  "db_path": "/srv/sortie/.sortie.db",
-  "since": "2026-01-01T00:00:00Z",
-  "until": "2026-02-01T00:00:00Z",
-  "schema_tier": "full",
-  "warnings": [],
-  "summary": {
-    "runs": 6,
-    "issues": 5,
-    "succeeded": 3,
-    "failed": 2,
-    "stopped": 0,
-    "cancelled": 1,
-    "success_rate": 0.5,
-    "duration_seconds": {"p50": 1200, "p95": 1800, "mean": 1200, "samples": 3},
-    "mean_turns_succeeded": 4,
-    "tokens": {"input": 3900000, "output": 760000, "total": 4660000, "cache_read": 50000, "cache_write": 10000, "uncached": 4610000},
-    "cost_usd": 19.52,
-    "cost_per_succeeded_run_usd": 6.506666667,
-    "zero_duration_runs": 1,
-    "duration_excluded_runs": 1,
-    "cost_unpriced_runs": 1,
-    "cost_partial_runs": 1,
-    "tokens_unmeasured_runs": 1,
-    "tokens_lower_bound_runs": 0,
-    "tokens_lower_bound": true,
-    "cost_lower_bound": true,
-    "agent_priced_usd": null,
-    "unmeasured_cause": "ended_early",
-    "unmeasured_units": []
-  },
-  "spend": {
-    "period": "day",
-    "buckets": [
-      {"start": "2026-01-23T00:00:00Z", "runs": 2, "turns": 9, "tool_calls": 31, "errors": 2, "turns_unrecorded_runs": 0, "cost_usd": 7.27, "cost_by_kind": {"fresh_input_usd": 3.9, "output_usd": 2.7, "cache_write_usd": 0.4, "cache_read_usd": 0.27}, "tokens_unmeasured_runs": 1, "cost_unpriced_runs": 0, "cost_partial_runs": 0, "cost_lower_bound": true, "agent_priced_usd": null, "in_progress": false},
-      {"start": "2026-01-24T00:00:00Z", "runs": 4, "turns": 21, "tool_calls": 77, "errors": 5, "turns_unrecorded_runs": 1, "cost_usd": 12.25, "cost_by_kind": null, "tokens_unmeasured_runs": 0, "cost_unpriced_runs": 1, "cost_partial_runs": 1, "cost_lower_bound": true, "agent_priced_usd": null, "in_progress": false}
-    ]
-  },
-  "by_status": [
-    {
-      "name": "succeeded",
-      "runs": 3,
-      "succeeded": 3,
-      "success_rate": 1,
-      "share": 0.5,
-      "duration_seconds": {"p50": 1200, "p95": 1800, "mean": 1200, "samples": 3},
-      "mean_turns": 4,
-      "tokens": {"input": 3500000, "output": 700000, "total": 4200000, "cache_read": 50000, "cache_write": 10000, "uncached": 4150000},
-      "cost_usd": 17.87,
-      "cost_per_succeeded_run_usd": 5.956666667,
-      "tokens_unmeasured_runs": 0,
-      "cost_unpriced_runs": 0,
-      "cost_partial_runs": 0,
-      "tokens_lower_bound_runs": 0,
-      "tokens_lower_bound": false,
-      "cost_lower_bound": false,
-      "agent_priced_usd": null,
-      "unmeasured_cause": null,
-      "unmeasured_units": []
-    },
-    {
-      "name": "failed",
-      "runs": 2,
-      "succeeded": 0,
-      "success_rate": 0,
-      "share": 0.3333,
-      "duration_seconds": {"p50": 600, "p95": 900, "mean": 750, "samples": 2},
-      "mean_turns": 3,
-      "tokens": {"input": 300000, "output": 50000, "total": 350000, "cache_read": 0, "cache_write": 0, "uncached": 350000},
-      "cost_usd": 1.65,
-      "cost_per_succeeded_run_usd": null,
-      "tokens_unmeasured_runs": 0,
-      "cost_unpriced_runs": 0,
-      "cost_partial_runs": 0,
-      "tokens_lower_bound_runs": 0,
-      "tokens_lower_bound": false,
-      "cost_lower_bound": false,
-      "agent_priced_usd": null,
-      "unmeasured_cause": null,
-      "unmeasured_units": []
-    },
-    {
-      "name": "cancelled",
-      "runs": 1,
-      "succeeded": 0,
-      "success_rate": 0,
-      "share": 0.1667,
-      "duration_seconds": {"p50": 0, "p95": 0, "mean": 0, "samples": 1},
-      "mean_turns": 0,
-      "tokens": {"input": 100000, "output": 10000, "total": 110000, "cache_read": 0, "cache_write": 0, "uncached": 110000},
-      "cost_usd": null,
-      "cost_per_succeeded_run_usd": null,
-      "tokens_unmeasured_runs": 0,
-      "cost_unpriced_runs": 1,
-      "cost_partial_runs": 0,
-      "tokens_lower_bound_runs": 0,
-      "tokens_lower_bound": false,
-      "cost_lower_bound": false,
-      "agent_priced_usd": null,
-      "unmeasured_cause": null,
-      "unmeasured_units": []
-    }
-  ],
-  "by_adapter": [
-    {
-      "name": "claude-code",
-      "runs": 6,
-      "succeeded": 3,
-      "success_rate": 0.5,
-      "share": 1,
-      "duration_seconds": {"p50": 1200, "p95": 1800, "mean": 1200, "samples": 3},
-      "mean_turns": 3.5,
-      "tokens": {"input": 3900000, "output": 760000, "total": 4660000, "cache_read": 50000, "cache_write": 10000, "uncached": 4610000},
-      "cost_usd": 19.52,
-      "cost_per_succeeded_run_usd": 6.506666667,
-      "tokens_unmeasured_runs": 1,
-      "cost_unpriced_runs": 1,
-      "cost_partial_runs": 1,
-      "tokens_lower_bound_runs": 0,
-      "tokens_lower_bound": true,
-      "cost_lower_bound": true,
-      "agent_priced_usd": null,
-      "unmeasured_cause": "ended_early",
-      "unmeasured_units": []
-    }
-  ],
-  "by_rule": [
-    {
-      "name": "implement",
-      "runs": 6,
-      "succeeded": 3,
-      "success_rate": 0.5,
-      "share": 1,
-      "duration_seconds": {"p50": 1200, "p95": 1800, "mean": 1200, "samples": 3},
-      "mean_turns": 3.5,
-      "tokens": {"input": 3900000, "output": 760000, "total": 4660000, "cache_read": 50000, "cache_write": 10000, "uncached": 4610000},
-      "cost_usd": 19.52,
-      "cost_per_succeeded_run_usd": 6.506666667,
-      "tokens_unmeasured_runs": 1,
-      "cost_unpriced_runs": 1,
-      "cost_partial_runs": 1,
-      "tokens_lower_bound_runs": 0,
-      "tokens_lower_bound": true,
-      "cost_lower_bound": true,
-      "agent_priced_usd": null,
-      "unmeasured_cause": "ended_early",
-      "unmeasured_units": []
-    }
-  ],
-  "by_template": [
-    {
-      "name": "default",
-      "runs": 6,
-      "succeeded": 3,
-      "success_rate": 0.5,
-      "share": 1,
-      "duration_seconds": {"p50": 1200, "p95": 1800, "mean": 1200, "samples": 3},
-      "mean_turns": 3.5,
-      "tokens": {"input": 3900000, "output": 760000, "total": 4660000, "cache_read": 50000, "cache_write": 10000, "uncached": 4610000},
-      "cost_usd": 19.52,
-      "cost_per_succeeded_run_usd": 6.506666667,
-      "tokens_unmeasured_runs": 1,
-      "cost_unpriced_runs": 1,
-      "cost_partial_runs": 1,
-      "tokens_lower_bound_runs": 0,
-      "tokens_lower_bound": true,
-      "cost_lower_bound": true,
-      "agent_priced_usd": null,
-      "unmeasured_cause": "ended_early",
-      "unmeasured_units": []
-    }
-  ],
-  "by_model": [
-    {
-      "name": "claude-sonnet-4-5",
-      "runs": 6,
-      "succeeded": 3,
-      "success_rate": 0.5,
-      "share": 1,
-      "duration_seconds": {"p50": 1200, "p95": 1800, "mean": 1200, "samples": 3},
-      "mean_turns": 3.5,
-      "tokens": {"input": 3900000, "output": 760000, "total": 4660000, "cache_read": 50000, "cache_write": 10000, "uncached": 4610000},
-      "cost_usd": 19.52,
-      "cost_per_succeeded_run_usd": 6.506666667,
-      "tokens_unmeasured_runs": 1,
-      "cost_unpriced_runs": 1,
-      "cost_partial_runs": 1,
-      "tokens_lower_bound_runs": 0,
-      "tokens_lower_bound": true,
-      "cost_lower_bound": true,
-      "agent_priced_usd": null,
-      "unmeasured_cause": "ended_early",
-      "unmeasured_units": []
-    }
-  ],
-  "by_chain": [],
-  "chain_funnels": [],
-  "by_trigger": [
-    {
-      "name": "<unknown>",
-      "runs": 4,
-      "succeeded": 2,
-      "success_rate": 0.5,
-      "share": 0.6667,
-      "duration_seconds": {"p50": 600, "p95": 1200, "mean": 700, "samples": 3},
-      "mean_turns": 2.5,
-      "tokens": {"input": 1800000, "output": 350000, "total": 2150000, "cache_read": 50000, "cache_write": 10000, "uncached": 2100000},
-      "cost_usd": 7.52,
-      "cost_per_succeeded_run_usd": 3.76,
-      "tokens_unmeasured_runs": 1,
-      "cost_unpriced_runs": 0,
-      "cost_partial_runs": 1,
-      "tokens_lower_bound_runs": 0,
-      "tokens_lower_bound": true,
-      "cost_lower_bound": true,
-      "agent_priced_usd": null,
-      "unmeasured_cause": "ended_early",
-      "unmeasured_units": []
-    },
-    {
-      "name": "<none>",
-      "runs": 1,
-      "succeeded": 0,
-      "success_rate": 0,
-      "share": 0.1667,
-      "duration_seconds": {"p50": 0, "p95": 0, "mean": 0, "samples": 1},
-      "mean_turns": 0,
-      "tokens": {"input": 100000, "output": 10000, "total": 110000, "cache_read": 0, "cache_write": 0, "uncached": 110000},
-      "cost_usd": null,
-      "cost_per_succeeded_run_usd": null,
-      "tokens_unmeasured_runs": 0,
-      "cost_unpriced_runs": 1,
-      "cost_partial_runs": 0,
-      "tokens_lower_bound_runs": 0,
-      "tokens_lower_bound": false,
-      "cost_lower_bound": false,
-      "agent_priced_usd": null,
-      "unmeasured_cause": null,
-      "unmeasured_units": []
-    },
-    {
-      "name": "ci_fix",
-      "runs": 1,
-      "succeeded": 1,
-      "success_rate": 1,
-      "share": 0.1667,
-      "duration_seconds": {"p50": 1800, "p95": 1800, "mean": 1800, "samples": 1},
-      "mean_turns": 5,
-      "tokens": {"input": 2000000, "output": 400000, "total": 2400000, "cache_read": 0, "cache_write": 0, "uncached": 2400000},
-      "cost_usd": 12,
-      "cost_per_succeeded_run_usd": 12,
-      "tokens_unmeasured_runs": 0,
-      "cost_unpriced_runs": 0,
-      "cost_partial_runs": 0,
-      "tokens_lower_bound_runs": 0,
-      "tokens_lower_bound": false,
-      "cost_lower_bound": false,
-      "agent_priced_usd": null,
-      "unmeasured_cause": null,
-      "unmeasured_units": []
-    }
-  ],
-  "by_origin": [
-    {
-      "name": "poll_tick",
-      "runs": 6,
-      "succeeded": 3,
-      "success_rate": 0.5,
-      "share": 1,
-      "duration_seconds": {"p50": 1200, "p95": 1800, "mean": 1200, "samples": 3},
-      "mean_turns": 3.5,
-      "tokens": {"input": 3900000, "output": 760000, "total": 4660000, "cache_read": 50000, "cache_write": 10000, "uncached": 4610000},
-      "cost_usd": 19.52,
-      "cost_per_succeeded_run_usd": 6.506666667,
-      "tokens_unmeasured_runs": 1,
-      "cost_unpriced_runs": 1,
-      "cost_partial_runs": 1,
-      "tokens_lower_bound_runs": 0,
-      "tokens_lower_bound": true,
-      "cost_lower_bound": true,
-      "agent_priced_usd": null,
-      "unmeasured_cause": "ended_early",
-      "unmeasured_units": []
-    }
-  ],
-  "by_provenance": [
-    {
-      "name": "output:live",
-      "runs": 5,
-      "succeeded": 3,
-      "success_rate": 0.6,
-      "share": 0.8333,
-      "duration_seconds": {"p50": 1200, "p95": 1800, "mean": 1200, "samples": 3},
-      "mean_turns": 4,
-      "tokens": {"input": 3900000, "output": 760000, "total": 4660000, "cache_read": 50000, "cache_write": 10000, "uncached": 4610000},
-      "cost_usd": 19.52,
-      "cost_per_succeeded_run_usd": 6.506666667,
-      "tokens_unmeasured_runs": 0,
-      "cost_unpriced_runs": 1,
-      "cost_partial_runs": 1,
-      "tokens_lower_bound_runs": 0,
-      "tokens_lower_bound": false,
-      "cost_lower_bound": true,
-      "agent_priced_usd": null,
-      "unmeasured_cause": null,
-      "unmeasured_units": []
-    },
-    {
-      "name": "<none>",
-      "runs": 1,
-      "succeeded": 0,
-      "success_rate": 0,
-      "share": 0.1667,
-      "duration_seconds": {"p50": 300, "p95": 300, "mean": 300, "samples": 1},
-      "mean_turns": 1,
-      "tokens": null,
-      "cost_usd": null,
-      "cost_per_succeeded_run_usd": null,
-      "tokens_unmeasured_runs": 1,
-      "cost_unpriced_runs": 0,
-      "cost_partial_runs": 0,
-      "tokens_lower_bound_runs": 0,
-      "tokens_lower_bound": false,
-      "cost_lower_bound": false,
-      "agent_priced_usd": null,
-      "unmeasured_cause": "ended_early",
-      "unmeasured_units": []
-    }
-  ],
-  "skill_calls": {"unrecorded_runs": 0, "by_skill": []},
-  "self_review": {
-    "runs_with_metadata": 0,
-    "by_final_verdict": [],
-    "cap_reached_runs": 0,
-    "mean_iterations": null,
-    "unparsed_runs": 0
-  }
-}
-```
+The body is compact JSON with the shape of the command's `--format json` output. [Output formats](/reference/cli/#output-formats) in the CLI reference defines every field, including `summary.issues`, `spend` (see [spend by period](/reference/cli/#spend-by-period) for how the server picks `spend.period` and which turns a bucket counts), `by_model`, `by_trigger`, `by_origin`, and `by_provenance`. `summary` also holds `failed`, `stopped`, and `cancelled`, the runs by outcome, which add up to `runs` with `succeeded`. Every `tokens` object carries `uncached`, `total` less `cache_read`, so `uncached` plus `cache_read` equals `total`.
 
 `since` and `until` echo the resolved bounds in UTC, `null` when open. `generated_at` is the instant of the request, and a duration bound counts back from it.
 
@@ -2461,88 +1166,32 @@ curl 'http://localhost:7678/api/v1/stats/span?since=2026-01-31T00:00:00Z&until=2
 
 A range bound takes the forms listed for [`GET /api/v1/stats`](#get-apiv1stats-run-statistics). The window is exactly what you pass. The route never moves a bound to a bucket boundary, a duration included, so to list a stretch of the chart, pass the start of its first bucket as `since` and the end of its last as `until`. An empty value is the same as an absent one. Sortie checks every parameter before it reads anything.
 
-### Response
+{{% http-api route="GET /api/v1/stats/span" %}}
 
-```json
-{
-  "generated_at": "2026-02-01T09:00:00Z",
-  "since": "2026-01-31T00:00:00Z",
-  "until": "2026-02-01T00:00:00Z",
-  "period": "quarter_hour",
-  "totals": {
-    "start": "2026-01-31T00:00:00Z",
-    "runs": 2,
-    "turns": 6,
-    "tool_calls": 20,
-    "errors": 1,
-    "turns_unrecorded_runs": 1,
-    "tokens": {"input": 120000, "output": 24000, "total": 144000, "cache_read": 30000, "cache_write": 4000, "uncached": 114000, "fresh_input": 86000},
-    "cost_usd": 1.8,
-    "cost_by_kind": null,
-    "tokens_unmeasured_runs": 0,
-    "cost_unpriced_runs": 0,
-    "cost_partial_runs": 0,
-    "tokens_lower_bound_runs": 0,
-    "tokens_lower_bound": false,
-    "cost_lower_bound": false,
-    "agent_priced_usd": null,
-    "in_progress": false
-  },
-  "sessions": [
-    {
-      "identifier": "MT-649",
-      "issue_title": "Fix the flaky login test",
-      "dispatch_id": "RLQFSIOFERWGDW2HZY45W55VXK",
-      "rule_name": "default",
-      "agent_kind": "claude-code",
-      "status": "succeeded",
-      "turns": 6,
-      "tokens": {"input": 80000, "output": 16000, "total": 96000, "cache_read": 20000, "cache_write": 3000, "uncached": 76000, "fresh_input": 57000},
-      "cost_usd": 1.2,
-      "cost_unpriced": false,
-      "cost_share": 0.6666666666666666,
-      "tokens_share": 0.6666666666666666
-    },
-    {
-      "identifier": "MT-652",
-      "issue_title": "Add the export button",
-      "dispatch_id": null,
-      "rule_name": "default",
-      "agent_kind": "claude-code",
-      "status": "succeeded",
-      "turns": null,
-      "tokens": {"input": 40000, "output": 8000, "total": 48000, "cache_read": 10000, "cache_write": 1000, "uncached": 38000, "fresh_input": 29000},
-      "cost_usd": 0.6,
-      "cost_unpriced": false,
-      "cost_share": 0.3333333333333333,
-      "tokens_share": 0.3333333333333333
-    }
-  ]
-}
-```
+### Field notes
 
-| Field | Type | Description |
-|---|---|---|
-| `generated_at` | string | The instant of the request, RFC 3339 in UTC. |
-| `since`, `until` | string, string or null | The resolved bounds in UTC. `until` is `null` when absent. |
-| `period` | string | The bucket size `spend` takes for the same window, picked by the rule in [spend by period](/reference/cli/#spend-by-period). |
-| `totals` | object | The members of a `spend` bucket, defined in [spend by period](/reference/cli/#spend-by-period), over the whole window, with `start` equal to `since`. Its run counts count each run once over the whole window, so they can be lower than the sum over the buckets that make up the window. `in_progress` is `true` while `until` is absent or later than the instant of the request. |
-| `sessions` | array of object | Every run with a turn that ended in the window, or recorded without turn records and completed in it, listed once. `[]` when none. |
+| Field | Description |
+|---|---|
+| `generated_at` | The instant of the request, RFC 3339 in UTC. |
+| `since`, `until` | The resolved bounds in UTC. `until` is `null` when absent. |
+| `period` | The bucket size `spend` takes for the same window, picked by the rule in [spend by period](/reference/cli/#spend-by-period). |
+| `totals` | The members of a `spend` bucket, defined in [spend by period](/reference/cli/#spend-by-period), over the whole window, with `start` equal to `since`. Its run counts count each run once over the whole window, so they can be lower than the sum over the buckets that make up the window. `in_progress` is `true` while `until` is absent or later than the instant of the request. |
+| `sessions` | Every run with a turn that ended in the window, or recorded without turn records and completed in it, listed once. `[]` when none. |
 
 Each element of `sessions`:
 
-| Field | Type | Description |
-|---|---|---|
-| `identifier`, `issue_title`, `rule_name`, `agent_kind` | string | As recorded with the run. |
-| `display_identifier` | string | The qualified form of the identifier. Absent when the identifier suffices. |
-| `dispatch_id` | string or null | The run's dispatch ID. `null` when none was recorded. |
-| `status` | string | The run's recorded status, or `running` for a session that is running. |
-| `turns` | integer or null | The session's turns that ended in the window. `null` for a run recorded without turn records. |
-| `tokens` | object or null | The token sums of the session's measured turns in the window, as in a `spend` bucket. |
-| `cost_usd` | number or null | The recorded cost of the session's priced turns in the window, as in a `spend` bucket. |
-| `cost_unpriced` | boolean | `true` when a measured part of the session spent tokens and has no cost. |
-| `cost_share` | number or null | The session's part of the sessions' `cost_usd` summed, from 0 to 1 and not rounded. `null` when the session has no cost or that sum is `0`. |
-| `tokens_share` | number or null | The same share of `tokens.uncached`. |
+| Field | Description |
+|---|---|
+| `identifier`, `issue_title`, `rule_name`, `agent_kind` | As recorded with the run. |
+| `display_identifier` | The qualified form of the identifier. Absent when the identifier suffices. |
+| `dispatch_id` | The run's dispatch ID. `null` when none was recorded. |
+| `status` | The run's recorded status, or `running` for a session that is running. |
+| `turns` | The session's turns that ended in the window. `null` for a run recorded without turn records. |
+| `tokens` | The token sums of the session's measured turns in the window, as in a `spend` bucket. |
+| `cost_usd` | The recorded cost of the session's priced turns in the window, as in a `spend` bucket. |
+| `cost_unpriced` | `true` when a measured part of the session spent tokens and has no cost. |
+| `cost_share` | The session's part of the sessions' `cost_usd` summed, from 0 to 1 and not rounded. `null` when the session has no cost or that sum is `0`. |
+| `tokens_share` | The same share of `tokens.uncached`. |
 
 A `tokens` of `null` means the session was not measured. A `cost_usd` of `null` with `cost_unpriced` `true` means it was not priced, and with `cost_unpriced` `false` and `tokens` set it means the session spent nothing priced. Sessions come ordered by descending `cost_share`, then `tokens_share`, then `turns`, with `null` after every value at each key, then by ascending `dispatch_id`.
 
@@ -2573,78 +1222,7 @@ curl http://localhost:7678/api/v1/prices
 
 The route ignores query parameters and writes nothing.
 
-### Response
-
-The body is compact JSON. The example is trimmed to one model priced from two layers and one model no layer prices.
-
-```json
-{
-  "generated_at": "2026-02-24T20:15:30Z",
-  "table_in_force": {"layer": "fetched", "as_of": "2026-02-24T04:00:12Z", "age_days": 0},
-  "token_rates": {"kind_entries": 0, "model_entries": 1, "version": "sha256:3b1f0c8d5a7e2f94b6c1d8e0a3f5b7c9d2e4f6a8b0c1d3e5f7a9b1c3d5e7f9a1"},
-  "operator": null,
-  "fetched": {
-    "status": "loaded",
-    "in_force": true,
-    "off_by": null,
-    "file": null,
-    "address": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
-    "version": "sha256:8d2a6c4e0b1f3a5c7e9d1b3f5a7c9e0b2d4f6a8c0e1b3d5f7a9c1e3b5d7f9a0c",
-    "as_of": "2026-02-24T04:00:12Z",
-    "models": 2315,
-    "next_try_at": "2026-02-25T04:00:12Z",
-    "failures": 0,
-    "failed_at": null,
-    "error": null
-  },
-  "embedded": {
-    "status": "loaded",
-    "in_force": true,
-    "off_by": null,
-    "file": null,
-    "address": null,
-    "version": "9f3c2e1a7b4d5c6e8f0a1b2c3d4e5f6a7b8c9d0e",
-    "as_of": "2026-02-20T11:42:07Z",
-    "models": 2290,
-    "next_try_at": null,
-    "failures": 0,
-    "failed_at": null,
-    "error": null
-  },
-  "models": [
-    {
-      "agent_kind": "claude-code",
-      "model": "claude-sonnet-4-5",
-      "table_key": "claude-sonnet-4-5",
-      "layer": "model_entry",
-      "entry_key": "claude-sonnet-4-5",
-      "input": {"per_mtok": 2.7, "layer": "model_entry", "from_input": false},
-      "output": {"per_mtok": 15, "layer": "fetched", "from_input": false},
-      "cache_read": {"per_mtok": 0.3, "layer": "fetched", "from_input": false},
-      "cache_write": {"per_mtok": 3.75, "layer": "fetched", "from_input": false},
-      "cost_status": "estimated",
-      "unrated_classes": [],
-      "last_used_at": "2026-02-24T19:58:41Z",
-      "runs": 12
-    },
-    {
-      "agent_kind": "codex",
-      "model": "acme-1",
-      "table_key": null,
-      "layer": null,
-      "entry_key": null,
-      "input": {"per_mtok": null, "layer": null, "from_input": false},
-      "output": {"per_mtok": null, "layer": null, "from_input": false},
-      "cache_read": {"per_mtok": null, "layer": null, "from_input": false},
-      "cache_write": {"per_mtok": null, "layer": null, "from_input": false},
-      "cost_status": "unpriced",
-      "unrated_classes": ["input", "output", "cache_read", "cache_write"],
-      "last_used_at": null,
-      "runs": 0
-    }
-  ]
-}
-```
+{{% http-api route="GET /api/v1/prices" %}}
 
 ### Field notes
 
@@ -2652,49 +1230,49 @@ Times are RFC 3339 in UTC. A time that is unknown, a string that is empty, and t
 
 **Top-level members:**
 
-| Field | Type | Description |
-|---|---|---|
-| `generated_at` | string | The instant of the request. |
-| `table_in_force` | object or `null` | The highest-precedence price table in force: `layer` (`operator_table`, `fetched`, or `embedded`), `as_of` (the date of its prices), and `age_days` (whole days from `as_of` to `generated_at`, never below `0`). `null` while no price table is in force. A model takes its rates from the first table that lists it, so a lower table can price a name this one lacks. |
-| `token_rates` | object | `kind_entries` and `model_entries`, the number of [`token_rates`](/reference/workflow-config/#token_rates) entries in force by kind and by model, and `version`, the digest of those entries, `null` when there are none. |
-| `operator` | object or `null` | The state of your own table, in the source shape below. `null` unless `price_table.replace_file` or `price_table.replace_url` is set. |
-| `fetched` | object | The state of the shared table downloaded from `price_table.fetch_url`. |
-| `embedded` | object | The state of the table built into the binary. |
-| `models` | array of object | One row per agent kind and model, below. `[]` when there are none. |
+| Field | Description |
+|---|---|
+| `generated_at` | The instant of the request. |
+| `table_in_force` | The highest-precedence price table in force: `layer` (`operator_table`, `fetched`, or `embedded`), `as_of` (the date of its prices), and `age_days` (whole days from `as_of` to `generated_at`, never below `0`). `null` while no price table is in force. A model takes its rates from the first table that lists it, so a lower table can price a name this one lacks. |
+| `token_rates` | `kind_entries` and `model_entries`, the number of [`token_rates`](/reference/workflow-config/#token_rates) entries in force by kind and by model, and `version`, the digest of those entries, `null` when there are none. |
+| `operator` | The state of your own table, in the source shape below. `null` unless `price_table.replace_file` or `price_table.replace_url` is set. |
+| `fetched` | The state of the shared table downloaded from `price_table.fetch_url`. |
+| `embedded` | The state of the table built into the binary. |
+| `models` | One row per agent kind and model, below. `[]` when there are none. |
 
 **A price source** (`operator`, `fetched`, and `embedded`):
 
-| Field | Type | Description |
-|---|---|---|
-| `status` | string | `off`, `not_loaded`, `loaded`, or `failing`. `off` is the shared download turned off or `price_table.embedded` set to `false`, decided from the settings before any download state is read, so an `off` source is never `failing`. Otherwise `failing` while the source has failed download tries, or while the latest workflow load failed on `price_table.replace_file`; else `loaded` once it holds a table; else `not_loaded`. |
-| `in_force` | boolean | The table is one of the tables that price runs. A `price_table.replace_file` table replaces the downloaded and built-in tables. A `price_table.replace_url` table replaces them once a download of it has passed validation, and they price until then. |
-| `off_by` | string or `null` | On `fetched` while `off`: `SORTIE_PRICE_TABLE_FETCH` when the environment variable turned the download off, else `price_table.fetch`. `null` otherwise. |
-| `file` | string or `null` | On `operator` for `price_table.replace_file`: the setting as written, after `$VAR` resolution and before `~` expansion and path joining. It is never a path Sortie resolved. |
-| `address` | string or `null` | The download address as scheme, host, and path only, so a credential or query in the setting never leaves Sortie. `null` when the source has no address or the setting does not parse; a download whose address does not parse is `failing` with the error `invalid address`. |
-| `version` | string or `null` | The version of the table the source holds: the pinned upstream revision of the built-in table, a content digest of any other table. `null` when it holds none. |
-| `as_of` | string or `null` | The date of the table's prices. For the built-in table, the commit date of its upstream revision. For a downloaded table, the time of the download; a kept copy returns after a restart with its original download time. For a `price_table.replace_file` table, when this process first loaded the file's current content; a reload that reads unchanged content keeps it. |
-| `models` | integer or `null` | The number of models the table lists. |
-| `next_try_at` | string or `null` | When the next download try is due. `null` while a try is due or running, and for a source that is not downloaded. |
-| `failures` | integer | The consecutive failed download tries since the last accepted one; `0` otherwise. |
-| `failed_at` | string or `null` | When the latest failed try or failed load ended. `null` unless the source is `failing`. |
-| `error` | string or `null` | The error of the latest failed try or failed load. `null` unless the source is `failing`. |
+| Field | Description |
+|---|---|
+| `status` | `off`, `not_loaded`, `loaded`, or `failing`. `off` is the shared download turned off or `price_table.embedded` set to `false`, decided from the settings before any download state is read, so an `off` source is never `failing`. Otherwise `failing` while the source has failed download tries, or while the latest workflow load failed on `price_table.replace_file`; else `loaded` once it holds a table; else `not_loaded`. |
+| `in_force` | The table is one of the tables that price runs. A `price_table.replace_file` table replaces the downloaded and built-in tables. A `price_table.replace_url` table replaces them once a download of it has passed validation, and they price until then. |
+| `off_by` | On `fetched` while `off`: `SORTIE_PRICE_TABLE_FETCH` when the environment variable turned the download off, else `price_table.fetch`. `null` otherwise. |
+| `file` | On `operator` for `price_table.replace_file`: the setting as written, after `$VAR` resolution and before `~` expansion and path joining. It is never a path Sortie resolved. |
+| `address` | The download address as scheme, host, and path only, so a credential or query in the setting never leaves Sortie. `null` when the source has no address or the setting does not parse; a download whose address does not parse is `failing` with the error `invalid address`. |
+| `version` | The version of the table the source holds: the pinned upstream revision of the built-in table, a content digest of any other table. `null` when it holds none. |
+| `as_of` | The date of the table's prices. For the built-in table, the commit date of its upstream revision. For a downloaded table, the time of the download; a kept copy returns after a restart with its original download time. For a `price_table.replace_file` table, when this process first loaded the file's current content; a reload that reads unchanged content keeps it. |
+| `models` | The number of models the table lists. |
+| `next_try_at` | When the next download try is due. `null` while a try is due or running, and for a source that is not downloaded. |
+| `failures` | The consecutive failed download tries since the last accepted one; `0` otherwise. |
+| `failed_at` | When the latest failed try or failed load ended. `null` unless the source is `failing`. |
+| `error` | The error of the latest failed try or failed load. `null` unless the source is `failing`. |
 
 While `fetched` is `off` it carries no table facts, because a kept copy never prices while the download is off. `embedded` carries the binary's revision, its date, and its model count whether it is on or off. Download state is kept in memory: a restart keeps the copy of a table that passed validation, with its download time and version, and starts `failures` again at `0`. A failure of `price_table.replace_file` shows only while the configuration in effect names that setting; a workflow load that fails for another reason shows on the Health and Workflow screens and in [`GET /api/v1/state`](#get-apiv1state-system-state), not here.
 
 **A model row.** A pair is listed when run history records a run that spent tokens on the model under the agent kind, or when the workflow in effect configures the model for the agent kind: in the top-level `agent` settings, the dispatch default, or the settings of a dispatch rule. Rows with a recorded run come first, latest use first; rows that only the workflow names follow, with `last_used_at` `null` and `runs` `0`. Ties break by `agent_kind`, then `model`, in byte order.
 
-| Field | Type | Description |
-|---|---|---|
-| `agent_kind` | string | The agent kind. The same model name under two kinds is two rows, because a `token_rates` entry keyed by the kind prices that kind's models first. |
-| `model` | string | The model name, empty for a run that reported none. |
-| `table_key` | string or `null` | The key the model name maps to in the first price table that lists it. `null` when none does. |
-| `layer` | string or `null` | The layer that prices the model: `kind_entry`, `model_entry`, `operator_table`, `fetched`, or `embedded`. `null` when none does. A model entry that takes some rates from a table is `model_entry`, and each class names its own layer. The layer is for display: a run keeps the price source recorded with it, which does not tell your `token_rates` from your own table. |
-| `entry_key` | string or `null` | The `token_rates` key of the kind entry or model entry that applies. `null` otherwise. |
-| `input`, `output`, `cache_read`, `cache_write` | object | `per_mtok`, the rate in USD per million tokens; `layer`, the layer that supplies it; and `from_input`. `per_mtok` and `layer` are `null` when no layer rates the class, so an unset rate never reads as zero, and `per_mtok` is `0` when a layer sets a rate of zero. A table rate is served to 10 significant digits. `from_input` is `true` for the cache rate of a kind entry that leaves it unset and so prices it at its input rate. |
-| `cost_status` | string | What a run of the model records under these rates: `estimated` when every token class is priced, `partial` when a class has no rate beside priced ones, `unpriced` when no class is priced. |
-| `unrated_classes` | array of string | The classes with no rate, from `input`, `output`, `cache_read`, and `cache_write`. `[]` when none. |
-| `last_used_at` | string or `null` | The completion time of the latest recorded run. `null` for a model that only the workflow names. |
-| `runs` | integer | The recorded runs that spent tokens on the model under the agent kind. |
+| Field | Description |
+|---|---|
+| `agent_kind` | The agent kind. The same model name under two kinds is two rows, because a `token_rates` entry keyed by the kind prices that kind's models first. |
+| `model` | The model name, empty for a run that reported none. |
+| `table_key` | The key the model name maps to in the first price table that lists it. `null` when none does. |
+| `layer` | The layer that prices the model: `kind_entry`, `model_entry`, `operator_table`, `fetched`, or `embedded`. `null` when none does. A model entry that takes some rates from a table is `model_entry`, and each class names its own layer. The layer is for display: a run keeps the price source recorded with it, which does not tell your `token_rates` from your own table. |
+| `entry_key` | The `token_rates` key of the kind entry or model entry that applies. `null` otherwise. |
+| `input`, `output`, `cache_read`, `cache_write` | `per_mtok`, the rate in USD per million tokens; `layer`, the layer that supplies it; and `from_input`. `per_mtok` and `layer` are `null` when no layer rates the class, so an unset rate never reads as zero, and `per_mtok` is `0` when a layer sets a rate of zero. A table rate is served to 10 significant digits. `from_input` is `true` for the cache rate of a kind entry that leaves it unset and so prices it at its input rate. |
+| `cost_status` | What a run of the model records under these rates: `estimated` when every token class is priced, `partial` when a class has no rate beside priced ones, `unpriced` when no class is priced. |
+| `unrated_classes` | The classes with no rate, from `input`, `output`, `cache_read`, and `cache_write`. `[]` when none. |
+| `last_used_at` | The completion time of the latest recorded run. `null` for a model that only the workflow names. |
+| `runs` | The recorded runs that spent tokens on the model under the agent kind. |
 
 ### Reload and exposure
 
@@ -2728,1296 +1306,23 @@ The path identifier is matched against live entries first. When none carries it,
 
 The fixed paths `/api/v1/state`, `/api/v1/runs`, `/api/v1/stats`, `/api/v1/prices`, `/api/v1/events`, and `/api/v1/refresh` take precedence over this route, so an issue whose identifier is one of `state`, `runs`, `stats`, `prices`, `events`, or `refresh` cannot be read here.
 
-Every `200` response carries `history`. The running and finished examples show it in full; the other examples omit it to keep the members that differ by status in view.
+Every `200` response carries `history`.
 
-### Response (running issue)
-
-```json
-{
-  "issue_identifier": "MT-649",
-  "issue_id": "abc123",
-  "status": "running",
-  "status_text": "Turn 7",
-  "status_text_full": "Running, turn 7.",
-  "next_outcomes": [
-    {"condition": "If the run succeeds", "text": "Sortie moves the issue to In Review, and a pull request the run leaves gets the CI failure, review comments, bot review, merge conflicts, and auto-merge reactions."},
-    {"condition": "If the run fails", "text": "Sortie retries with exponential backoff."},
-    {"condition": "If the money budget is reached", "text": "Sortie stops the session and holds the issue at its money budget."},
-    {"condition": "If tokens reach 500K", "text": "Sortie stops the session and holds the issue at its token budget."}
-  ],
-  "issue": {
-    "title": "Fix the flaky login test",
-    "url": "https://tracker.example.com/browse/MT-649",
-    "issue_type": "Bug",
-    "labels": ["bug", "backend"],
-    "state": "In Progress"
-  },
-  "workspace": {
-    "path": "/tmp/sortie_workspaces/MT-649"
-  },
-  "attempts": {
-    "restart_count": 0,
-    "current_retry_attempt": 0
-  },
-  "running": {
-    "issue_id": "abc123",
-    "issue_identifier": "MT-649",
-    "issue_title": "Fix the flaky login test",
-    "issue_url": "https://tracker.example.com/browse/MT-649",
-    "issue_labels": ["bug", "backend"],
-    "issue_type": "Bug",
-    "state": "In Progress",
-    "session_id": "session-abc-001",
-    "turn_count": 7,
-    "self_review_active": false,
-    "self_review_iteration": 0,
-    "last_event": "turn_completed",
-    "last_message": "Working on tests",
-    "started_at": "2026-03-26T14:10:12Z",
-    "dispatched_at": "2026-03-26T13:41:08Z",
-    "last_event_at": "2026-03-26T14:29:59Z",
-    "workspace_path": "/tmp/sortie_workspaces/MT-649",
-    "tokens": {
-      "input_tokens": 12500,
-      "output_tokens": 3200,
-      "total_tokens": 15700,
-      "cache_read_tokens": 8400,
-      "cache_write_tokens": 1200
-    },
-    "uncached_tokens": 7300,
-    "model_name": "<model-id-reported-by-the-agent>",
-    "rule_name": "bugfix",
-    "stage_lineage": null,
-    "stage_position": null,
-    "configured_model": "claude-sonnet-4-5",
-    "configured_effort": "medium",
-    "workflow_file": "WORKFLOW.md",
-    "agent_kind": "claude-code",
-    "api_request_count": 12,
-    "requests_by_model": {
-      "<model-id-reported-by-the-agent>": 12
-    },
-    "skills": [{"skill": "ce-plan"}, {"skill": "ce-work", "tool_error": true}],
-    "tool_time_percent": 34.7,
-    "api_time_percent": 51.2,
-    "tokens_measured": true,
-    "usage_arrival": "incremental",
-    "usage_attribution": "per_model",
-    "tokens_pending": false,
-    "tokens_awaited": false,
-    "api_requests_measured": true,
-    "used_sessions": 2,
-    "budget_sessions": 5,
-    "issue_tokens_completed": 105000,
-    "unmeasured_sessions": 0,
-    "used_tokens": 112300,
-    "used_tokens_complete": true,
-    "budget_tokens": 500000,
-    "budget_usd": 25,
-    "estimated_cost_usd": 0.06372,
-    "cost_status": "estimated",
-    "issue_estimated_cost_usd": 0.49872,
-    "issue_cost_status": "estimated",
-    "status_text": "Turn 7",
-    "status_text_full": "Running, turn 7.",
-    "dispatch_id": "RLQFSIOFERWGDW2HZY45W55VXK",
-    "quiet_at": "2026-03-26T14:32:29Z",
-    "stall_at": "2026-03-26T14:34:59Z",
-    "stall_text": null,
-    "stall_text_full": null,
-    "stall_off_text": null
-  },
-  "retry": null,
-  "budget_exhausted": null,
-  "parked": null,
-  "pending_reactions": [],
-  "between_stages": null,
-  "recent_events": [
-    {
-      "seq": 41,
-      "at": "2026-03-26T14:29:31Z",
-      "event": "tool_result",
-      "message": "",
-      "tool_name": "Bash",
-      "tool_kind": "shell",
-      "tool_argument": "go test ./...",
-      "duration_ms": 2400,
-      "tool_error": false,
-      "text": "Ran go test ./... in 2.4s.",
-      "tool_line": "go test ./..."
-    },
-    {
-      "seq": 42,
-      "at": "2026-03-26T14:29:59Z",
-      "event": "turn_completed",
-      "message": "Working on tests",
-      "usage": {
-        "input_tokens": 12500,
-        "output_tokens": 3200,
-        "total_tokens": 15700,
-        "cache_read_tokens": 8400,
-        "cache_write_tokens": 1200
-      },
-      "text": "Turn completed: Working on tests."
-    }
-  ],
-  "last_error": null,
-  "tracked": {},
-  "pr_loop": {"ci_failure": {"result": "unrecorded", "continuations": 0}, "review_comments": {"result": "unrecorded", "continuations": 0}, "bot_review": {"result": "unrecorded", "continuations": 0}, "merge_conflicts": {"result": "unrecorded", "continuations": 0}, "auto_merge": {"result": "unrecorded", "continuations": 0}},
-  "history": {
-    "runs": [
-      {
-        "run_id": 41,
-        "issue_id": "abc123",
-        "issue_identifier": "MT-649",
-        "issue_title": "Fix the flaky login test",
-        "issue_url": "https://tracker.example.com/browse/MT-649",
-        "attempt": 2,
-        "status": "succeeded",
-        "error": null,
-        "declared_outcome": null,
-        "agent_text": null,
-        "rule_name": "bugfix",
-        "agent_kind": "claude-code",
-        "configured_model": "claude-sonnet-4-5",
-        "started_at": "2026-03-26T13:05:00Z",
-        "completed_at": "2026-03-26T13:38:20Z",
-        "dispatched_at": "2026-03-26T13:05:00Z",
-        "turns_completed": 8,
-        "tokens": {
-          "input_tokens": 36000,
-          "output_tokens": 9000,
-          "total_tokens": 45000,
-          "cache_read_tokens": 20000,
-          "cache_write_tokens": 2000
-        },
-        "uncached_tokens": 25000,
-        "usage_completeness": "complete",
-        "usage_provenance": [{"source": "output", "strategy": "live"}],
-        "vendor_amounts": [],
-        "unmeasured_cause": null,
-        "unmeasured_units": [],
-        "estimated_cost_usd": 0.174,
-        "cost_status": "estimated",
-        "self_review": null,
-        "origin_recorded": true,
-        "trigger": "",
-        "reaction_kind": "",
-        "reaction_config_key": "",
-        "session_id": "session-abc-001",
-        "ssh_host": "",
-        "dispatch_id": "MZ3TQ7KXV2PL4NWB6YHC5RJ2DA",
-        "model_usage": [
-          {
-            "model": "claude-sonnet-4-5",
-            "tokens": {
-              "input_tokens": 36000,
-              "output_tokens": 9000,
-              "total_tokens": 45000,
-              "cache_read_tokens": 20000,
-              "cache_write_tokens": 2000
-            },
-            "uncached_tokens": 25000,
-            "estimated_cost_usd": 0.174,
-            "cost_status": "estimated",
-            "unrated_classes": [],
-            "price_source": "embedded"
-          }
-        ],
-        "stage_chain": null,
-        "pr_loop": null,
-        "issue_outcome": null
-      },
-      {
-        "run_id": 38,
-        "issue_id": "abc123",
-        "issue_identifier": "MT-649",
-        "issue_title": "Fix the flaky login test",
-        "issue_url": "https://tracker.example.com/browse/MT-649",
-        "attempt": 1,
-        "status": "failed",
-        "error": "agent turn timed out",
-        "declared_outcome": null,
-        "agent_text": null,
-        "rule_name": "bugfix",
-        "agent_kind": "claude-code",
-        "configured_model": "claude-sonnet-4-5",
-        "started_at": "2026-03-26T12:00:05Z",
-        "completed_at": "2026-03-26T12:40:10Z",
-        "dispatched_at": "2026-03-26T12:00:05Z",
-        "turns_completed": 11,
-        "tokens": {
-          "input_tokens": 48000,
-          "output_tokens": 12000,
-          "total_tokens": 60000,
-          "cache_read_tokens": 30000,
-          "cache_write_tokens": 3000
-        },
-        "uncached_tokens": 30000,
-        "usage_completeness": "complete",
-        "usage_provenance": [{"source": "output", "strategy": "live"}],
-        "vendor_amounts": [],
-        "unmeasured_cause": null,
-        "unmeasured_units": [],
-        "estimated_cost_usd": 0.261,
-        "cost_status": "estimated",
-        "self_review": null,
-        "origin_recorded": true,
-        "trigger": "",
-        "reaction_kind": "",
-        "reaction_config_key": "",
-        "session_id": "session-abc-000",
-        "ssh_host": "",
-        "dispatch_id": "B4XKQ2NW7TZH5LMC3VRY6PJD2E",
-        "model_usage": [
-          {
-            "model": "claude-sonnet-4-5",
-            "tokens": {
-              "input_tokens": 48000,
-              "output_tokens": 12000,
-              "total_tokens": 60000,
-              "cache_read_tokens": 30000,
-              "cache_write_tokens": 3000
-            },
-            "uncached_tokens": 30000,
-            "estimated_cost_usd": 0.261,
-            "cost_status": "estimated",
-            "unrated_classes": [],
-            "price_source": "embedded"
-          }
-        ],
-        "stage_chain": null,
-        "pr_loop": null,
-        "issue_outcome": null
-      }
-    ],
-    "next_cursor": null,
-    "totals": {
-      "run_count": 2,
-      "unmeasured_runs": 0,
-      "tokens": {
-        "input_tokens": 84000,
-        "output_tokens": 21000,
-        "total_tokens": 105000,
-        "cache_read_tokens": 50000,
-        "cache_write_tokens": 5000
-      },
-      "uncached_tokens": 55000,
-      "tokens_complete": true,
-      "estimated_cost_usd": 0.435,
-      "cost_status": "estimated",
-      "unmeasured_cause": null,
-      "unmeasured_units": [],
-      "vendor_amounts": [],
-      "agent_priced_usd": null,
-      "agent_priced_models": []
-    },
-    "hops": [],
-    "last_stage": null,
-    "issue_outcome": null
-  }
-}
-```
-
-### Response (retrying issue)
-
-When an issue is in the retry queue rather than actively running, `status` is `"retrying"`, `running` is `null`, and `retry` is populated:
-
-```json
-{
-  "issue_identifier": "MT-650",
-  "issue_id": "def456",
-  "status": "retrying",
-  "status_text": "Retry 3 in 20s: no agent slot was free",
-  "status_text_full": "The retry came due and was not dispatched: no agent slot was free. Retry 3 in 20s.",
-  "next_outcomes": [
-    {"condition": "When retry 3 comes due", "text": "Sortie dispatches a new session on stage implement if the issue is still in an active state."}
-  ],
-  "issue": {
-    "title": "Retry the export job",
-    "url": "https://tracker.example.com/browse/MT-650",
-    "issue_type": "Task",
-    "labels": ["export"],
-    "state": "In Progress"
-  },
-  "workspace": null,
-  "attempts": {
-    "restart_count": 2,
-    "current_retry_attempt": 3
-  },
-  "running": null,
-  "retry": {
-    "issue_id": "def456",
-    "issue_identifier": "MT-650",
-    "issue_title": "Retry the export job",
-    "issue_url": "https://tracker.example.com/browse/MT-650",
-    "issue_type": "Task",
-    "issue_labels": ["export"],
-    "state": "In Progress",
-    "dispatched_at": "2026-03-26T14:02:41Z",
-    "attempt": 3,
-    "due_at": "2026-03-26T14:35:00Z",
-    "error": "no available orchestrator slots",
-    "trigger": "timer",
-    "rule_name": "implement",
-    "agent_kind": "claude-code",
-    "configured_model": "claude-sonnet-4-5",
-    "stage_lineage": {
-      "chain_id": "7q2m4x9b1k5d8f3h6j0n2p4rst",
-      "previous": "specify",
-      "previous_outcome": "succeeded"
-    },
-    "stage_position": {
-      "chain": ["specify", "implement"],
-      "current": "implement",
-      "hop_count": 1,
-      "hop_ceiling": 10
-    },
-    "paused": false,
-    "status_text": "Retry 3 in 20s: no agent slot was free",
-    "status_text_full": "The retry came due and was not dispatched: no agent slot was free. Retry 3 in 20s."
-  },
-  "budget_exhausted": null,
-  "parked": null,
-  "pending_reactions": [],
-  "between_stages": null,
-  "recent_events": [],
-  "last_error": "no available orchestrator slots",
-  "tracked": {},
-  "pr_loop": {"ci_failure": {"result": "unrecorded", "continuations": 0}, "review_comments": {"result": "unrecorded", "continuations": 0}, "bot_review": {"result": "unrecorded", "continuations": 0}, "merge_conflicts": {"result": "unrecorded", "continuations": 0}, "auto_merge": {"result": "unrecorded", "continuations": 0}},
-  "history": {
-    "runs": [
-      {
-        "run_id": 62,
-        "issue_id": "def456",
-        "issue_identifier": "MT-650",
-        "issue_title": "Retry the export job",
-        "issue_url": "https://tracker.example.com/browse/MT-650",
-        "attempt": 2,
-        "status": "failed",
-        "error": "agent turn timed out",
-        "declared_outcome": null,
-        "agent_text": null,
-        "rule_name": "implement",
-        "agent_kind": "claude-code",
-        "configured_model": "claude-sonnet-4-5",
-        "started_at": "2026-03-26T12:05:00Z",
-        "completed_at": "2026-03-26T12:38:20Z",
-        "dispatched_at": "2026-03-26T12:05:00Z",
-        "turns_completed": 8,
-        "tokens": {
-          "input_tokens": 36000,
-          "output_tokens": 9000,
-          "total_tokens": 45000,
-          "cache_read_tokens": 20000,
-          "cache_write_tokens": 2000
-        },
-        "uncached_tokens": 25000,
-        "usage_completeness": "complete",
-        "usage_provenance": [{"source": "output", "strategy": "live"}],
-        "vendor_amounts": [],
-        "unmeasured_cause": null,
-        "unmeasured_units": [],
-        "estimated_cost_usd": 0.174,
-        "cost_status": "estimated",
-        "model_usage": [
-          {
-            "model": "claude-sonnet-4-5",
-            "tokens": {
-              "input_tokens": 36000,
-              "output_tokens": 9000,
-              "total_tokens": 45000,
-              "cache_read_tokens": 20000,
-              "cache_write_tokens": 2000
-            },
-            "uncached_tokens": 25000,
-            "estimated_cost_usd": 0.174,
-            "cost_status": "estimated",
-            "unrated_classes": [],
-            "price_source": "embedded"
-          }
-        ],
-        "self_review": null,
-        "origin_recorded": true,
-        "trigger": "",
-        "reaction_kind": "",
-        "reaction_config_key": "",
-        "session_id": "session-def456-002",
-        "ssh_host": "",
-        "dispatch_id": "QH4N7TXD2KBW5MZC3RVY6JPL2A",
-        "stage_chain": ["specify", "implement"],
-        "pr_loop": null,
-        "issue_outcome": null
-      },
-      {
-        "run_id": 61,
-        "issue_id": "def456",
-        "issue_identifier": "MT-650",
-        "issue_title": "Retry the export job",
-        "issue_url": "https://tracker.example.com/browse/MT-650",
-        "attempt": 1,
-        "status": "failed",
-        "error": "agent turn timed out",
-        "declared_outcome": null,
-        "agent_text": null,
-        "rule_name": "implement",
-        "agent_kind": "claude-code",
-        "configured_model": "claude-sonnet-4-5",
-        "started_at": "2026-03-26T11:05:00Z",
-        "completed_at": "2026-03-26T11:38:20Z",
-        "dispatched_at": "2026-03-26T11:05:00Z",
-        "turns_completed": 8,
-        "tokens": {
-          "input_tokens": 36000,
-          "output_tokens": 9000,
-          "total_tokens": 45000,
-          "cache_read_tokens": 20000,
-          "cache_write_tokens": 2000
-        },
-        "uncached_tokens": 25000,
-        "usage_completeness": "complete",
-        "usage_provenance": [{"source": "output", "strategy": "live"}],
-        "vendor_amounts": [],
-        "unmeasured_cause": null,
-        "unmeasured_units": [],
-        "estimated_cost_usd": 0.174,
-        "cost_status": "estimated",
-        "model_usage": [
-          {
-            "model": "claude-sonnet-4-5",
-            "tokens": {
-              "input_tokens": 36000,
-              "output_tokens": 9000,
-              "total_tokens": 45000,
-              "cache_read_tokens": 20000,
-              "cache_write_tokens": 2000
-            },
-            "uncached_tokens": 25000,
-            "estimated_cost_usd": 0.174,
-            "cost_status": "estimated",
-            "unrated_classes": [],
-            "price_source": "embedded"
-          }
-        ],
-        "self_review": null,
-        "origin_recorded": true,
-        "trigger": "",
-        "reaction_kind": "",
-        "reaction_config_key": "",
-        "session_id": "session-def456-001",
-        "ssh_host": "",
-        "dispatch_id": "TR6W3LKD7XNQ4HBC2YMZ5VJP7E",
-        "stage_chain": ["specify", "implement"],
-        "pr_loop": null,
-        "issue_outcome": null
-      }
-    ],
-    "next_cursor": null,
-    "totals": {
-      "run_count": 2,
-      "unmeasured_runs": 0,
-      "tokens": {
-        "input_tokens": 72000,
-        "output_tokens": 18000,
-        "total_tokens": 90000,
-        "cache_read_tokens": 40000,
-        "cache_write_tokens": 4000
-      },
-      "uncached_tokens": 50000,
-      "tokens_complete": true,
-      "estimated_cost_usd": 0.348,
-      "cost_status": "estimated",
-      "unmeasured_cause": null,
-      "unmeasured_units": [],
-      "vendor_amounts": [],
-      "agent_priced_usd": null,
-      "agent_priced_models": []
-    },
-    "hops": [],
-    "last_stage": {
-      "chain": ["specify", "implement"],
-      "rule": "implement"
-    },
-    "issue_outcome": null
-  }
-}
-```
-
-### Response (budget-exhausted issue)
-
-When an issue has neither a running session nor a pending retry, but is held out of dispatch by a per-issue budget ceiling, `status` is `"budget_exhausted"`, `running` and `retry` are both `null`, and `budget_exhausted` is populated:
-
-```json
-{
-  "issue_identifier": "MT-651",
-  "issue_id": "ghi789",
-  "status": "budget_exhausted",
-  "status_text": "Held: session budget reached",
-  "status_text_full": "Held at the session budget of 3. Sessions used: 3.",
-  "next_outcomes": [],
-  "issue": {
-    "title": "Migrate the billing tables",
-    "url": "https://tracker.example.com/browse/MT-651",
-    "issue_type": "Task",
-    "labels": [],
-    "state": "In Progress"
-  },
-  "workspace": null,
-  "attempts": {
-    "restart_count": 0,
-    "current_retry_attempt": 0
-  },
-  "running": null,
-  "retry": null,
-  "budget_exhausted": {
-    "issue_id": "ghi789",
-    "issue_identifier": "MT-651",
-    "issue_title": "Migrate the billing tables",
-    "issue_url": "https://tracker.example.com/browse/MT-651",
-    "issue_type": "Task",
-    "issue_labels": [],
-    "state": "In Progress",
-    "dispatched_at": "2026-03-26T13:31:07Z",
-    "reason": "session_budget",
-    "used_sessions": 3,
-    "budget_sessions": 3,
-    "used_tokens": null,
-    "budget_tokens": null,
-    "used_usd": null,
-    "used_usd_complete": null,
-    "budget_usd": null,
-    "unmeasured_sessions": null,
-    "stopped_in_flight": null,
-    "exhausted_at": "2026-03-26T14:12:00Z",
-    "stage_lineage": null,
-    "stage_position": null,
-    "agent_kind": "claude-code",
-    "configured_model": "claude-sonnet-4-5",
-    "status_text": "Held: session budget reached",
-    "status_text_full": "Held at the session budget of 3. Sessions used: 3."
-  },
-  "parked": null,
-  "pending_reactions": [],
-  "between_stages": null,
-  "recent_events": [],
-  "last_error": null,
-  "tracked": {},
-  "pr_loop": {"ci_failure": {"result": "unrecorded", "continuations": 0}, "review_comments": {"result": "unrecorded", "continuations": 0}, "bot_review": {"result": "unrecorded", "continuations": 0}, "merge_conflicts": {"result": "unrecorded", "continuations": 0}, "auto_merge": {"result": "unrecorded", "continuations": 0}},
-  "history": {
-    "runs": [
-      {
-        "run_id": 61,
-        "issue_id": "ghi789",
-        "issue_identifier": "MT-651",
-        "issue_title": "Migrate the billing tables",
-        "issue_url": "https://tracker.example.com/browse/MT-651",
-        "attempt": 1,
-        "status": "failed",
-        "error": "agent turn timed out",
-        "declared_outcome": null,
-        "agent_text": null,
-        "rule_name": "implement",
-        "agent_kind": "claude-code",
-        "configured_model": "claude-sonnet-4-5",
-        "started_at": "2026-03-26T11:05:00Z",
-        "completed_at": "2026-03-26T11:38:20Z",
-        "dispatched_at": "2026-03-26T11:05:00Z",
-        "turns_completed": 8,
-        "tokens": {
-          "input_tokens": 36000,
-          "output_tokens": 9000,
-          "total_tokens": 45000,
-          "cache_read_tokens": 20000,
-          "cache_write_tokens": 2000
-        },
-        "uncached_tokens": 25000,
-        "usage_completeness": "complete",
-        "usage_provenance": [{"source": "output", "strategy": "live"}],
-        "vendor_amounts": [],
-        "unmeasured_cause": null,
-        "unmeasured_units": [],
-        "estimated_cost_usd": 0.174,
-        "cost_status": "estimated",
-        "model_usage": [
-          {
-            "model": "claude-sonnet-4-5",
-            "tokens": {
-              "input_tokens": 36000,
-              "output_tokens": 9000,
-              "total_tokens": 45000,
-              "cache_read_tokens": 20000,
-              "cache_write_tokens": 2000
-            },
-            "uncached_tokens": 25000,
-            "estimated_cost_usd": 0.174,
-            "cost_status": "estimated",
-            "unrated_classes": [],
-            "price_source": "embedded"
-          }
-        ],
-        "self_review": null,
-        "origin_recorded": true,
-        "trigger": "",
-        "reaction_kind": "",
-        "reaction_config_key": "",
-        "session_id": "session-ghi789-001",
-        "ssh_host": "",
-        "dispatch_id": "W2KX5RNQ7DTH3LMC6YBZ4VPJ2F",
-        "stage_chain": ["specify", "implement"],
-        "pr_loop": null,
-        "issue_outcome": null
-      }
-    ],
-    "next_cursor": null,
-    "totals": {
-      "run_count": 1,
-      "unmeasured_runs": 0,
-      "tokens": {
-        "input_tokens": 36000,
-        "output_tokens": 9000,
-        "total_tokens": 45000,
-        "cache_read_tokens": 20000,
-        "cache_write_tokens": 2000
-      },
-      "uncached_tokens": 25000,
-      "tokens_complete": true,
-      "estimated_cost_usd": 0.174,
-      "cost_status": "estimated",
-      "unmeasured_cause": null,
-      "unmeasured_units": [],
-      "vendor_amounts": [],
-      "agent_priced_usd": null,
-      "agent_priced_models": []
-    },
-    "hops": [],
-    "last_stage": {
-      "chain": ["specify", "implement"],
-      "rule": "implement"
-    },
-    "issue_outcome": null
-  }
-}
-```
-
-### Response (parked issue)
-
-When an issue has no running session, no pending retry, and no budget hold, but is parked, `status` is `"parked"`, `running`, `retry`, and `budget_exhausted` are all `null`, and `parked` is populated:
-
-```json
-{
-  "issue_identifier": "MT-652",
-  "issue_id": "jkl012",
-  "status": "parked",
-  "status_text": "Parked: the agent needs a person",
-  "status_text_full": "Parked: the agent stopped because it cannot go on without a person. Parking label: `needs-human`.",
-  "next_outcomes": [],
-  "issue": {
-    "title": "Rotate the signing keys",
-    "url": "https://tracker.example.com/browse/MT-652",
-    "issue_type": "Task",
-    "labels": ["security"],
-    "state": "In Progress"
-  },
-  "workspace": null,
-  "attempts": {
-    "restart_count": 0,
-    "current_retry_attempt": 0
-  },
-  "running": null,
-  "retry": null,
-  "budget_exhausted": null,
-  "parked": {
-    "issue_id": "jkl012",
-    "issue_identifier": "MT-652",
-    "issue_title": "Rotate the signing keys",
-    "issue_url": "https://tracker.example.com/browse/MT-652",
-    "issue_type": "Task",
-    "issue_labels": ["security"],
-    "state": "In Progress",
-    "dispatched_at": "2026-03-26T13:41:20Z",
-    "reason": "agent_blocked",
-    "parked_state": "In Progress",
-    "label": "needs-human",
-    "label_applied": true,
-    "parked_at": "2026-03-26T14:05:00Z",
-    "rule_name": "bugfix",
-    "stage_position": null,
-    "agent_kind": "claude-code",
-    "configured_model": "claude-sonnet-4-5",
-    "status_text": "Parked: the agent needs a person",
-    "status_text_full": "Parked: the agent stopped because it cannot go on without a person. Parking label: `needs-human`."
-  },
-  "pending_reactions": [],
-  "between_stages": null,
-  "recent_events": [],
-  "last_error": null,
-  "tracked": {},
-  "pr_loop": {"ci_failure": {"result": "unrecorded", "continuations": 0}, "review_comments": {"result": "unrecorded", "continuations": 0}, "bot_review": {"result": "unrecorded", "continuations": 0}, "merge_conflicts": {"result": "unrecorded", "continuations": 0}, "auto_merge": {"result": "unrecorded", "continuations": 0}},
-  "history": {
-    "runs": [
-      {
-        "run_id": 61,
-        "issue_id": "jkl012",
-        "issue_identifier": "MT-652",
-        "issue_title": "Rotate the signing keys",
-        "issue_url": "https://tracker.example.com/browse/MT-652",
-        "attempt": 1,
-        "status": "failed",
-        "error": "agent turn timed out",
-        "declared_outcome": null,
-        "agent_text": null,
-        "rule_name": "bugfix",
-        "agent_kind": "claude-code",
-        "configured_model": "claude-sonnet-4-5",
-        "started_at": "2026-03-26T11:05:00Z",
-        "completed_at": "2026-03-26T11:38:20Z",
-        "dispatched_at": "2026-03-26T11:05:00Z",
-        "turns_completed": 8,
-        "tokens": {
-          "input_tokens": 36000,
-          "output_tokens": 9000,
-          "total_tokens": 45000,
-          "cache_read_tokens": 20000,
-          "cache_write_tokens": 2000
-        },
-        "uncached_tokens": 25000,
-        "usage_completeness": "complete",
-        "usage_provenance": [{"source": "output", "strategy": "live"}],
-        "vendor_amounts": [],
-        "unmeasured_cause": null,
-        "unmeasured_units": [],
-        "estimated_cost_usd": 0.174,
-        "cost_status": "estimated",
-        "model_usage": [
-          {
-            "model": "claude-sonnet-4-5",
-            "tokens": {
-              "input_tokens": 36000,
-              "output_tokens": 9000,
-              "total_tokens": 45000,
-              "cache_read_tokens": 20000,
-              "cache_write_tokens": 2000
-            },
-            "uncached_tokens": 25000,
-            "estimated_cost_usd": 0.174,
-            "cost_status": "estimated",
-            "unrated_classes": [],
-            "price_source": "embedded"
-          }
-        ],
-        "self_review": null,
-        "origin_recorded": true,
-        "trigger": "",
-        "reaction_kind": "",
-        "reaction_config_key": "",
-        "session_id": "session-jkl012-001",
-        "ssh_host": "",
-        "dispatch_id": "N7DQ3XKT5WLH2MBC4YRZ6VJP3G",
-        "stage_chain": null,
-        "pr_loop": null,
-        "issue_outcome": null
-      }
-    ],
-    "next_cursor": null,
-    "totals": {
-      "run_count": 1,
-      "unmeasured_runs": 0,
-      "tokens": {
-        "input_tokens": 36000,
-        "output_tokens": 9000,
-        "total_tokens": 45000,
-        "cache_read_tokens": 20000,
-        "cache_write_tokens": 2000
-      },
-      "uncached_tokens": 25000,
-      "tokens_complete": true,
-      "estimated_cost_usd": 0.174,
-      "cost_status": "estimated",
-      "unmeasured_cause": null,
-      "unmeasured_units": [],
-      "vendor_amounts": [],
-      "agent_priced_usd": null,
-      "agent_priced_models": []
-    },
-    "hops": [],
-    "last_stage": null,
-    "issue_outcome": null
-  }
-}
-```
-
-### Response (issue waiting on a reaction)
-
-When an issue has no running session, no pending retry, no budget hold, and is not parked, but a pull request reaction is pending for it, `status` is `"pending_reactions"`, `running`, `retry`, `budget_exhausted`, and `parked` are all `null`, and `pending_reactions` lists the issue's rows:
-
-```json
-{
-  "issue_identifier": "MT-654",
-  "issue_id": "pqr678",
-  "status": "pending_reactions",
-  "status_text": "Watching #944 for merge conflicts",
-  "status_text_full": "Sortie watches PR #944 for merge conflicts; the last check found none; next check in 1m. Rebase runs used: 0 of 1.",
-  "next_outcomes": [
-    {"condition": "If a check in the next 20m finds a new merge conflict on the pull request", "text": "Sortie dispatches rebase 1 of 1."}
-  ],
-  "issue": {
-    "title": "Cache the price list",
-    "url": "https://tracker.example.com/browse/MT-654",
-    "issue_type": "Task",
-    "labels": ["performance"],
-    "state": "In Review"
-  },
-  "workspace": null,
-  "attempts": {
-    "restart_count": 0,
-    "current_retry_attempt": 0
-  },
-  "running": null,
-  "retry": null,
-  "budget_exhausted": null,
-  "parked": null,
-  "pending_reactions": [
-    {
-      "issue_id": "pqr678",
-      "issue_identifier": "MT-654",
-      "issue_title": "Cache the price list",
-      "issue_url": "https://tracker.example.com/browse/MT-654",
-      "issue_type": "Task",
-      "issue_labels": ["performance"],
-      "state": "In Review",
-      "kind": "merge-conflict",
-      "config_key": "merge_conflicts",
-      "pull_request": {
-        "number": 944,
-        "repository": "acme/web",
-        "url": "https://github.com/acme/web/pull/944",
-        "branch": "sortie/MT-654",
-        "head_sha": "c0ffee1d2e3f405162738495a6b7c8d9e0f1a2b3"
-      },
-      "created_at": "2026-03-26T14:20:00Z",
-      "dispatched_at": "2026-03-26T14:06:52Z",
-      "next_poll_at": "2026-03-26T14:31:00Z",
-      "wait": "poll_interval",
-      "used_attempts": 0,
-      "max_attempts": 1,
-      "escalated_at": null,
-      "watch_ends_at": "2026-03-26T14:50:00Z",
-      "last_check": {
-        "observed_at": "2026-03-26T14:30:00Z",
-        "head_sha": "c0ffee1d2e3f405162738495a6b7c8d9e0f1a2b3",
-        "mergeable": true
-      },
-      "rule_name": "bugfix",
-      "stage_position": null,
-      "agent_kind": "claude-code",
-      "configured_model": "claude-sonnet-4-5",
-      "status_text": "Watching #944 for merge conflicts",
-      "status_text_full": "Sortie watches PR #944 for merge conflicts; the last check found none; next check in 1m. Rebase runs used: 0 of 1."
-    }
-  ],
-  "between_stages": null,
-  "recent_events": [],
-  "last_error": null,
-  "tracked": {},
-  "pr_loop": {"ci_failure": {"result": "unrecorded", "continuations": 0}, "review_comments": {"result": "unrecorded", "continuations": 0}, "bot_review": {"result": "unrecorded", "continuations": 0}, "merge_conflicts": {"result": "quiet", "continuations": 0}, "auto_merge": {"result": "unrecorded", "continuations": 0}},
-  "history": {
-    "runs": [
-      {
-        "run_id": 61,
-        "issue_id": "pqr678",
-        "issue_identifier": "MT-654",
-        "issue_title": "Cache the price list",
-        "issue_url": "https://tracker.example.com/browse/MT-654",
-        "attempt": 1,
-        "status": "succeeded",
-        "error": null,
-        "declared_outcome": null,
-        "agent_text": null,
-        "rule_name": "bugfix",
-        "agent_kind": "claude-code",
-        "configured_model": "claude-sonnet-4-5",
-        "started_at": "2026-03-26T11:05:00Z",
-        "completed_at": "2026-03-26T11:38:20Z",
-        "dispatched_at": "2026-03-26T11:05:00Z",
-        "turns_completed": 8,
-        "tokens": {
-          "input_tokens": 36000,
-          "output_tokens": 9000,
-          "total_tokens": 45000,
-          "cache_read_tokens": 20000,
-          "cache_write_tokens": 2000
-        },
-        "uncached_tokens": 25000,
-        "usage_completeness": "complete",
-        "usage_provenance": [{"source": "output", "strategy": "live"}],
-        "vendor_amounts": [],
-        "unmeasured_cause": null,
-        "unmeasured_units": [],
-        "estimated_cost_usd": 0.174,
-        "cost_status": "estimated",
-        "model_usage": [
-          {
-            "model": "claude-sonnet-4-5",
-            "tokens": {
-              "input_tokens": 36000,
-              "output_tokens": 9000,
-              "total_tokens": 45000,
-              "cache_read_tokens": 20000,
-              "cache_write_tokens": 2000
-            },
-            "uncached_tokens": 25000,
-            "estimated_cost_usd": 0.174,
-            "cost_status": "estimated",
-            "unrated_classes": [],
-            "price_source": "embedded"
-          }
-        ],
-        "self_review": null,
-        "origin_recorded": true,
-        "trigger": "",
-        "reaction_kind": "",
-        "reaction_config_key": "",
-        "session_id": "session-pqr678-001",
-        "ssh_host": "",
-        "dispatch_id": "Z5LH2TWX7NQD4KMB3CRY6VJP2H",
-        "stage_chain": null,
-        "pr_loop": null,
-        "issue_outcome": null
-      }
-    ],
-    "next_cursor": null,
-    "totals": {
-      "run_count": 1,
-      "unmeasured_runs": 0,
-      "tokens": {
-        "input_tokens": 36000,
-        "output_tokens": 9000,
-        "total_tokens": 45000,
-        "cache_read_tokens": 20000,
-        "cache_write_tokens": 2000
-      },
-      "uncached_tokens": 25000,
-      "tokens_complete": true,
-      "estimated_cost_usd": 0.174,
-      "cost_status": "estimated",
-      "unmeasured_cause": null,
-      "unmeasured_units": [],
-      "vendor_amounts": [],
-      "agent_priced_usd": null,
-      "agent_priced_models": []
-    },
-    "hops": [],
-    "last_stage": null,
-    "issue_outcome": null
-  }
-}
-```
-
-### Response (issue between stages)
-
-When an issue has no running session, no pending retry, no budget hold, is not parked, and has no pending reaction, but a stage hop moved it to its next stage and no run has been dispatched since, `status` is `"between_stages"`, `running`, `retry`, `budget_exhausted`, and `parked` are all `null`, and `between_stages` is populated:
-
-```json
-{
-  "issue_identifier": "MT-655",
-  "issue_id": "stu901",
-  "status": "between_stages",
-  "status_text": "Between stages: specify to implement",
-  "status_text_full": "Moved from stage specify to stage implement, and Sortie added `stage-implement`; implement starts when a poll tick reads that label on the issue.",
-  "next_outcomes": [
-    {"condition": "When a poll tick reads `stage-implement` on the issue", "text": "Stage implement starts in a new session."}
-  ],
-  "issue": {
-    "title": "Plan the export schema",
-    "url": "https://tracker.example.com/browse/MT-655",
-    "issue_type": "Story",
-    "labels": ["export", "stage-implement"],
-    "state": "In Progress"
-  },
-  "workspace": null,
-  "attempts": {
-    "restart_count": 0,
-    "current_retry_attempt": 0
-  },
-  "running": null,
-  "retry": null,
-  "budget_exhausted": null,
-  "parked": null,
-  "pending_reactions": [],
-  "between_stages": {
-    "issue_id": "stu901",
-    "issue_identifier": "MT-655",
-    "issue_title": "Plan the export schema",
-    "issue_url": "https://tracker.example.com/browse/MT-655",
-    "issue_type": "Story",
-    "issue_labels": ["export", "stage-implement"],
-    "state": "In Progress",
-    "source_rule": "specify",
-    "target_rule": "implement",
-    "target_label": "stage-implement",
-    "hopped_at": "2026-03-26T14:28:15Z",
-    "dispatched_at": "2026-03-26T14:03:41Z",
-    "rule_name": "implement",
-    "stage_position": {
-      "chain": ["specify", "implement"],
-      "current": "implement",
-      "hop_count": 1,
-      "hop_ceiling": 10
-    },
-    "agent_kind": "claude-code",
-    "configured_model": "claude-sonnet-4-5",
-    "hold": null,
-    "status_text": "Between stages: specify to implement",
-    "status_text_full": "Moved from stage specify to stage implement, and Sortie added `stage-implement`; implement starts when a poll tick reads that label on the issue."
-  },
-  "recent_events": [],
-  "last_error": null,
-  "tracked": {},
-  "pr_loop": {"ci_failure": {"result": "unrecorded", "continuations": 0}, "review_comments": {"result": "unrecorded", "continuations": 0}, "bot_review": {"result": "unrecorded", "continuations": 0}, "merge_conflicts": {"result": "unrecorded", "continuations": 0}, "auto_merge": {"result": "unrecorded", "continuations": 0}},
-  "history": {
-    "runs": [
-      {
-        "run_id": 61,
-        "issue_id": "stu901",
-        "issue_identifier": "MT-655",
-        "issue_title": "Plan the export schema",
-        "issue_url": "https://tracker.example.com/browse/MT-655",
-        "attempt": 1,
-        "status": "succeeded",
-        "error": null,
-        "declared_outcome": null,
-        "agent_text": null,
-        "rule_name": "implement",
-        "agent_kind": "claude-code",
-        "configured_model": "claude-sonnet-4-5",
-        "started_at": "2026-03-26T11:05:00Z",
-        "completed_at": "2026-03-26T11:38:20Z",
-        "dispatched_at": "2026-03-26T11:05:00Z",
-        "turns_completed": 8,
-        "tokens": {
-          "input_tokens": 36000,
-          "output_tokens": 9000,
-          "total_tokens": 45000,
-          "cache_read_tokens": 20000,
-          "cache_write_tokens": 2000
-        },
-        "uncached_tokens": 25000,
-        "usage_completeness": "complete",
-        "usage_provenance": [{"source": "output", "strategy": "live"}],
-        "vendor_amounts": [],
-        "unmeasured_cause": null,
-        "unmeasured_units": [],
-        "estimated_cost_usd": 0.174,
-        "cost_status": "estimated",
-        "model_usage": [
-          {
-            "model": "claude-sonnet-4-5",
-            "tokens": {
-              "input_tokens": 36000,
-              "output_tokens": 9000,
-              "total_tokens": 45000,
-              "cache_read_tokens": 20000,
-              "cache_write_tokens": 2000
-            },
-            "uncached_tokens": 25000,
-            "estimated_cost_usd": 0.174,
-            "cost_status": "estimated",
-            "unrated_classes": [],
-            "price_source": "embedded"
-          }
-        ],
-        "self_review": null,
-        "origin_recorded": true,
-        "trigger": "",
-        "reaction_kind": "",
-        "reaction_config_key": "",
-        "session_id": "session-stu901-001",
-        "ssh_host": "",
-        "dispatch_id": "P3XN6QWT2KDH7LMB5CZY4RVJ7K",
-        "stage_chain": ["specify", "implement"],
-        "pr_loop": null,
-        "issue_outcome": null
-      }
-    ],
-    "next_cursor": null,
-    "totals": {
-      "run_count": 1,
-      "unmeasured_runs": 0,
-      "tokens": {
-        "input_tokens": 36000,
-        "output_tokens": 9000,
-        "total_tokens": 45000,
-        "cache_read_tokens": 20000,
-        "cache_write_tokens": 2000
-      },
-      "uncached_tokens": 25000,
-      "tokens_complete": true,
-      "estimated_cost_usd": 0.174,
-      "cost_status": "estimated",
-      "unmeasured_cause": null,
-      "unmeasured_units": [],
-      "vendor_amounts": [],
-      "agent_priced_usd": null,
-      "agent_priced_models": []
-    },
-    "hops": [],
-    "last_stage": {
-      "chain": ["specify", "implement"],
-      "rule": "implement"
-    },
-    "issue_outcome": null
-  }
-}
-```
-
-### Response (finished issue)
-
-When no live entry holds the issue but run history does, `status` is `"history"`. `running`, `retry`, `budget_exhausted`, `parked`, `between_stages`, and `workspace` are `null`, `pending_reactions` is `[]`, and `attempts` holds zeros. `issue` carries the `title` and `url` of the issue's newest run, each omitted when empty. `history` holds the issue's runs:
-
-```json
-{
-  "issue_identifier": "MT-648",
-  "issue_id": "def456",
-  "status": "history",
-  "status_text": "Handed off to Human Review",
-  "status_text_full": "Handed off: Sortie moved the issue to Human Review.",
-  "next_outcomes": [],
-  "issue": {
-    "title": "Add pagination to the export endpoint",
-    "url": "https://tracker.example.com/browse/MT-648"
-  },
-  "workspace": null,
-  "attempts": {
-    "restart_count": 0,
-    "current_retry_attempt": 0
-  },
-  "running": null,
-  "retry": null,
-  "budget_exhausted": null,
-  "parked": null,
-  "pending_reactions": [],
-  "between_stages": null,
-  "recent_events": [],
-  "last_error": null,
-  "tracked": {},
-  "pr_loop": {"ci_failure": {"result": "unrecorded", "continuations": 0}, "review_comments": {"result": "unrecorded", "continuations": 0}, "bot_review": {"result": "unrecorded", "continuations": 0}, "merge_conflicts": {"result": "unrecorded", "continuations": 0}, "auto_merge": {"result": "acted", "continuations": 1}},
-  "history": {
-    "runs": [
-      {
-        "run_id": 57,
-        "issue_id": "def456",
-        "issue_identifier": "MT-648",
-        "issue_title": "Add pagination to the export endpoint",
-        "issue_url": "https://tracker.example.com/browse/MT-648",
-        "attempt": 1,
-        "status": "succeeded",
-        "error": null,
-        "declared_outcome": null,
-        "agent_text": null,
-        "rule_name": "implement",
-        "agent_kind": "claude-code",
-        "started_at": "2026-03-26T12:02:10Z",
-        "completed_at": "2026-03-26T12:41:55Z",
-        "dispatched_at": "2026-03-26T12:02:10Z",
-        "turns_completed": 8,
-        "tokens": {
-          "input_tokens": 52000,
-          "output_tokens": 9100,
-          "total_tokens": 61100,
-          "cache_read_tokens": 30000,
-          "cache_write_tokens": 4000
-        },
-        "uncached_tokens": 31100,
-        "usage_completeness": "complete",
-        "usage_provenance": [{"source": "output", "strategy": "live"}],
-        "vendor_amounts": [],
-        "unmeasured_cause": null,
-        "unmeasured_units": [],
-        "estimated_cost_usd": 0.1923,
-        "cost_status": "estimated",
-        "chain_id": "7h2k9x4m1q8w3e5r6t0y2uiop1",
-        "stage_target": "review",
-        "stage_result": "advanced",
-        "self_review": null,
-        "origin_recorded": true,
-        "trigger": "",
-        "reaction_kind": "",
-        "reaction_config_key": "",
-        "session_id": "session-def-001",
-        "ssh_host": "",
-        "dispatch_id": null,
-        "model_usage": [
-          {
-            "model": "claude-sonnet-4-5",
-            "tokens": {
-              "input_tokens": 52000,
-              "output_tokens": 9100,
-              "total_tokens": 61100,
-              "cache_read_tokens": 30000,
-              "cache_write_tokens": 4000
-            },
-            "uncached_tokens": 31100,
-            "estimated_cost_usd": 0.1923,
-            "cost_status": "estimated",
-            "unrated_classes": [],
-            "price_source": "embedded"
-          }
-        ],
-        "stage_chain": ["specify", "implement"],
-        "pr_loop": null,
-        "issue_outcome": {
-          "kind": "handed_off",
-          "observed_at": "2026-03-26T12:42:01Z",
-          "state": "Human Review",
-          "status_text": "Handed off to Human Review",
-          "status_text_full": "Handed off: Sortie moved the issue to Human Review."
-        }
-      }
-    ],
-    "next_cursor": null,
-    "totals": {
-      "run_count": 1,
-      "unmeasured_runs": 0,
-      "tokens": {
-        "input_tokens": 52000,
-        "output_tokens": 9100,
-        "total_tokens": 61100,
-        "cache_read_tokens": 30000,
-        "cache_write_tokens": 4000
-      },
-      "uncached_tokens": 31100,
-      "tokens_complete": true,
-      "estimated_cost_usd": 0.1923,
-      "cost_status": "estimated",
-      "unmeasured_cause": null,
-      "unmeasured_units": [],
-      "vendor_amounts": [],
-      "agent_priced_usd": null,
-      "agent_priced_models": []
-    },
-    "hops": [
-      {
-        "run_id": 57,
-        "chain_id": "7h2k9x4m1q8w3e5r6t0y2uiop1",
-        "source_rule": "implement",
-        "target_rule": "review",
-        "result": "advanced",
-        "completed_at": "2026-03-26T12:41:55Z"
-      }
-    ],
-    "last_stage": {"chain": ["specify", "implement"], "rule": "implement"},
-    "issue_outcome": {
-      "kind": "handed_off",
-      "observed_at": "2026-03-26T12:42:01Z",
-      "state": "Human Review",
-      "status_text": "Handed off to Human Review",
-      "status_text_full": "Handed off: Sortie moved the issue to Human Review."
-    }
-  }
-}
-```
+{{% http-api route="GET /api/v1/{identifier}" %}}
 
 ### Field notes
+
+When an issue is in the retry queue rather than actively running, `status` is `"retrying"`, `running` is `null`, and `retry` is populated.
+
+When an issue has neither a running session nor a pending retry, but is held out of dispatch by a per-issue budget ceiling, `status` is `"budget_exhausted"`, `running` and `retry` are both `null`, and `budget_exhausted` is populated.
+
+When an issue has no running session, no pending retry, and no budget hold, but is parked, `status` is `"parked"`, `running`, `retry`, and `budget_exhausted` are all `null`, and `parked` is populated.
+
+When an issue has no running session, no pending retry, no budget hold, and is not parked, but a pull request reaction is pending for it, `status` is `"pending_reactions"`, `running`, `retry`, `budget_exhausted`, and `parked` are all `null`, and `pending_reactions` lists the issue's rows.
+
+When an issue has no running session, no pending retry, no budget hold, is not parked, and has no pending reaction, but a stage hop moved it to its next stage and no run has been dispatched since, `status` is `"between_stages"`, `running`, `retry`, `budget_exhausted`, and `parked` are all `null`, and `between_stages` is populated.
+
+When no live entry holds the issue but run history does, `status` is `"history"`. `running`, `retry`, `budget_exhausted`, `parked`, `between_stages`, and `workspace` are `null`, `pending_reactions` is `[]`, and `attempts` holds zeros. `issue` carries the `title` and `url` of the issue's newest run, each omitted when empty. `history` holds the issue's runs.
 
 | Field | Description |
 |---|---|
@@ -4125,35 +1430,11 @@ Queues an immediate poll and reconciliation cycle. Useful for CI integrations th
 curl -X POST http://localhost:7678/api/v1/refresh
 ```
 
-### Response (202 Accepted)
-
-```json
-{
-  "queued": true,
-  "coalesced": false,
-  "requested_at": "2026-03-26T14:30:05Z",
-  "operations": ["poll", "reconcile"],
-  "outcome_text": "Tracker poll and reconciliation queued."
-}
-```
-
-`coalesced: true` means a refresh was already pending when your request arrived. The request was not lost. It merged with the existing pending signal. You don't need to retry.
-
-### Response (409 Conflict, draining)
-
-If Sortie is shutting down, the refresh is rejected:
-
-```json
-{
-  "queued": false,
-  "coalesced": false,
-  "requested_at": "2026-03-26T14:30:05Z",
-  "operations": [],
-  "outcome_text": "Nothing queued: Sortie is shutting down."
-}
-```
+{{% http-api route="POST /api/v1/refresh" %}}
 
 ### Field notes
+
+`coalesced: true` means a refresh was already pending when your request arrived. The request was not lost. It merged with the existing pending signal. You don't need to retry.
 
 `operations` lists what the request queued: `["poll", "reconcile"]` on `202`, whether or not it coalesced, and `[]` on `409`.
 
@@ -4194,45 +1475,13 @@ Each request that makes a retry due is logged at `info` as `retry made due on re
 
 Sortie's HTTP server has no authentication, so anyone who can reach it can run a retry early. A deployment that others can reach must sit behind a reverse proxy with authentication or a VPN.
 
-### Response (202 Accepted)
-
-```json
-{
-  "queued": true,
-  "requested_at": "2026-03-26T14:31:10Z",
-  "issue_id": "def456",
-  "issue_identifier": "MT-650",
-  "attempt": 3,
-  "outcome_text": "Retry 3 of MT-650 is due now."
-}
-```
-
-### Response (404 Not Found)
-
-No retry is scheduled for the identifier: the issue is unknown, it has no queued retry, or its retry ran or was released before Sortie took the request.
-
-```json
-{
-  "error": {
-    "code": "retry_not_found",
-    "message": "no retry is scheduled for issue \"MT-999\""
-  }
-}
-```
-
-### Response (409 Conflict, draining)
-
-If Sortie is shutting down, or began to before it took the request, nothing changes:
-
-```json
-{
-  "queued": false,
-  "requested_at": "2026-03-26T14:31:10Z",
-  "outcome_text": "Nothing queued: Sortie is shutting down."
-}
-```
+{{% http-api route="POST /api/v1/retries/{identifier}/run" %}}
 
 ### Field notes
+
+No retry is scheduled for the identifier. The issue is unknown, it has no queued retry, or its retry ran or was released before Sortie took the request.
+
+If Sortie is shutting down, or began to before it took the request, nothing changes.
 
 | Field | Description |
 |---|---|
@@ -4284,46 +1533,13 @@ Each request that moves a check forward is logged at `info` as `reaction check m
 
 Sortie's HTTP server has no authentication, so anyone who can reach it can make a reaction check early. A deployment that others can reach must sit behind a reverse proxy with authentication or a VPN.
 
-### Response (202 Accepted)
-
-```json
-{
-  "queued": true,
-  "requested_at": "2026-03-26T14:31:10Z",
-  "issue_id": "mno345",
-  "issue_identifier": "MT-653",
-  "kind": "ci",
-  "pull_request": {"number": 931, "repository": "acme/web"},
-  "outcome_text": "MT-653: a check of PR #931 for CI is queued for the next poll tick."
-}
-```
-
-### Response (404 Not Found)
-
-No pending reaction of that kind exists for the identifier: the issue is unknown, `{kind}` is not a reaction kind, the issue has no reaction of that kind, or the reaction left the pending set before Sortie took the request. [`GET /api/v1/state`](#get-apiv1state-system-state) shows what became of it.
-
-```json
-{
-  "error": {
-    "code": "reaction_not_found",
-    "message": "no pending \"bot-review\" reaction for issue \"MT-653\""
-  }
-}
-```
-
-### Response (409 Conflict, draining)
-
-If Sortie is shutting down, or began to before it took the request, nothing changes:
-
-```json
-{
-  "queued": false,
-  "requested_at": "2026-03-26T14:31:10Z",
-  "outcome_text": "Nothing queued: Sortie is shutting down."
-}
-```
+{{% http-api route="POST /api/v1/reactions/{identifier}/{kind}/check" %}}
 
 ### Field notes
+
+No pending reaction of that kind exists for the identifier. The issue is unknown, `{kind}` is not a reaction kind, the issue has no reaction of that kind, or the reaction left the pending set before Sortie took the request. [`GET /api/v1/state`](#get-apiv1state-system-state) shows what became of it.
+
+If Sortie is shutting down, or began to before it took the request, nothing changes.
 
 | Field | Description |
 |---|---|
@@ -4374,49 +1590,11 @@ Each request that records an acknowledgement is logged at `info` as `attention i
 
 Sortie's HTTP server has no authentication, so anyone who can reach it can acknowledge an item. A deployment that others can reach must sit behind a reverse proxy with authentication or a VPN.
 
-### Response (200 OK)
-
-```json
-{
-  "acknowledged": true,
-  "already_acknowledged": false,
-  "requested_at": "2026-03-26T14:31:10Z",
-  "id": "9ee206201099385b431c9bb01911553f",
-  "kind": "parked",
-  "issue_id": "jkl012",
-  "issue_identifier": "MT-652",
-  "acknowledged_at": "2026-03-26T14:31:10Z",
-  "outcome_text": "Acknowledged MT-652 (Parked: the agent needs a person). It comes back only if a new cause appears."
-}
-```
-
-### Response (404 Not Found)
-
-No current item has the `id`:
-
-```json
-{
-  "error": {
-    "code": "attention_item_not_found",
-    "message": "no current attention item has ID \"9ee206201099385b431c9bb01911553f\""
-  }
-}
-```
-
-### Response (409 Conflict, draining)
-
-If Sortie is shutting down, or began to before it took the request, nothing changes:
-
-```json
-{
-  "acknowledged": false,
-  "already_acknowledged": false,
-  "requested_at": "2026-03-26T14:31:10Z",
-  "outcome_text": "Nothing acknowledged: Sortie is shutting down."
-}
-```
+{{% http-api route="POST /api/v1/attention/{id}/acknowledge" %}}
 
 ### Field notes
+
+If Sortie is shutting down, or began to before it took the request, nothing changes.
 
 | Field | Description |
 |---|---|
@@ -4493,16 +1671,18 @@ The stream opens with a `change`, then writes the retained events after `seq` 40
 
 A dispatch ID has 1 to 64 characters, each from `A` to `Z` or `2` to `7`. A `seq` has 1 to 19 decimal digits and fits a signed 64-bit integer. An empty `run` value, a value in any other form, a dispatch ID named twice, and more than 16 `run` parameters answer `400` with `invalid_parameter` and open no stream. The message names the broken rule. Every other query parameter is ignored.
 
+{{% http-api route="GET /api/v1/events" %}}
+
 ### Events
 
-| Event | Data | When |
-|---|---|---|
-| `change` | `{}` | Something the API serves changed, or a stream just opened and the client does not hold the current revision. |
-| `heartbeat` | `{}` | Every 15 seconds on every open stream, whether or not anything changed. |
-| `agent_event` | `dispatch_id` followed by the members of an [event](#get-apiv1runsdispatch_idevents-run-events) | One for each retained event of a subscribed run after its cursor, then one for each new event as Sortie keeps it, in `seq` order. |
-| `run_ended` | `dispatch_id` and `last_seq`, the `seq` of the run's newest retained event | The run has ended and the stream has written every retained event after the cursor. |
-| `reset` | `dispatch_id`, `reason` `cursor_expired`, and `first_seq` | The events between the cursor and `first_seq` are no longer retained. |
-| `reset` | `dispatch_id` and `reason` `not_retained` | Sortie has no events for the run. |
+| Event | When |
+|---|---|
+| `change` | Something the API serves changed, or a stream just opened and the client does not hold the current revision. |
+| `heartbeat` | Every 15 seconds on every open stream, whether or not anything changed. |
+| `agent_event` | One for each retained event of a subscribed run after its cursor, then one for each new event as Sortie keeps it, in `seq` order. |
+| `run_ended` | The run has ended and the stream has written every retained event after the cursor. `last_seq` is the `seq` of the run's newest retained event. |
+| `reset` | `reason` is `cursor_expired`. The events between the cursor and `first_seq` are no longer retained. |
+| `reset` | `reason` is `not_retained`. Sortie has no events for the run. |
 
 Every frame carries an `id`: a revision, followed by `;<dispatch_id>:<seq>` for each run the stream carries, in the order of the `run` parameters. The revision is an opaque decimal number that rises with every change. Only a `change` moves it forward on a stream: every other frame, run frames and heartbeats alike, carries the revision of the last `change` the stream sent, or of the `Last-Event-ID` the stream opened with when it sent none. Sortie starts the revision from the clock at process start, so a revision from before a restart never matches a later one. The `<seq>` is the `seq` of the run's last `agent_event` on the stream, or the cursor the subscription started from while the stream has written none.
 
@@ -4597,23 +1777,7 @@ Lightweight liveness check for container orchestrators. Returns `200` when the p
 curl http://localhost:7678/livez
 ```
 
-### Response (200 OK)
-
-```json
-{
-  "status": "pass"
-}
-```
-
-### Response (503, draining)
-
-```json
-{
-  "status": "fail"
-}
-```
-
----
+{{% http-api route="GET /livez" %}}
 
 ## GET /readyz: Readiness probe
 
@@ -4623,35 +1787,9 @@ Deep readiness check that validates database connectivity, preflight configurati
 curl http://localhost:7678/readyz
 ```
 
-### Response (200 OK)
+{{% http-api route="GET /readyz" %}}
 
-```json
-{
-  "status": "pass",
-  "version": "1.19.0",
-  "uptime_seconds": 3742.8,
-  "checks": {
-    "database": "pass",
-    "preflight": "pass",
-    "workflow": "pass"
-  }
-}
-```
-
-### Response (503, one or more checks failed)
-
-```json
-{
-  "status": "fail",
-  "version": "1.19.0",
-  "uptime_seconds": 3742.8,
-  "checks": {
-    "database": "pass",
-    "preflight": "fail",
-    "workflow": "pass"
-  }
-}
-```
+### Field notes
 
 Each check is independent. `status` is `"pass"` only when every individual check passes. `uptime_seconds` counts from the process start, the same instant as `started_at` in `GET /api/v1/state`.
 
@@ -4669,6 +1807,8 @@ Each check is independent. `status` is `"pass"` only when every individual check
 | `503 Service Unavailable` | One or more checks failed, or server is draining. |
 
 ---
+
+{{% http-api part="other-routes" %}}
 
 ## GET /metrics: Prometheus metrics
 
@@ -4737,24 +1877,13 @@ A state-changing request that is refused as [cross-origin](#cross-origin-request
 
 ## Endpoint summary
 
+{{% http-api part="summary" %}}
+
+The OpenAPI description does not list the routes below, which serve the dashboard, the favicon, and Prometheus metrics.
+
 | Method | Path | Description | Content-Type |
 |---|---|---|---|
 | GET | `/` | Redirect to the dashboard (`302` to `/ui/`) | none |
 | GET | `/ui/` | Dashboard application and its assets | `text/html`, `text/javascript`, `text/css` |
 | GET | `/favicon.ico` | Icon for browsers that request it by default | `image/x-icon` |
-| GET | `/livez` | Liveness probe | `application/json` |
-| GET | `/readyz` | Readiness probe | `application/json` |
-| GET | `/api/v1/state` | Full system state snapshot | `application/json` |
-| GET | `/api/v1/runs` | Run history, newest first, filtered and paged | `application/json` |
-| GET | `/api/v1/runs/issues` | Run history grouped by issue, newest first, filtered and paged | `application/json` |
-| GET | `/api/v1/runs/{dispatch_id}/events` | The agent events Sortie kept for one run | `application/json` |
-| GET | `/api/v1/stats` | Run statistics over a completion-time range | `application/json` |
-| GET | `/api/v1/stats/span` | The sessions behind a stretch of the spend series | `application/json` |
-| GET | `/api/v1/prices` | Rates in force per agent kind and model, and the state of every price source | `application/json` |
-| GET | `/api/v1/{identifier}` | Per-issue detail and run history | `application/json` |
-| GET | `/api/v1/events` | Stream of change signals, heartbeats, and the agent events of the runs named with `run` | `text/event-stream` |
-| POST | `/api/v1/refresh` | Trigger immediate poll cycle | `application/json` |
-| POST | `/api/v1/retries/{identifier}/run` | Make a scheduled retry due now | `application/json` |
-| POST | `/api/v1/reactions/{identifier}/{kind}/check` | Make a pending reaction's next check due now | `application/json` |
-| POST | `/api/v1/attention/{id}/acknowledge` | Acknowledge an attention item | `application/json` |
 | GET | `/metrics` | Prometheus metrics | `text/plain` |
