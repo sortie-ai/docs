@@ -109,7 +109,7 @@ Prometheus gives you a live view suited to dashboards and alerting: "is dispatch
 
 ## What this does not give you
 
-Neither mechanism turns your fleet into a managed system. Each instance still serves one workflow, one database, and one tracker project, with no knowledge that any other instance exists. See [the multi-tenant non-goal](/concepts/architecture/#what-sortie-does-not-do) for why that boundary is deliberate. The orchestrator pushes nothing to either mechanism; a scraper and a shell pipeline both read from the outside, which is why adding instances never requires touching Sortie itself.
+Neither mechanism turns your fleet into a managed system. Each instance still serves one workflow, one database, and one tracker project, with no knowledge that any other instance exists. See [the multi-tenant boundary](/concepts/architecture/#what-sortie-does-not-do) for why an instance serves one workflow. The orchestrator pushes nothing to either mechanism; a scraper and a shell pipeline both read from the outside, which is why adding instances never requires touching Sortie itself.
 
 ## See also
 
@@ -118,5 +118,5 @@ Neither mechanism turns your fleet into a managed system. Each instance still se
 - [`sortie stats` CLI reference](/reference/cli/#stats) for every flag, field, and exit code of the command behind the export pipe
 - [`GET /api/v1/stats`](/reference/http-api/#get-apiv1stats-run-statistics) for the route that serves the same document over HTTP
 - [Control agent costs](/guides/control-costs/#monitor-spending) for the other places cost and token figures surface
-- [Architecture](/concepts/architecture/#what-sortie-does-not-do) for why cross-instance aggregation does not conflict with the single-tenant design
+- [Architecture](/concepts/architecture/#what-sortie-does-not-do) for why cross-instance aggregation does not conflict with one workflow per instance
 - [Security model](/concepts/security/#outbound-data-posture) for what Sortie does and does not send off the host on its own initiative

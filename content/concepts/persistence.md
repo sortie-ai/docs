@@ -73,7 +73,7 @@ An escalation is a statement that Sortie has stopped and a person has to act. In
 
 ## SQLite as the right tool for this job
 
-The choice of SQLite over alternatives like Postgres, Redis, or flat files is not incidental: it follows directly from the single-binary deployment model.
+The choice of SQLite over alternatives like a database server or flat files is not incidental: it follows directly from the single-binary deployment model.
 
 **Zero ops.** Sortie targets single-instance deployments on developer machines, CI servers, and small fleet nodes. Requiring a database server contradicts the philosophy that got you here: copy a file, run it, done. SQLite is an embedded library, not a server. The database is one file, stored in the same directory as your workflow file. There's no connection string, no credentials, no network port.
 
@@ -105,9 +105,9 @@ A later migration gives run history a flag for runs the agent ended by reporting
 
 **Operational simplicity.** Backup the database by copying the file. Inspect it with `sqlite3`. Move to another host by copying the file. Stream continuous backups to S3 with Litestream. The operational model is as simple as the deployment model.
 
-**The trade-off is real.** SQLite serializes all writes through a single connection. Two Sortie instances cannot safely share one database file. Multi-instance coordination is a non-goal, and this constraint is why. For the single-instance deployment target, write serialization is not a bottleneck. If multi-instance becomes necessary in an enterprise context, it would use a different persistence backend or a coordination layer above SQLite, not force SQLite into a role it wasn't designed for.
+**The trade-off is real.** SQLite serializes all writes through a single connection, and nothing stops a second Sortie process from opening the same database file. Each process also tracks its running issues in memory, so two Sortie instances must not share one database file. Sortie does not coordinate between instances, which is why each instance gets its own database. For the single-instance deployment target, write serialization is not a bottleneck.
 
-The full decision rationale, including why Postgres, in-memory-only, and embedded key-value stores were rejected, is documented in the [SQLite persistence decision record](https://github.com/sortie-ai/sortie/blob/main/docs/decisions/0002-use-sqlite-for-persistence.md).
+The decision rationale for choosing SQLite is documented in the [SQLite persistence decision record](https://github.com/sortie-ai/sortie/blob/main/docs/decisions/0002-use-sqlite-for-persistence.md).
 
 ## What durable state makes possible
 

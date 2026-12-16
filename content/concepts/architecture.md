@@ -17,11 +17,11 @@ The alternatives had real strengths. Elixir's OTP supervision trees are arguably
 
 Node.js has the strongest AI generation quality today, but its single-threaded event loop serializes all orchestration logic: heavy JSON parsing or token accounting would block stall detection and reconciliation. Rust offers superior safety guarantees but creates long iteration cycles for agent-written code. Go's uniformity (`gofmt`, one error-handling idiom, minimal stylistic variation) partially compensates for lower generation quality by reducing the space for inconsistent output.
 
-The no-runtime-dependency constraint extends to persistence. Sortie uses SQLite as its only storage layer: no Postgres, no Redis, no message queue. Operators should not need to provision infrastructure to run an orchestration tool. An orchestrator that requires a running database server contradicts the single-binary philosophy.
+The no-runtime-dependency constraint extends to persistence. Sortie stores its state in SQLite, an embedded library, so there is no database server, cache, or message queue to provision. Operators should not need to provision infrastructure to run an orchestration tool, and an orchestrator that requires a running database server would contradict the single-binary philosophy.
 
 The specific SQLite library matters too. Sortie uses `modernc.org/sqlite`, a pure Go transpilation of the SQLite C source. The more popular `mattn/go-sqlite3` uses CGo, which breaks cross-compilation, complicates CI pipelines, and requires a C toolchain on the build host. The trade-off is slight performance overhead from the transpilation layer. For a single-instance orchestrator with write patterns measured in dozens of transactions per minute, that overhead is invisible.
 
-The consequence of these choices is that multi-instance coordination is a non-goal. SQLite serializes all writes through a single connection. Sortie targets single-instance deployments where that serialization is not a bottleneck.
+The consequence of these choices is that Sortie does not coordinate between instances. SQLite serializes all writes through a single connection, and each Sortie process keeps its own state. Sortie targets single-instance deployments where that serialization is not a bottleneck.
 
 ## Adapters all the way down
 
@@ -87,7 +87,7 @@ Every non-trivial design change goes through a formal Architecture Decision Reco
 
 The foundational ones settled Go as the runtime, SQLite for persistence, adapter interfaces for extensibility, YAML front matter for workflow files, Go `text/template` for prompt rendering, `fsnotify` for file watching, orchestrator-initiated handoff transitions, and the observability model; later records cover each capability added since, from dispatch rules and auto-merge through operator notifications and workspace retention.
 
-Each ADR names the rejected alternatives and explains why. This transparency is the project's institutional memory. When a future contributor asks "why not just use Postgres?", the answer is written down with full reasoning, not buried in a Slack thread.
+Each ADR names the rejected alternatives and explains why. This transparency is the project's institutional memory. When a future contributor asks why a past choice was made, the answer is written down with full reasoning, not buried in a Slack thread.
 
 The trade-off is speed. Spec-first development is slower for shipping features. You write the behavior down before you write the code, then you verify the code matches the behavior. For a CRUD app, that's overkill. For a system that dispatches autonomous agents with retry logic and concurrent state management, it's the cost of correctness.
 
@@ -115,7 +115,7 @@ It can also post brief comments at dispatch, completion, or failure. All of thes
 
 **No built-in sandbox.** Sortie provides [workspace isolation](/concepts/isolation/) and path containment. It does not provide process sandboxing, network filtering, or resource limits. Those are deployment-specific concerns that the operator controls.
 
-These boundaries are load-bearing. Every feature request that conflicts with them gets evaluated against the core design: a single binary, adapter-based, spec-first orchestrator for coding agents. If the answer is "that requires a database server" or "that puts Jira field names in the scheduler," it doesn't belong in core.
+These boundaries are load-bearing. Every feature request that conflicts with them gets evaluated against the core design: a single binary, adapter-based, spec-first orchestrator for coding agents. If the answer is "that puts Jira field names in the scheduler," it doesn't belong in core.
 
 ## Further reading
 

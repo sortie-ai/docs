@@ -168,11 +168,11 @@ Each responds with a JSON status object showing its own running workers and cand
 
 ## Isolation rules
 
-Four resources must stay separate. If two instances share any of these, you'll get data corruption or startup failures.
+Four resources must stay separate. If two instances share any of these, they interfere with each other or fail to start.
 
 | Resource | What happens on collision | How to prevent it |
 |---|---|---|
-| **Database file** | SQLite lock contention, corrupted state | Keep workflows in separate directories (default `db_path` resolves per-directory) or set explicit non-overlapping `db_path` values |
+| **Database file** | Both processes dispatch the same issues, because each tracks running issues only in memory. They also read and write the same retry and parked-issue rows, which are keyed by issue ID, and their writes contend for the one file | Keep workflows in separate directories (default `db_path` resolves per-directory) or set explicit non-overlapping `db_path` values |
 | **Workspace root** | Agents stomp on each other's working directories | Set different `workspace.root` values per workflow |
 | **Server port** | Second instance fails to bind on startup | Assign different `server.port` values per workflow (default is 7678 for all instances) |
 | **Log files** | Interleaved, unreadable logs | Redirect stderr to separate files per process |
