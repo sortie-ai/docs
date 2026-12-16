@@ -574,8 +574,8 @@ Coding agent adapter, concurrency, timeouts, and retry behavior. These fields co
 
 | Field                            | Type    | Default         | Description                                                                           |
 | -------------------------------- | ------- | --------------- | ------------------------------------------------------------------------------------- |
-| `kind`                           | string  | `claude-code`   | Agent adapter identifier. Built-in adapters: `claude-code`, `copilot-cli` (deprecated; see [Run Copilot CLI in ACP mode](/guides/run-copilot-cli-in-acp-mode/)), `codex`, `agent-client-protocol` (a generic kind driving any runtime that speaks the [Agent Client Protocol](/reference/adapter-agent-client-protocol/), named by `command`), and `mock`, which simulates a session for local testing and launches no process. A workflow that names `opencode` is not refused as an unknown kind. It loads converted onto `agent-client-protocol`; see [Converted agent kinds](#converted-agent-kinds). |
-| `command`                        | string or list of strings | the kind's default command | Command that launches the agent, read for the default kind only: `dispatch.default.agent` when set, otherwise `agent.kind`. It applies to kinds that run a local subprocess (`claude-code`, `copilot-cli`, `codex`, `agent-client-protocol`). Every one of them except `agent-client-protocol` has a default command (`claude`, `copilot`, `codex app-server`), so `command` can be left out; `agent-client-protocol` has none and requires it, and it also carries the flag or subcommand that puts the named binary into protocol mode. A kind that a [`dispatch` rule](#dispatch) selects, and that is not the default kind, never reads this field and launches its own default command. Adapters that do not start a local process ignore this field. Written as a string, the value is split on whitespace into an argument vector on a local launch and run without a shell, so shell syntax is not interpreted and `~` and `$VAR` are not expanded. When [`worker.ssh_hosts`](#worker) sends the agent to a remote host, the string reaches the remote shell unsplit, so shell syntax in it is interpreted there. Sortie waits for the agent it starts and talks to it, so a string ending in `&` detaches the agent and the session cannot work. Written as a list, element zero is the program and each later element is one argument, passed exactly as written: a local launch neither splits nor expands it, and over SSH each element reaches the remote shell as one word. Use the list form when the program path or an argument contains a space. A list must not be empty, and every element must be a non-empty string. [`SORTIE_AGENT_COMMAND`](/reference/environment/#agent-variables) sets the string form and replaces a list written in the file. |
+| `kind`                           | string  | `claude-code`   | Agent adapter identifier. Built-in adapters: `claude-code`, `codex`, `agent-client-protocol` (a generic kind driving any runtime that speaks the [Agent Client Protocol](/reference/adapter-agent-client-protocol/), named by `command`), and `mock`, which simulates a session for local testing and launches no process. A workflow that names `copilot-cli` or `opencode` is not refused as an unknown kind. It loads converted onto `agent-client-protocol`; see [Converted agent kinds](#converted-agent-kinds). |
+| `command`                        | string or list of strings | the kind's default command | Command that launches the agent, read for the default kind only: `dispatch.default.agent` when set, otherwise `agent.kind`. It applies to kinds that run a local subprocess (`claude-code`, `codex`, `agent-client-protocol`). Every one of them except `agent-client-protocol` has a default command (`claude`, `codex app-server`), so `command` can be left out; `agent-client-protocol` has none and requires it, and it also carries the flag or subcommand that puts the named binary into protocol mode. A kind that a [`dispatch` rule](#dispatch) selects, and that is not the default kind, never reads this field and launches its own default command. Adapters that do not start a local process ignore this field. Written as a string, the value is split on whitespace into an argument vector on a local launch and run without a shell, so shell syntax is not interpreted and `~` and `$VAR` are not expanded. When [`worker.ssh_hosts`](#worker) sends the agent to a remote host, the string reaches the remote shell unsplit, so shell syntax in it is interpreted there. Sortie waits for the agent it starts and talks to it, so a string ending in `&` detaches the agent and the session cannot work. Written as a list, element zero is the program and each later element is one argument, passed exactly as written: a local launch neither splits nor expands it, and over SSH each element reaches the remote shell as one word. Use the list form when the program path or an argument contains a space. A list must not be empty, and every element must be a non-empty string. [`SORTIE_AGENT_COMMAND`](/reference/environment/#agent-variables) sets the string form and replaces a list written in the file. |
 | `max_turns`                      | integer | `20`            | Maximum turns per worker session. The worker re-checks tracker state after each turn. |
 | `max_sessions`                   | integer | `0` (unlimited) | Maximum completed sessions per issue before the orchestrator stops retrying. Must be non-negative. The separate `max_consecutive_absences` governs the consecutive-absence ceiling below. A run that a provider usage limit refused is not counted when the provider reported a future reset time and the run's usage report shows no output tokens. Every other refused run counts, including one refused with no reset time and one with no usage report. Reaching this ceiling also posts one comment on the issue naming the session budget and `agent.max_sessions` as the setting that raises it. |
 | `max_tokens`                     | integer | `0` (unlimited) | Cumulative per-issue token ceiling, counted in tokens without prompt-cache reads: for each session, `total_tokens` less `cache_read_tokens`, floored at zero, with cache writes still counted. This holds for every agent kind; a kind that reports no cache reads counts its full `total_tokens`. Sortie sums that count over every completed session of the issue from run history, adds the running session's own, and stops once the sum reaches a non-zero budget. The dashboard, the JSON API, and the `cost_budget` tool report the same count. Three lanes evaluate it: the retry timer and the poll tick's rebuild each block the next dispatch, and Sortie stops the session already running as soon as a usage figure carries the sum to the ceiling. When this cancellation is what ends the session, it is recorded with status `budget_stopped` and increments `sortie_runs_stopped_by_budget_total`. See [how to control agent costs](/guides/control-costs/#cap-tokens-per-issue). Independent of `max_sessions` and `max_cost_usd`; the first ceiling reached wins. A run whose agent reported no token usage contributes nothing to the sum; that case and a failed token-sum query both allow the dispatch with a warning instead of blocking it. On the in-flight lane a failed read leaves the run going, unless the running session's own spend has reached the ceiling by itself, which needs no read to establish. Must be non-negative. Reaching this ceiling also posts one comment on the issue naming the token budget and `agent.max_tokens` as the setting that raises it, and counting the sessions stopped in flight when there were any. `token_warning_percent`, below, warns before this ceiling stops a run. |
@@ -601,11 +601,39 @@ All other fields apply to future dispatches only, except where the per-field Dyn
 
 ### Converted agent kinds
 
-Sortie has no `opencode` agent kind. A workflow that names it in `agent.kind`, `dispatch.default.agent`, or a `dispatch.rules[i].agent` loads converted onto `agent-client-protocol`, the kind that runs OpenCode as `opencode acp`. Sortie reports one warning for the conversion, the [`agent.kind.retired` check](/reference/cli/#advisory-warnings), from `sortie validate` and in the run log.
+Sortie has no `copilot-cli` or `opencode` agent kind. A workflow that names one of them in `agent.kind`, `dispatch.default.agent`, or a `dispatch.rules[i].agent` loads converted onto `agent-client-protocol`, the kind that runs Copilot CLI as `copilot --acp` and OpenCode as `opencode acp`. Sortie reports one warning per converted kind, the [`agent.kind.retired` check](/reference/cli/#advisory-warnings), from `sortie validate` and in the run log.
 
-The conversion happens in memory each time the configuration loads. Sortie never rewrites `WORKFLOW.md`, so the warning stays until no field names `opencode`. The conversion is temporary, and the warning says a later release ends it. Converted runs are recorded under `agent-client-protocol` in run history and `sortie stats`.
+The conversion happens in memory each time the configuration loads. Sortie never rewrites `WORKFLOW.md`, so the warning stays until no field names the converted kind. The conversion is temporary, and the warning says a later release ends it. Converted runs are recorded under `agent-client-protocol` in run history and `sortie stats`.
 
-Every conversion sets `OPENCODE_DISABLE_AUTOUPDATE` to `"true"` in `agent-client-protocol.env` and writes OpenCode's configuration document beside it as `OPENCODE_CONFIG_CONTENT`. The document always carries `share` set to `disabled` and the switch that turns off OpenCode's session titles. What else the conversion writes depends on the workflow:
+A key the workflow's own `agent-client-protocol` block already sets keeps its value whole: a block that sets `args`, for example, receives none of the switches a `copilot-cli` conversion writes. The conversion creates the block when the file has none, and the warning lists each setting it wrote.
+
+A dispatch rule's own `copilot-cli` or `opencode` block converts into that rule's `agent-client-protocol` block, after the rule's block is laid over the kind's top-level block. The warning names a rule's setting as `dispatch.rules[<i>].agent-client-protocol.<key>` where it differs from the top-level one.
+
+When `agent-client-protocol` is already the default kind, the conversion writes nothing. The sessions keep `agent.command` and the `agent-client-protocol` settings as written, every setting of the converted kind is dropped, and a remote launch carries no credential variable on the converted kind's account. The warning says so.
+
+A value the conversion cannot carry stops the load with a configuration error, and so does a workflow that names both kinds while `agent-client-protocol` is not its default kind, because the two conversions launch different commands; see [conversion errors](/reference/errors/#startup-and-configuration-errors).
+
+#### `copilot-cli`
+
+A `copilot-cli` conversion puts every switch it derives from the settings in `agent-client-protocol.args`, never in the command. While the conversion governs the sessions, a remote launch carries `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, and `GITHUB_TOKEN` from Sortie's environment, as listed under [variables carried to a remote agent](/reference/environment/#variables-carried-to-a-remote-agent), with no `worker.ssh_pass_env` entry.
+
+| What the workflow sets | What the conversion writes |
+|---|---|
+| `agent.command`, while `copilot-cli` is the default kind | A launch of that command followed by `--acp`. Without a command, or while another kind is the default, the launch is `copilot --acp`. |
+| `copilot-cli.model` | `--model <value>` in `args`, and `agent-client-protocol.model`. |
+| `copilot-cli.effort` | `--reasoning-effort <value>` in `args`, and `agent-client-protocol.effort`. |
+| `copilot-cli.agent` | `agent-client-protocol.config_options` with `agent` set to the value. |
+| `copilot-cli.allowed_tools` | `--allow-tool <value>` in `args`. `--allow-all` goes in `args` whenever this key is absent or holds only whitespace. |
+| `copilot-cli.denied_tools`, `copilot-cli.available_tools`, `copilot-cli.excluded_tools` | `--deny-tool`, `--available-tools`, and `--excluded-tools` with the value, in `args` beside `--allow-all`. |
+| `copilot-cli.disable_builtin_mcps: true`, `copilot-cli.experimental: true` | `--disable-builtin-mcps` and `--experimental` in `args`. |
+| `copilot-cli.disable_builtin_mcps: false`, `copilot-cli.experimental: false`, `copilot-cli.no_custom_instructions: false`, an empty `copilot-cli.mcp_config` | Nothing. |
+| `copilot-cli.no_custom_instructions: true`, a non-empty `copilot-cli.mcp_config`, `copilot-cli.max_autopilot_continues`, any other `copilot-cli` key | Nothing. The warning lists each one after `not carried:`, with `(use agent.max_turns)` after `max_autopilot_continues`. |
+
+[How to run Copilot CLI in ACP mode](/guides/run-copilot-cli-in-acp-mode/) gives the steps that end the conversion.
+
+#### `opencode`
+
+Every `opencode` conversion sets `OPENCODE_DISABLE_AUTOUPDATE` to `"true"` in `agent-client-protocol.env` and writes OpenCode's configuration document beside it as `OPENCODE_CONFIG_CONTENT`. The document always carries `share` set to `disabled` and the switch that turns off OpenCode's session titles. What else the conversion writes depends on the workflow:
 
 | What the workflow sets | What the conversion writes |
 |---|---|
@@ -620,13 +648,9 @@ Every conversion sets `OPENCODE_DISABLE_AUTOUPDATE` to `"true"` in `agent-client
 | `opencode.thinking`, `opencode.pure: false` | Nothing. |
 | `opencode.pure: true`, an `opencode.mcp_config` that is not a string, any other `opencode` key | Nothing. The warning lists each one after `not carried:`. |
 
-A key the workflow's own `agent-client-protocol` block already sets keeps its value whole. A block that sets `env`, for example, receives neither variable from the conversion. The conversion creates the block when the file has none, and the warning lists each setting it wrote.
+A block that sets `env` receives neither of those variables from the conversion.
 
-A dispatch rule's own `opencode` block converts into that rule's `agent-client-protocol` block, after the rule's block is laid over the top-level `opencode` block. The warning names a rule's setting as `dispatch.rules[<i>].agent-client-protocol.<key>` where it differs from the top-level one.
-
-When `agent-client-protocol` is already the default kind, the conversion writes nothing. The sessions keep `agent.command` and the `agent-client-protocol` settings as written, and every `opencode` setting is dropped. The warning says so.
-
-A value the conversion cannot carry stops the load with a configuration error; see [conversion errors](/reference/errors/#startup-and-configuration-errors). [How to run OpenCode in ACP mode](/guides/run-opencode-in-acp-mode/) gives the steps that end the conversion.
+[How to run OpenCode in ACP mode](/guides/run-opencode-in-acp-mode/) gives the steps that end the conversion.
 
 ### Credential verification
 
@@ -657,7 +681,7 @@ A proof can outlive the credential it proved. After a revocation inside the wind
 
 An attempt that runs the check pays one model request at the configured model's rate, and the request counts in the run's token usage, its cost estimate, and `agent.max_tokens` the same way a working turn's spend does. It also counts in the API request count of a kind whose [figures arrive during each turn](#usage-reporting-by-agent-kind). A session that reports no token figure, such as a Kiro CLI session on `agent-client-protocol`, has no figure to count. An attempt that skips the check carries none of this.
 
-The request runs in a session of its own, which Sortie closes or deletes as described under [session cleanup and waits](#session-cleanup-and-waits). A figure read from the runtime's own record of the working session therefore falls short of the run's figure by that request; the [Copilot CLI adapter](/reference/adapter-copilot/#why-a-run-exceeds-the-session-journal) shows the comparison.
+The request runs in a session of its own, which Sortie closes or deletes as described under [session cleanup and waits](#session-cleanup-and-waits). A figure read from the runtime's own record of the working session therefore falls short of the run's figure by that request.
 
 #### What the request carries
 
@@ -666,7 +690,6 @@ The request drops the agent's instructions, tools, and skills wherever the runti
 | Agent kind | What the request still carries |
 |---|---|
 | `claude-code` | Nothing of the agent's context. |
-| `copilot-cli` | The built-in system prompt and the read-only `view` tool. |
 | `codex` | The user instructions and the built-in tools that have no switch. |
 | `agent-client-protocol` | Everything, except on a local launch of a runtime with its own reductions; see [the verification request](/reference/adapter-agent-client-protocol/#the-credential-verification-request). |
 | `mock` | Nothing; the kind launches no process. |
@@ -677,7 +700,7 @@ A runtime build that rejects one of these switches can exit before it responds. 
 
 #### Session cleanup and waits
 
-Every built-in kind cleans up after itself where its runtime allows it: `claude-code` disables session persistence for this one session, so it leaves no file behind; `codex` marks the session ephemeral and read-only; `copilot-cli` deletes the conversation it created once the check is done; `agent-client-protocol` deletes it only when the runtime's own handshake advertises a delete method, and otherwise falls back to whatever teardown a working session on that runtime would use, which for a runtime whose handshake advertises neither a close nor a delete method leaves the conversation in the runtime's own store; `mock` creates nothing to clean up.
+Every built-in kind cleans up after itself where its runtime allows it: `claude-code` disables session persistence for this one session, so it leaves no file behind; `codex` marks the session ephemeral and read-only; `agent-client-protocol` deletes it only when the runtime's own handshake advertises a delete method, and otherwise falls back to whatever teardown a working session on that runtime would use, which for a runtime whose handshake advertises neither a close nor a delete method leaves the conversation in the runtime's own store; `mock` creates nothing to clean up.
 
 See each kind's own adapter reference for the exact mechanism, and the [Agent Client Protocol kind's session-close section](/reference/adapter-agent-client-protocol/#session-close) for which specific runtimes fall into that last case.
 
@@ -691,7 +714,6 @@ Every agent kind Sortie ships declares when a session's token figure reaches the
 |---|---|---|---|
 | `claude-code` | `incremental` | `per_model` | Streamed `assistant` events carry a figure for each model request while the turn runs. The turn's `result` events settle it when the process exits, and the session journal settles a turn they do not cover. See [Claude Code adapter reference](/reference/adapter-claude-code/#token-accounting). |
 | `codex` | `incremental` | `per_model` | The app-server's token-usage notification, sent after each model request, carries a total cumulative over the thread, and Sortie takes the run's figure from it by subtracting what the thread held before the run. The thread's rollout file settles a turn the notifications leave unsettled. See [Codex adapter reference](/reference/adapter-codex/#token-accounting). |
-| `copilot-cli` | `turn_end` | `per_model` | The turn's last usage checkpoint on the event stream, a running total per served model. The session-state journal settles a turn the checkpoints leave unsettled. Premium requests and AI credits are recorded beside the tokens, each in its own unit. See [Copilot CLI adapter reference](/reference/adapter-copilot/#token-accounting). |
 | `agent-client-protocol` | `turn_end` | `session_total` | The usage declaration Sortie selects for the session's runtime: the `usage` member of the `session/prompt` result, the runtime's own records, or both. A turn whose records name the serving model is split by that model. Kiro CLI reports credits and no token figure. See [Agent Client Protocol adapter reference](/reference/adapter-agent-client-protocol/#token-accounting), [Gemini CLI on the Agent Client Protocol](/reference/agent-client-protocol-gemini/), and [Kiro CLI credits](/reference/agent-client-protocol-kiro/#spend-in-credits). |
 | `mock` | `incremental` | `session_total` | Canned figures from a simulated session; the kind launches no process. `mock.report_token_usage` and `mock.model_name` decide whether a session emits figures and which model they name, not the declared pair. |
 
@@ -744,7 +766,7 @@ Each entry in `rules` accepts:
 | `stage`    | string | _(absent)_   | Stage label that selects the rule. An issue that carries the label runs on this rule wherever it sits in the list. Compared case-insensitively with the issue's labels, taken literally: no glob characters, no `$VAR` resolution, and surrounding white space is part of the label. A rule with `stage` cannot carry `match` and must have a `name`. See [Stage chains](#stage-chains). |
 | `next`     | string | _(absent)_   | `name` of the rule a successful run advances the issue to. The named rule must exist, must not be this rule, and must carry `stage`. The rule that carries `next` must have a `name`, may be any rule, with or without `stage`, and requires `tracker.handoff_state`. See [Stage chains](#stage-chains). |
 | `match`    | map    | _(absent)_   | Predicate block. On a rule without `stage`, an absent or empty `match` matches every issue (catch-all).        |
-| `agent`    | string | _(fallback)_ | Agent kind for matching issues. Must name a registered adapter; `opencode` is converted instead, see [Converted agent kinds](#converted-agent-kinds). Falls through to `default.agent`, then `agent.kind`. |
+| `agent`    | string | _(fallback)_ | Agent kind for matching issues. Must name a registered adapter; `copilot-cli` and `opencode` are converted instead, see [Converted agent kinds](#converted-agent-kinds). Falls through to `default.agent`, then `agent.kind`. |
 | `template` | string | _(fallback)_ | Prompt template path, relative to the WORKFLOW.md directory. Falls through to `default.template`, then the body template. |
 | `<kind>`   | map    | _(absent)_   | Settings block for the agent kind the rule runs, written under that kind's name, for example `claude-code:`. Holds the keys the kind's top-level block accepts. See [Rule settings blocks](#rule-settings-blocks). |
 
@@ -903,7 +925,7 @@ Errors fail the load, so `sortie validate` exits non-zero and Sortie does not st
 - `dispatch.default` carries a key other than `agent` or `template`, `stage` and `next` included.
 - A rule `name` does not match `^[a-z][a-z0-9_-]*$`, or two rules share a `name`.
 - A catch-all rule (no `stage` and an absent or empty `match`) precedes a rule without `stage`, reported as `unreachable_rules`. Only rules with `stage` may follow a catch-all.
-- A `rule.agent` or `default.agent` names an unregistered adapter kind. `opencode` is not refused this way. It converts, and draws the [`agent.kind.retired`](/reference/cli/#advisory-warnings) warning.
+- A `rule.agent` or `default.agent` names an unregistered adapter kind. `copilot-cli` and `opencode` are not refused this way. Each converts, and draws the [`agent.kind.retired`](/reference/cli/#advisory-warnings) warning.
 - A `match` key is not one of `labels`, `issue_type`, `priority`, `identifier`, `assignee`, or `title`.
 - A `labels` or `identifier` glob is malformed.
 - A `priority` predicate carries no operator or more than one.
@@ -1675,7 +1697,7 @@ db_path: /var/lib/sortie/state.db
 
 Each adapter reads additional settings from a top-level block named after its `kind` value. The orchestrator forwards these blocks to the adapter as written, with two exceptions, both checked before any run starts. Either draws an error or a warning at startup, on every workflow reload, and from [`sortie validate`](/reference/cli/#validate). Each adapter reference page lists its own checks.
 
-The first exception is a value that changes the permission posture an unattended launch depends on. Every agent runs unattended, so nobody is there to answer a prompt. A value that would leave the agent waiting for one is refused as an error: `codex.approval_policy` and `claude-code.permission_mode`. A value that only narrows what the agent may do, without leaving a turn waiting, draws a warning instead: `copilot-cli.allowed_tools`.
+The first exception is a value that changes the permission posture an unattended launch depends on. Every agent runs unattended, so nobody is there to answer a prompt. A value that would leave the agent waiting for one is refused as an error: `codex.approval_policy` and `claude-code.permission_mode`.
 
 The second exception is a value that stops the agent kind resuming a session across separate agent launches. Sortie hands an issue its earlier session back on a continuation, including one still queued when Sortie restarts, and on the retry after a stall while Sortie keeps running, so such a value makes every resumed turn fail. `claude-code.session_persistence` set to `false` is the only key any built-in adapter declares this way; the refusal is an `agent.kind.session_resume` error and carries no condition on `agent.max_turns` or on any other core setting.
 
@@ -1689,7 +1711,7 @@ Any other string is the level, delivered exactly as written: Sortie does not tri
 
 A set level reaches every turn of every session, credential verification included. A [dispatch rule's settings block](#rule-settings-blocks) can set or clear it for the issues the rule selects. A non-string value fails construction and, offline, is reported by [`sortie validate`](/reference/cli/#validate) under the check `<kind>.effort.wrong_type`.
 
-The `claude-code`, `codex`, `copilot-cli`, and `agent-client-protocol` kinds forward the level. The `agent-client-protocol` kind sets it once when each session opens, on the session's reasoning option, and a name the session does not offer runs at the runtime's current level with a warning in the run log; see [`effort`](/reference/adapter-agent-client-protocol/#effort). The `mock` kind passes none: a workflow that reaches it with `effort` set in its block draws the `agent.effort.not_forwarded` warning from `sortie validate` and in the run log. Each kind's adapter reference states the flag or field the level rides on.
+The `claude-code`, `codex`, and `agent-client-protocol` kinds forward the level. The `agent-client-protocol` kind sets it once when each session opens, on the session's reasoning option, and a name the session does not offer runs at the runtime's current level with a warning in the run log; see [`effort`](/reference/adapter-agent-client-protocol/#effort). The `mock` kind passes none: a workflow that reaches it with `effort` set in its block draws the `agent.effort.not_forwarded` warning from `sortie validate` and in the run log. Each kind's adapter reference states the flag or field the level rides on.
 
 A kind that `dispatch.default.agent` or a `dispatch.rules[i].agent` names, and that differs from the top-level `agent.kind`, must carry its own top-level block in the front matter, unless every selector of that kind is a rule that carries the kind's block in its own settings block.
 
@@ -1732,44 +1754,6 @@ claude-code:
   mcp_config: ./mcp-servers.json
 ```
 
-### `copilot-cli`
-
-This kind is deprecated: Copilot CLI also runs through the `agent-client-protocol` kind, and [Run Copilot CLI in ACP mode](/guides/run-copilot-cli-in-acp-mode/) converts a workflow.
-
-When a release removes the `copilot-cli` kind, a workflow that still names it in `agent.kind`, `dispatch.default.agent`, or a `dispatch.rules` entry keeps loading for one more release, run on `agent-client-protocol`. Its sessions launch `copilot --acp`, or the program `agent.command` names followed by `--acp` while `copilot-cli` is the default kind. The switches the settings convert into go in `agent-client-protocol.args`: `--allow-all` unless `allowed_tools` is set, and the switch the table below names for `model`, `effort`, `allowed_tools`, `denied_tools`, `available_tools`, `excluded_tools`, `disable_builtin_mcps`, and `experimental`. `model` and `effort` also go to `agent-client-protocol.model` and `agent-client-protocol.effort`, and `agent` goes to `agent-client-protocol.config_options` as `agent: <name>`. SSH workers keep receiving `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, and `GITHUB_TOKEN`. `max_autopilot_continues`, `no_custom_instructions: true`, and a non-empty `mcp_config` do not carry over, and a dispatch rule whose own `copilot-cli` block sets another `model`, `effort`, tool key, `disable_builtin_mcps`, or `experimental` converts into that rule's `agent-client-protocol.model` and `agent-client-protocol.args`, and the rule's `args` holds its full switch list. `sortie validate` and a running Sortie each warn with the command and settings to write instead. A running Sortie logs the warning once, on the load that first produces it. If `agent-client-protocol` is already the default kind, as in a workflow moved over rule by rule, a rule that still names `copilot-cli` runs on the `agent.command` and the `agent-client-protocol` block already in place, its `copilot-cli` settings are dropped, and the warning asks you to name `agent-client-protocol` in the workflow file instead.
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `model` | string | _(CLI default)_ | Forwarded to `--model` unchanged. See `copilot --help` on your installed version for the accepted values. |
-| `effort` | string | _(CLI default)_ | Forwarded to `--reasoning-effort`; see [reasoning effort](#adapter-pass-through-configuration). `copilot --help` on your installed version lists the accepted values. |
-| `max_autopilot_continues` | integer | `50` | Forwarded to `--max-autopilot-continues`, the ceiling on autopilot continuation steps inside one turn. The flag is always passed: an absent key, a non-integer value, and any value of zero or less all send `50`. |
-| `agent` | string | _(none)_ | Forwarded to `--agent`. Selects a named Copilot agent for the turn. |
-| `allowed_tools` | string | _(none)_ | Forwarded to `--allow-tool` as a single argument. |
-| `denied_tools` | string | _(none)_ | Forwarded to `--deny-tool` as a single argument. |
-| `available_tools` | string | _(none)_ | Forwarded to `--available-tools` as a single argument. |
-| `excluded_tools` | string | _(none)_ | Forwarded to `--excluded-tools` as a single argument. |
-| `mcp_config` | string | _(none)_ | Path to an MCP server configuration file, resolved relative to the WORKFLOW.md directory when not absolute. Its servers are merged into the copy Sortie generates for its own tool server; the original is never modified, and a file already declaring `sortie-tools` fails the attempt. That generated copy is what reaches `--additional-mcp-config`, so on a local launch this value is forwarded on its own only when no copy was generated, and on an SSH launch never. Over SSH only the HTTP servers in the file are delivered. See [Sortie's own tools and the `mcp_config` field](/reference/adapter-copilot/#sorties-own-tools-and-the-mcp_config-field). |
-| `disable_builtin_mcps` | boolean | `false` | Adds `--disable-builtin-mcps` when true, withholding the CLI's built-in MCP servers. |
-| `no_custom_instructions` | boolean | `false` | Adds `--no-custom-instructions` when true, so the CLI skips the custom instruction files it would otherwise read. |
-| `experimental` | boolean | `false` | Adds `--experimental` when true, enabling the CLI's experimental features. |
-
-No value in this block is refused before the run; `allowed_tools` draws a warning only. A string key whose YAML value is not a string fails construction and, offline, is reported by `sortie validate` under the check `copilot-cli.<key>.wrong_type`. An integer or boolean key with a value of the wrong type, `max_autopilot_continues` included, is ignored and the default applies.
-
-> [!WARNING]
-> `agent.max_turns` (orchestrator turn-loop limit) and `copilot-cli.max_autopilot_continues` (CLI autonomy budget) are distinct values with different semantics. The orchestrator limit controls how many turns the worker runs before exiting. The adapter limit controls how many autonomous continuation steps Copilot CLI takes within a single turn.
-
-The adapter passes `--allow-all` for unattended operation unless `allowed_tools` is set, in which case `--allow-all` is omitted because the grant would otherwise subsume the allow-list. `denied_tools`, `available_tools`, and `excluded_tools` are forwarded alongside `--allow-all` rather than replacing it: a `denied_tools` rule still denies a matching call, and the other two still limit what the model sees.
-
-Setting `allowed_tools` draws the `copilot-cli.allowed_tools.auto_deny` warning rather than an error: every call outside the list is denied without a prompt and the session keeps going, so the narrower configuration limits what the agent may do without leaving it waiting for a person. See [validate-time checks](/reference/adapter-copilot/#validate-time-checks).
-
-```yaml
-copilot-cli:
-  model: <model-id>
-  effort: high
-  max_autopilot_continues: 100
-  mcp_config: ./mcp-servers.json
-```
-
 ### `codex`
 
 | Field | Type | Default | Description |
@@ -1782,7 +1766,7 @@ copilot-cli:
 | `turn_sandbox_policy` | map | _(none)_ | Per-turn sandbox policy override. Keys such as `networkAccess`, `writableRoots`. |
 | `mcp_config` | string | _(none)_ | Path to an MCP server configuration file, resolved relative to the WORKFLOW.md directory when not absolute. Its servers are merged into the copy Sortie generates for its own tool server; the original is never modified, and a file already declaring `sortie-tools` fails the attempt. Over SSH only the HTTP servers in the file are delivered; see [delivery by agent kind](/reference/agent-extensions/#delivery-by-agent-kind). |
 
-The Codex adapter uses a persistent subprocess model: the `codex app-server` is launched once, when the session starts, and kept alive across turns. This differs from Claude Code and Copilot CLI, which spawn a new subprocess per turn.
+The Codex adapter uses a persistent subprocess model: the `codex app-server` is launched once, when the session starts, and kept alive across turns. This differs from Claude Code, which spawns a new subprocess per turn.
 
 The runtime accepts no MCP configuration path, so instead of handing over the generated file the adapter re-expresses its servers as configuration overrides on the app-server command line. On an SSH launch the same overrides travel on the SSH session's standard input and name HTTP servers only. See the [Codex adapter reference](/reference/adapter-codex/) for the full lifecycle and [MCP](/reference/adapter-codex/#mcp) for the delivery detail.
 
@@ -1890,7 +1874,7 @@ logging:
 
 ### `token_rates`
 
-Rate overrides for cost estimation on the [dashboard](/reference/dashboard/#how-the-screens-follow-the-workflow). Without `token_rates`, Sortie prices runs from a price table, so the section is optional: [`price_table`](#price_table) states the sources, their order of precedence, and the settings that change them. Keys are agent adapter kinds (for example `"claude-code"`, `"copilot-cli"`, `"agent-client-protocol"`) or model names. All rates are in USD per 1 million tokens.
+Rate overrides for cost estimation on the [dashboard](/reference/dashboard/#how-the-screens-follow-the-workflow). Without `token_rates`, Sortie prices runs from a price table, so the section is optional: [`price_table`](#price_table) states the sources, their order of precedence, and the settings that change them. Keys are agent adapter kinds (for example `"claude-code"`, `"codex"`, `"agent-client-protocol"`) or model names. All rates are in USD per 1 million tokens.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
@@ -2451,7 +2435,7 @@ Sortie watches `WORKFLOW.md` for filesystem changes and re-applies configuration
 | `reactions.*`, every kind except `ci_failure` | Requires restart. The whole block is captured once when the orchestrator starts, including whether each kind is active, so adding or removing a kind's block changes nothing until the process restarts. |
 | `notifications` (`agent.message` entries, `max_per_session`) | Next agent session. Each session's MCP sidecar reads the workflow file at startup; in-flight sessions are unaffected. |
 | `notifications` (events Sortie produces) | The next poll tick, and each worker exit. Sortie routes an event against the configuration in force when it decides to send it, so a change to `events` or to a destination never affects an event already routed. A reload whose destinations for these events cannot be built is rejected and the previous configuration stays in force. The `escalation: comment` of every reaction other than `ci_failure` keeps the value read at startup, and so does the comment it posts, whatever a reload changes in `notifications`. |
-| `claude-code.*`, `codex.*`, `copilot-cli.*`, `agent-client-protocol.*` | Next attempt of any claim, a claim already held included. Sortie resolves the block at the start of every attempt; a running session keeps the settings it started with. |
+| `claude-code.*`, `codex.*`, `agent-client-protocol.*` | Next attempt of any claim, a claim already held included. Sortie resolves the block at the start of every attempt; a running session keeps the settings it started with. |
 | `db_path`                              | Requires restart.                      |
 | `server.port`                          | Requires restart.                      |
 | `server.host`                          | Requires restart.                      |

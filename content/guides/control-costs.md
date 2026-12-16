@@ -28,7 +28,7 @@ claude-code:
   max_budget_usd: 3
 ```
 
-The other kinds (`codex`, `copilot-cli`, and `agent-client-protocol`) have no per-turn money cap. [`agent.max_tokens`](#cap-tokens-per-issue) and [`agent.max_cost_usd`](#cap-an-issues-spend-in-dollars) bound their sessions through the token figure each run reports. A run that reports its spend only in a vendor unit, such as a Kiro CLI run on `agent-client-protocol`, which reports credits, or a run that reports nothing, adds nothing to those ceilings; [bound runs the token and money ceilings do not count](#bound-runs-the-token-and-money-ceilings-do-not-count) covers what limits it instead. OpenCode on `agent-client-protocol`, for example, lets you choose the model but has no budget setting, so its hard limits are `agent.max_tokens`, `agent.max_sessions`, `agent.max_turns`, concurrency caps, and `turn_timeout_ms`. See [OpenCode on the Agent Client Protocol](/reference/agent-client-protocol-opencode/#spend-and-usage) for how its runs are measured.
+The other kinds (`codex` and `agent-client-protocol`) have no per-turn money cap. [`agent.max_tokens`](#cap-tokens-per-issue) and [`agent.max_cost_usd`](#cap-an-issues-spend-in-dollars) bound their sessions through the token figure each run reports. A run that reports its spend only in a vendor unit, such as a Kiro CLI run on `agent-client-protocol`, which reports credits, or a run that reports nothing, adds nothing to those ceilings; [bound runs the token and money ceilings do not count](#bound-runs-the-token-and-money-ceilings-do-not-count) covers what limits it instead. OpenCode on `agent-client-protocol`, for example, lets you choose the model but has no budget setting, so its hard limits are `agent.max_tokens`, `agent.max_sessions`, `agent.max_turns`, concurrency caps, and `turn_timeout_ms`. See [OpenCode on the Agent Client Protocol](/reference/agent-client-protocol-opencode/#spend-and-usage) for how its runs are measured.
 
 The cap applies to each turn, not to the issue. A session runs up to `agent.max_turns` turns, and an issue retries across up to `agent.max_sessions` sessions, so the worst-case money spend per issue is:
 
@@ -293,7 +293,7 @@ A conservative starting point: set the global cap to `2`. You can always raise i
 
 If your adapter supports model selection, this is the bluntest cost lever. Cheaper models burn fewer dollars per token, and most routine code tasks (bug fixes, small features, test generation) don't need the most expensive option.
 
-`model` and `effort` live in the extension block of your agent kind. The `claude-code`, `codex`, `copilot-cli`, and `agent-client-protocol` kinds all read `effort` under that name:
+`model` and `effort` live in the extension block of your agent kind. The `claude-code`, `codex`, and `agent-client-protocol` kinds all read `effort` under that name:
 
 ```yaml
 # Claude Code adapter example

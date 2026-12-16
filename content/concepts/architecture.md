@@ -124,8 +124,8 @@ These boundaries are load-bearing. Every feature request that conflicts with the
 - [Jira adapter reference](/reference/adapter-jira/) for Jira tracker integration details
 - [GitHub adapter reference](/reference/adapter-github/) for GitHub Issues integration details
 - [Claude Code adapter reference](/reference/adapter-claude-code/) for agent integration details
-- [Copilot CLI adapter reference](/reference/adapter-copilot/) for agent integration details
 - [Codex adapter reference](/reference/adapter-codex/) for agent integration details
+- [Copilot CLI on the Agent Client Protocol](/reference/agent-client-protocol-copilot/) for running Copilot CLI through the generic kind
 - [OpenCode on the Agent Client Protocol](/reference/agent-client-protocol-opencode/) for running OpenCode through the generic kind
 - [Security and operational safety](/concepts/security/) for hardening guidance
 - [Architecture Decision Records](https://github.com/sortie-ai/sortie/tree/main/docs/decisions) for detailed rationale behind each major design choice

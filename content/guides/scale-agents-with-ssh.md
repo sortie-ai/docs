@@ -60,7 +60,7 @@ If you also have `agent.max_concurrent_agents` set, total concurrency is the low
 
 `ssh` does not hand your shell's environment to the remote host, so an agent there starts with whatever that host holds. For the credential its own runtime reads, you need no configuration: every agent kind declares its credential variable names, and Sortie sends those from its own environment on each remote launch.
 
-A `claude-code` pool picks up the orchestrator's `ANTHROPIC_API_KEY`, a `copilot-cli` pool its `GH_TOKEN`. An `agent-client-protocol` pool declares none, so its runtime reads the credential or login the remote host already holds, or a variable you name below. The [environment reference](/reference/environment/#variables-carried-to-a-remote-agent) has the full per-kind list.
+A `claude-code` pool picks up the orchestrator's `ANTHROPIC_API_KEY`. An `agent-client-protocol` pool declares none, Copilot CLI's included, so its runtime reads the credential or login the remote host already holds, or a variable you name below. The [environment reference](/reference/environment/#variables-carried-to-a-remote-agent) has the full per-kind list.
 
 Anything else is opt-in. Name it under `ssh_pass_env`:
 
@@ -88,7 +88,7 @@ Values reach the host on the SSH connection's standard input, never on a command
 
 A carried variable overrides whatever the remote host already holds for that name. That is what you want for a credential you manage centrally, and the opposite of what you want when the hosts sign themselves in.
 
-The case that catches people runs like this. You set `tracker.api_key: $GITHUB_TOKEN`, which puts `GITHUB_TOKEN` in Sortie's environment for the tracker. `copilot-cli` declares `GITHUB_TOKEN` as one of its credential names. Now every remote Copilot session authenticates as your tracker token instead of the `copilot auth login` sitting on the build host. Name it under `ssh_disallow_pass_env`:
+The case that catches people runs like this. Sortie's environment holds an `ANTHROPIC_API_KEY`, and `claude-code` declares `ANTHROPIC_API_KEY` as one of its credential names. Now every remote Claude Code session authenticates with that key instead of the subscription login sitting on the build host. Name it under `ssh_disallow_pass_env`:
 
 ```yaml
 # WORKFLOW.md (front matter excerpt)
@@ -97,7 +97,7 @@ worker:
     - "build01.internal"
     - "build02.internal"
   ssh_disallow_pass_env:
-    - GITHUB_TOKEN
+    - ANTHROPIC_API_KEY
 ```
 
 Sortie now sends nothing of its own for that name and the host's login stands. `ssh_disallow_pass_env` outranks `ssh_pass_env`, so a name in both lists is not sent either.

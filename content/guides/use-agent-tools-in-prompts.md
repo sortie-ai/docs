@@ -22,7 +22,6 @@ Not every session can call Sortie's tools. Every kind except `mock` reaches them
 | `agent.kind` | Local dispatch | Dispatch over SSH |
 |---|---|---|
 | `claude-code` | Tools available | Tools available when the host allows SSH port forwarding |
-| `copilot-cli` | Tools available | Tools available when the host allows SSH port forwarding |
 | `codex` | Tools available | Tools available when the host allows SSH port forwarding |
 | `agent-client-protocol` | Tools available, subject to the runtime's own workspace-trust and approval configuration | Tools available when the host allows SSH port forwarding and the runtime accepts HTTP MCP servers, subject to the same configuration |
 | `mock` | No tools | No tools |

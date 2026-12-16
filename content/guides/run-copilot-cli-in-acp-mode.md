@@ -1,109 +1,136 @@
 ---
 title: "How to Run Copilot CLI in ACP Mode"
 linkTitle: "Run Copilot CLI in ACP Mode"
-description: "Run GitHub Copilot CLI under Sortie over the Agent Client Protocol, or convert a workflow that uses the older Copilot CLI adapter: launch command, settings, credentials, and first-run checks."
+description: "Run GitHub Copilot CLI under Sortie over the Agent Client Protocol: write the launch command, move each Copilot CLI setting, carry the GitHub token to remote workers, check the first run, and end the conversion warning on a workflow that names Copilot CLI as its agent kind."
 author: Sortie AI
 date: 2026-11-04
 weight: 157
 url: /guides/run-copilot-cli-in-acp-mode/
 ---
-ACP mode is Copilot CLI's own protocol interface. Sortie drives it as the generic `agent-client-protocol` kind, launching `copilot --acp`, and keeps one Copilot CLI process open for the whole session. The older `copilot-cli` kind is deprecated: it keeps running, and `sortie validate` warns about it until the workflow names the other kind. When a later release removes `copilot-cli`, a workflow that still names it keeps running for one more release, converted onto `agent-client-protocol`. Three settings do not survive that conversion, `max_autopilot_continues`, `no_custom_instructions: true` and a non-empty `mcp_config`, and [Convert each setting](#convert-each-setting) says what to do about each. The [workflow reference](/reference/workflow-config/#copilot-cli) lists what does carry over. This guide starts a Copilot CLI workflow in ACP mode and converts one that uses `copilot-cli`.
+ACP mode is GitHub Copilot CLI's own protocol interface. Sortie drives it as the generic `agent-client-protocol` kind, launching `copilot --acp` once per session and keeping that process open across turns.
+
+Sortie has no `copilot-cli` agent kind. A `WORKFLOW.md` that names it loads [converted onto `agent-client-protocol`](/reference/workflow-config/#converted-agent-kinds), and Sortie warns about it until the file changes. This guide turns such a workflow into one that names `agent-client-protocol` itself, which ends the warning. If you start from nothing, skip the conversion table and use the result as a template, or start from the sample workflow [`examples/WORKFLOW.agent-client-protocol.copilot.md`](https://github.com/sortie-ai/sortie/blob/main/examples/WORKFLOW.agent-client-protocol.copilot.md). How Copilot CLI behaves under Sortie is described in [Copilot CLI on the Agent Client Protocol](/reference/agent-client-protocol-copilot/).
 
 Prerequisites: Copilot CLI installed and on `PATH` (`npm install -g @github/copilot`), and a working `WORKFLOW.md`.
 
+## Check the credential
+
+Copilot CLI authenticates with the login it stored on the host, or with a token in `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, or `GITHUB_TOKEN`. The runtime reads that credential itself, so a converted workflow and an edited one use the same credential, and the edit below changes nothing about it. A token variable has to be in the environment of the Sortie process.
+
+Sortie's qualification of this route ran under a stored login. If your host authenticates with a token alone, run the first dispatch and read the result before relying on it. [Authentication](/reference/agent-client-protocol-copilot/) on the route reference lists what each variable does.
+
 ## Change the kind and the command
 
-Before, a working `copilot-cli` workflow:
+`agent-client-protocol` has no default command, so `agent.command` is required:
+
+```yaml
+agent:
+  kind: agent-client-protocol
+  command: copilot --acp
+```
+
+`--acp` puts Copilot CLI on the protocol. Keep the rest of `agent.command` as the conversion warning prints it: a launcher or a path to the `copilot` binary stays in front of `--acp`. The switches that set the model and the tool policy go in `agent-client-protocol.args`, which the next section fills in.
+
+The generic kind reads `agent.command` only when it is the default kind, so a [dispatch rule](/reference/workflow-config/#dispatch) cannot route to it beside a different default kind. Make it the default through `agent.kind` or `dispatch.default.agent`. Reaching it through `dispatch.default.agent` also needs a top-level `agent-client-protocol:` block, written as `agent-client-protocol: {}` when it has nothing to configure.
+
+## Convert the settings
+
+Here is a workflow that names `copilot-cli`, trimmed to its agent configuration:
 
 ```yaml
 agent:
   kind: copilot-cli
   command: copilot
-  max_turns: 5
-  max_concurrent_agents: 4
-  turn_timeout_ms: 1800000
-  stall_timeout_ms: 300000
-  stop_grace_ms: 5000
-  max_retry_backoff_ms: 300000
+  max_turns: 15
 
 copilot-cli:
   model: claude-haiku-4.5
+  denied_tools: shell(git push)
   max_autopilot_continues: 50
+  no_custom_instructions: true
 ```
 
-After:
+`sortie validate` reports the file as valid and prints one warning, check `agent.kind.retired`, that spells out what Sortie runs in its place:
+
+```
+warning: agent.kind.retired: agent kind "copilot-cli" was removed, so this configuration was converted to agent kind "agent-client-protocol" (agent.kind); its sessions launch agent.command with the arguments --acp with agent-client-protocol.args set to ["--model", "claude-haiku-4.5", "--allow-all", "--deny-tool", "shell(git push)"], agent-client-protocol.model set to "claude-haiku-4.5"; not carried: copilot-cli.max_autopilot_continues (use agent.max_turns), copilot-cli.no_custom_instructions. This conversion is temporary and will be removed in a later release: name agent kind "agent-client-protocol" where the workflow names "copilot-cli" and give it this invocation in agent.command and the settings above
+```
+
+The parenthesis lists every field that names `copilot-cli`. After it come the launch and each setting the conversion wrote. A workflow without `agent.command` launches `"copilot --acp"`. Each setting the conversion could not carry follows `not carried:`, with the key to use in its place where one exists. A running Sortie writes the same text to its log, in the `detail` attribute of a `WARN` record. [Advisory warnings](/reference/cli/#advisory-warnings) describes that record and how often it repeats.
+
+Written into the file, the same configuration reads:
 
 ```yaml
 agent:
   kind: agent-client-protocol
-  command: copilot --acp --allow-all
-  max_turns: 5
-  max_concurrent_agents: 4
-  turn_timeout_ms: 1800000
-  stall_timeout_ms: 300000
-  stop_grace_ms: 5000
-  max_retry_backoff_ms: 300000
+  command: copilot --acp
+  max_turns: 15
 
 agent-client-protocol:
   model: claude-haiku-4.5
-  args: [--model, claude-haiku-4.5]
+  args: [--model, claude-haiku-4.5, --allow-all, --deny-tool, "shell(git push)"]
 ```
 
-Every `agent` field other than `kind` and `command` carries over unchanged. The `copilot-cli` block is gone: its settings move as the next section describes. `agent-client-protocol` has no default command, so `agent.command` is required.
+The `copilot-cli` block disappears. Every setting in it lands in one of the places below, and each switch goes in `args` as its own element, a value with a space included.
 
-- `--acp` puts Copilot CLI on the protocol.
-- `--allow-all` approves every tool request without asking and turns on the runtime's `allow_all` option. The `copilot-cli` kind passes `--allow-all` on every launch unless `allowed_tools` is set. An unattended run has nobody to answer a permission request, so keep the switch and run the agent inside a hardened sandbox. `--allow-all-tools`, the posture of the shipped sample workflow, approves tool requests only.
-- `--model` in `args` pins the model, and `agent-client-protocol.model` repeats the id so Sortie sets the runtime's model option to it. Without them the account default applies.
-- `args` holds the switches a [dispatch rule](/reference/workflow-config/#rule-settings-blocks) changes, because a rule's block replaces the list whole and cannot write `agent.command`. A switch every rule shares can stay in `agent.command`.
+| `copilot-cli` setting | Where to write it |
+|---|---|
+| `model` | `--model <id>` in `agent-client-protocol.args`, and the same id in `agent-client-protocol.model`. |
+| `effort` | `--reasoning-effort <level>` in `agent-client-protocol.args`, and the same level in `agent-client-protocol.effort`. |
+| `agent` | `agent-client-protocol.config_options` with `agent: <name>`. Copilot CLI ignores `--agent` in ACP mode. See [naming an agent](/reference/agent-client-protocol-copilot/) for the names a session accepts. |
+| `allowed_tools` | `--allow-tool <rule>` in `agent-client-protocol.args`, without `--allow-all`. |
+| `allowed_tools` left out | `--allow-all` in `agent-client-protocol.args`, which approves every tool request. The removed kind passed it on every such launch. |
+| `denied_tools` | `--deny-tool <rule>` in `agent-client-protocol.args`. |
+| `available_tools` | `--available-tools <list>` in `agent-client-protocol.args`. |
+| `excluded_tools` | `--excluded-tools <list>` in `agent-client-protocol.args`. |
+| `disable_builtin_mcps: true` | `--disable-builtin-mcps` in `agent-client-protocol.args`. |
+| `experimental: true` | `--experimental` in `agent-client-protocol.args`. |
+| `mcp_config` naming a file | Nothing is converted, and the warning lists the key after `not carried:`. Move the HTTP and SSE servers of that file to `agent-client-protocol.mcp_config`. The [route reference](/reference/agent-client-protocol-copilot/) lists which server types reach Copilot CLI and how to pass a stdio server. |
+| `max_autopilot_continues` | Nowhere. No setting or switch carries the ceiling on autopilot steps within a turn. The warning names `agent.max_turns`, Sortie's limit on turns per session, as the setting that bounds a run. |
+| `no_custom_instructions: true` | Nowhere. The conversion passes no switch for it, and the warning lists it after `not carried:`. Copilot CLI loads the repository's instruction files in ACP mode. |
+| `no_custom_instructions: false`, `disable_builtin_mcps: false`, `experimental: false` | Nothing to write. |
 
-`agent-client-protocol` reads `agent.command` only as the default kind, so a [dispatch rule](/reference/workflow-config/#dispatch) cannot route to it beside a different default kind. Make it the default kind through `agent.kind` or `dispatch.default.agent`. Reaching it through `dispatch.default.agent` also needs a top-level `agent-client-protocol: {}` block, even with nothing to configure.
+The permission posture changes with the switch. `--allow-all` grants more than the `--allow-all-tools` switch of the sample workflow, and a call outside an `--allow-tool` rule behaves differently from the removed kind. [Copilot CLI on the Agent Client Protocol](/reference/agent-client-protocol-copilot/) compares the postures and records what Sortie's qualification observed for each switch. See [the generic kind's settings](/reference/adapter-agent-client-protocol/) for what each `agent-client-protocol` key does.
 
-## Convert each setting
+A switch in `args` or in `agent.command` rides every launch of a session, the [credential-verification](/reference/workflow-config/#credential-verification) request included.
 
-Find each key of your `copilot-cli` block in the table. An `args` element holds a value with a space as written. Every switch in `args` or `agent.command` also rides the credential-verification launch.
+Validate the edited file. It prints no warning:
 
-| `copilot-cli` setting | Where it goes | What to know |
-|---|---|---|
-| `model` | `--model <id>` in `agent-client-protocol.args`, with `agent-client-protocol.model` set to the same id | Where the session lists a model option, Sortie sets it to the id, and an id the option does not offer fails the session start. Where it lists none, Sortie logs one warning and the run uses the `--model` id, and an unknown id runs the account default without an error. |
-| `effort` | `--reasoning-effort <level>` in `agent-client-protocol.args` | An invalid level exits Copilot CLI before the handshake, and a model that does not support reasoning effort, such as `claude-haiku-4.5`, fails the session start. Either fails the run before its first turn with the runtime's error. A key `effort` under `agent-client-protocol` also works, but the switch is the form that was measured. |
-| `agent` | `agent-client-protocol.config_options` with `agent: <name>` | Copilot CLI ignores `--agent <name>` in `agent.command` under `--acp`. See the example below. |
-| `allowed_tools` | `--allow-tool <rule>` in `agent-client-protocol.args`, instead of `--allow-all` | A call the rule does not match asks for permission, Sortie refuses it, and the turn ends. The `copilot-cli` kind denies such a call and the turn goes on. See the note below the table. |
-| `denied_tools` | `--deny-tool <rule>` in `agent-client-protocol.args` | Takes effect as on `copilot-cli`. |
-| `available_tools` | `--available-tools <list>` in `agent-client-protocol.args` | Takes effect as on `copilot-cli`. |
-| `excluded_tools` | `--excluded-tools <list>` in `agent-client-protocol.args` | Takes effect as on `copilot-cli`. |
-| `disable_builtin_mcps` | `--disable-builtin-mcps` in `agent-client-protocol.args` | Takes effect as on `copilot-cli`. |
-| `experimental` | `--experimental` in `agent-client-protocol.args`, or `experimental` in Copilot CLI's own `settings.json` | The switch is accepted. Its effect was not observed on either route. |
-| `mcp_config` | HTTP and SSE servers: `agent-client-protocol.mcp_config`, the same file path. Stdio servers: `--additional-mcp-config @<file>` in `agent.command` | A stdio server listed under the key does not reach the model, and no error says so. A server member the key does not read, such as `timeout`, fails the session start. Whether such a member reaches Copilot CLI through `--additional-mcp-config @<file>` was not observed. |
-| `max_autopilot_continues` | Nowhere | No setting or switch carries it. |
-| `no_custom_instructions` | Nowhere | `--no-custom-instructions` is accepted under `--acp` and withholds no instruction file: `AGENTS.md`, `.github/copilot-instructions.md` and added instruction directories keep loading. |
-
-Three behaviors of `copilot-cli` have no counterpart in ACP mode:
-
-- **Autopilot ceiling.** The `copilot-cli` kind passes `--autopilot` and `--max-autopilot-continues` and reports a turn that reaches the ceiling as incomplete. ACP mode carries neither. A turn ends on the runtime's stop reason, and what the runtime reports at a ceiling was not observed.
-- **Denying calls outside an allow-list.** A workflow that relies on `allowed_tools` to deny every other call while the turn goes on loses that denial. Use `--deny-tool` rules over `--allow-all` to deny specific calls.
-- **Withholding instruction files.** A workflow that relies on `no_custom_instructions` cannot keep the repository's instruction files from the agent in ACP mode. This is the setting that gives a reason to stay on `copilot-cli`.
-
-If your block sets `agent`, add the entry under the generic kind's block and keep the rest of the command as above:
-
-```yaml
-agent-client-protocol:
-  config_options:
-    agent: reviewer
+```bash
+$ sortie validate ./WORKFLOW.md
+$ echo $?
+0
 ```
 
-The name must be one the session offers: a profile defined in the workspace or in the user's Copilot CLI configuration. A name it does not offer runs the current agent and logs a warning, where `copilot-cli` exits with `No such agent`. Set `agent: ""` to select the default Copilot agent. See the [`agent-client-protocol` reference](/reference/adapter-agent-client-protocol/) for the settings of this block, and [Copilot CLI on the Agent Client Protocol](/reference/agent-client-protocol-copilot/) for what this route delivers that `copilot-cli` does not, and the reverse.
+### When a dispatch rule names `copilot-cli`
 
-## Check the credential
+A dispatch rule's own `copilot-cli` block converts into that rule's `agent-client-protocol` block, after the rule's block is laid over the top-level one. The rule's `args` holds its full switch list, because a key a rule writes replaces the top-level value whole. The warning names each rule setting that differs from the top-level one, for example:
 
-Copilot CLI authenticates a run with a stored login, or with a token in `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`. The qualification of this route ran under a stored login, and a token credential, a refused credential and a host with no login were not observed on ACP mode.
+```
+dispatch.rules[0].agent-client-protocol.args set to ["--model", "gpt-5", "--allow-all", "--deny-tool", "shell(git push)"], dispatch.rules[0].agent-client-protocol.model set to "gpt-5"
+```
 
-A workflow that works on `copilot-cli` already has one of these in place on the host that runs the session, and it keeps working: the runtime reads it, not the kind. A token variable must be in the environment of the Sortie process.
+Copy each of these into the rule's own `agent-client-protocol` block. A rule that changes only the model writes `model` and its full `args` list there. A rule setting the conversion cannot carry follows `not carried:` as `dispatch.rules[<i>].copilot-cli.<key>`.
+
+A rule that names `copilot-cli` beside a different default kind cannot route to `agent-client-protocol` once the file is edited. The conversion launches `copilot --acp` for such a rule all the same, and its warning ends with `agent kind "agent-client-protocol" launches this invocation only as the default agent kind`. Make `agent-client-protocol` the default kind, as [described above](#change-the-kind-and-the-command), and route the other kind through a rule.
+
+When `agent-client-protocol` is already the default kind and a rule names `copilot-cli`, the conversion writes nothing. The warning says that the rule's sessions keep `agent.command` and carry none of the `copilot-cli` settings. Name `agent-client-protocol` in that rule, and write the settings the rule needs in the rule's own `agent-client-protocol` block.
+
+### Configurations that do not convert
+
+A `copilot-cli` setting that expects a string and holds another value fails the load instead of drawing the warning: `model`, `effort`, `agent`, `allowed_tools`, `denied_tools`, `available_tools`, `excluded_tools`, or `mcp_config`. Sortie does not start on such a file, and a running Sortie keeps the last configuration that loaded. `sortie validate` reports it under `config.copilot-cli.<key>`, or under `config.dispatch.rules[<i>].copilot-cli.<key>` for a rule's block:
+
+```
+error: config.copilot-cli.model: agent kind "copilot-cli" was removed and this configuration cannot be converted to agent kind "agent-client-protocol": model: expected string, got integer
+```
+
+[Startup and configuration errors](/reference/errors/#startup-and-configuration-errors) lists the messages. Correct the `copilot-cli` block, or write the `agent-client-protocol` configuration from the table above.
 
 ## Reach remote workers over SSH
 
 Skip this if every worker runs locally.
 
-The `copilot-cli` kind carries `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` and `GITHUB_TOKEN` to a remote host on its own account. ACP mode declares no credential variable, so name the ones you use:
+A converted workflow carries `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, and `GITHUB_TOKEN` to a remote host, and its warning says so. The edited workflow carries none of them by itself, so name the ones you use:
 
 ```yaml
 worker:
@@ -113,23 +140,7 @@ worker:
     - GITHUB_TOKEN
 ```
 
-A stored login cannot travel this way: it has to exist on the worker host. See [environment variables carried to a remote agent](/reference/workflow-config/#environment-variables-carried-to-a-remote-agent) for the mechanism, and [let remote agents use Sortie's tools](/guides/scale-agents-with-ssh/#let-remote-agents-use-sorties-tools) for the host-side requirement of Sortie's tool delivery.
-
-## Validate
-
-```bash
-$ sortie validate ./WORKFLOW.md
-$ echo $?
-0
-```
-
-While the workflow names `copilot-cli`, the command prints this warning and exits `0`:
-
-```
-warning: agent.kind.deprecated: agent kind "copilot-cli" is deprecated and will be removed in a later release; use agent kind "agent-client-protocol" instead
-```
-
-A running Sortie logs the same warning at level `WARN` as `agent kind is deprecated and will be removed in a later release`, with `agent_kind=copilot-cli` and `replacement_kind=agent-client-protocol`. Naming `agent-client-protocol` in `agent.kind`, `dispatch.default.agent` or a dispatch rule's `agent` ends it. See [advisory warnings](/reference/cli/) for the check and how often it appears.
+A stored login cannot travel this way, because only variable names do. It has to exist on the worker host. See [environment variables carried to a remote agent](/reference/workflow-config/#environment-variables-carried-to-a-remote-agent) for the mechanism, and [let remote agents use Sortie's tools](/guides/scale-agents-with-ssh/#let-remote-agents-use-sorties-tools) for the host-side requirement of Sortie's tool delivery.
 
 ## Verify the first run
 
@@ -138,21 +149,23 @@ Start Sortie and watch the first dispatch. The first turn of the first session l
 ```
 level=INFO msg="agent credential verified" issue_identifier=PROJ-42 duration_ms=1204
 level=INFO msg="agent session started" issue_identifier=PROJ-42
-level=INFO msg="turn started" issue_identifier=PROJ-42 turn_number=1 max_turns=5
+level=INFO msg="turn started" issue_identifier=PROJ-42 turn_number=1 max_turns=15
 ```
 
-Then check:
+Then check these:
 
-- **The model.** Where the session lists no model option, an unknown `--model` id does not fail. Compare the model the run reports, on the dashboard or in the log, with the one you set.
-- **Warnings from the session.** A `config_options` entry, an `effort`, or a `model` on a session that lists no model option draws a warning and the run goes on with the current value. A `model` the session lists but does not offer fails the session start.
+- **The model.** Compare the model the run reports, on the dashboard or in the log, with the one you set. An id Copilot CLI does not know can run the account default without an error.
+- **Warnings from the session.** A `config_options` entry, an `effort`, or a `model` the session does not apply draws a warning, and the run goes on with the current value.
+- **Your tool policy.** A tool you denied does not run. A tool your switches approve does.
 - **Sortie's tools.** Ask a first issue to call one of them, and confirm the call appears in the turn.
-- **Spend.** The run reports tokens and cost. How a figure is measured, and when it is a lower bound, is on [spend measurement](/concepts/spend-measurement/).
-- **Run history.** New runs are recorded under the kind `agent-client-protocol`. The `copilot-cli` series in run history and `sortie stats` ends at the switch, and the `agent-client-protocol` series includes every runtime driven through that kind.
+- **History.** Runs are recorded under `agent-client-protocol`, beside every other runtime that kind drives, whether the workflow is converted or edited. A run recorded under `copilot-cli` keeps that name in run history and `sortie stats`, as a group of its own.
+
+For how spend, its provenance and its lower bounds are measured, see [spend measurement](/concepts/spend-measurement/).
 
 ## Related pages
 
-- [Copilot CLI on the Agent Client Protocol](/reference/agent-client-protocol-copilot/): launch switches, credentials, spend and limits, and the comparison with `copilot-cli`
-- [Copilot CLI adapter](/reference/adapter-copilot/): the deprecated `copilot-cli` kind
+- [Copilot CLI on the Agent Client Protocol](/reference/agent-client-protocol-copilot/): launch switches, permission posture, credentials, tool servers, spend, and limits
 - [Agent Client Protocol adapter](/reference/adapter-agent-client-protocol/): the generic kind's settings
+- [Converted agent kinds](/reference/workflow-config/#converted-agent-kinds): how a workflow naming a removed kind loads
 - [How to scale agents with SSH](/guides/scale-agents-with-ssh/): remote workers
-- [Spend measurement](/concepts/spend-measurement/): figures, provenance and lower bounds
+- [Spend measurement](/concepts/spend-measurement/): figures, provenance, and lower bounds

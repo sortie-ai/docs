@@ -8,7 +8,7 @@ url: /reference/adapter-agent-client-protocol/
 ---
 The Agent Client Protocol adapter connects Sortie to any runtime that speaks the [Agent Client Protocol](https://agentclientprotocol.com/), a newline-delimited JSON-RPC 2.0 protocol several coding-agent CLIs implement. It launches the runtime named by `agent.command` as a persistent subprocess, local or over SSH, performs an `initialize` handshake, and drives a session that survives across turns. Registered under kind `"agent-client-protocol"`.
 
-Unlike every other agent kind, this one names no default runtime. `claude-code` launches `claude` and `copilot-cli` launches `copilot` unless `agent.command` names another program; this kind launches whatever `agent.command` names, together with the flag or subcommand that puts that binary into protocol mode.
+Unlike every other agent kind, this one names no default runtime. `claude-code` launches `claude` and `codex` launches `codex app-server` unless `agent.command` names another program; this kind launches whatever `agent.command` names, together with the flag or subcommand that puts that binary into protocol mode.
 
 One operator build of this adapter can therefore drive several different vendor runtimes, and this page describes only what the protocol and the adapter guarantee across all of them. What one specific runtime does with a capability the protocol leaves optional, and the launch switches that runtime needs, are covered on that runtime's own page. These runtimes have one:
 
@@ -314,7 +314,7 @@ The Agent Client Protocol declares eleven `session/update` notification variants
 | `agent_thought_chunk` | `other_message` with an empty message |
 | `user_message_chunk` | No event. This variant exists only as replay evidence for session continuation; the adapter observes it directly rather than through a normalized event. It ends the agent message being accumulated. |
 | `tool_call` | No event yet; the call is recorded internally, keyed by its own identifier, until its terminal update arrives. |
-| `tool_call_update`, status `completed` or `failed` | `tool_result`, carrying the tool name, the duration between the call's begin and end, the error flag set when the status is `failed`, and the update's own `title` as the message, truncated to 500 runes and empty when the update carries none. The name is the call's tool kind, and the kinds `other` and `switch_mode` report none; see [tool call tracking](#tool-call-tracking). |
+| `tool_call_update`, status `completed` or `failed` | `tool_result`, carrying the tool name, the duration between the call's begin and end, the error flag set when the status is `failed`, and the update's own `title` as the message, truncated to 500 runes and empty when the update carries none. The name is the call's tool kind, and the kinds `other` and `switch_mode` report none, except Copilot CLI's skill call; see [tool call tracking](#tool-call-tracking). |
 | `tool_call_update`, any other status | No event; the internal record is updated, nothing more. |
 | `plan` | `other_message` with an empty message |
 | `available_commands_update`, `current_mode_update`, `config_option_update`, `session_info_update`, `usage_update` | No event; logged at debug level only |
@@ -434,7 +434,7 @@ The protocol carries no usage-limit report, so a session reports the limits of t
 
 | Runtime | How the limits are read | Reference |
 |---|---|---|
-| Copilot CLI | Pulled when a turn ends, from GitHub with the first GitHub token the runtime's environment carries, or, without one or when GitHub refuses it, by asking the runtime's own command on its host. | [Copilot CLI usage limits](/reference/adapter-copilot/#usage-limits); the [Copilot CLI route page](/reference/agent-client-protocol-copilot/) |
+| Copilot CLI | Pulled when a turn ends, from GitHub with the first GitHub token the runtime's environment carries, or, without one or when GitHub refuses it, by asking the runtime's own command on its host. | [Copilot CLI on the Agent Client Protocol](/reference/agent-client-protocol-copilot/) |
 | Gemini CLI | Pulled when a turn ends, from the endpoint the runtime itself calls, with the runtime's Google sign-in. | [Gemini CLI usage limits](/reference/agent-client-protocol-gemini/#usage-limits) |
 | Kiro CLI | Pulled when a turn ends, over the session's own connection. | [Kiro CLI usage limits](/reference/agent-client-protocol-kiro/#usage-limits) |
 | OpenCode | Pulled when a turn ends, by running the runtime's own command on its host. | [OpenCode usage windows](/reference/agent-client-protocol-opencode/#usage-windows) |
@@ -465,7 +465,9 @@ A session that delivered at least one declared tool server, and then meets a per
 
 ## Tool call tracking
 
-Sortie's tools reach the session as MCP servers declared on `session/new` (or a continuation call), and the runtime carries every call and result. The adapter observes rather than routes: it correlates a `tool_call` update with its own terminal `tool_call_update` by the call's own identifier and emits one `tool_result` event per completed or failed call, carrying the tool name, the duration between begin and end, the error flag, and the terminal update's own `title` as the message. The protocol's optional tool `name` is not read. The call is named by its kind, so the name is one of `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, and a call of kind `other`, `switch_mode`, an absent kind, or an unrecognized kind reports no name. A `read` call is classed as a read, `edit`, `delete`, and `move` calls as an edit, and an `execute` call as a shell call; the other kinds carry no class. The call's main argument is the path of its first reported location for a read, edit, delete, or move, and the call's title for an `execute`, because the protocol defines no command member. The other kinds carry none. The served members are listed in the [HTTP API reference](/reference/http-api/), and the [dashboard reference](/reference/dashboard/#session-view) shows how they read in the session view.
+Sortie's tools reach the session as MCP servers declared on `session/new` (or a continuation call), and the runtime carries every call and result. The adapter observes rather than routes: it correlates a `tool_call` update with its own terminal `tool_call_update` by the call's own identifier and emits one `tool_result` event per completed or failed call, carrying the tool name, the duration between begin and end, the error flag, and the terminal update's own `title` as the message. The protocol's optional tool `name` is not read. The call is named by its kind, so the name is one of `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, and a call of kind `other`, `switch_mode`, an absent kind, or an unrecognized kind reports no name. A `read` call is classed as a read, `edit`, `delete`, and `move` calls as an edit, and an `execute` call as a shell call; the other kinds carry no class. The call's main argument is the path of its first reported location for a read, edit, delete, or move, and the call's title for an `execute`, because the protocol defines no command member. The other kinds carry none.
+
+Copilot CLI's skill call is the exception for kind `other`, and for an absent or unrecognized kind, which reads as `other`. A call whose `title` begins `Using skill: ` is named `skill` and classed as a skill call, and its argument is the string under `skill` in the call's `rawInput`. Sortie records that argument as the skill name, which [`sortie stats`](/reference/cli/#skill-calls) and the dashboard count; a call with no such string is named and classed but records no skill. Sortie recognizes the call only when `agent.command` names Copilot CLI. The served members are listed in the [HTTP API reference](/reference/http-api/), and the [dashboard reference](/reference/dashboard/#session-view) shows how they read in the session view.
 
 Every tool call's declared kind is normalized to a closed, ten-value set: `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `switch_mode`, and `other`, substituting `other` for an absent or unrecognized value.
 
@@ -606,19 +608,19 @@ See the pages for [Gemini CLI](/reference/agent-client-protocol-gemini/), [Kiro 
 
 ## Key differences from other adapters
 
-| Aspect | Claude Code | Copilot CLI | Codex | Agent Client Protocol |
-|---|---|---|---|---|
-| Kind | `claude-code` | `copilot-cli` | `codex` | `agent-client-protocol` |
-| Default command | `claude` | `copilot` | `codex app-server` | None; `agent.command` names both the runtime and its protocol-mode switch |
-| Subprocess model | New process per turn | New process per turn | Persistent process across turns | Persistent process across turns |
-| Protocol | CLI flags + JSONL stdout | CLI flags + JSONL stdout | JSON-RPC 2.0 over stdin/stdout | Agent Client Protocol: newline-delimited JSON-RPC 2.0 over stdio |
-| Session ID source | UUID generated by adapter | UUID generated by adapter | Thread ID from `thread/start` response | `session/new` response, or the resumed identifier when continuation is confirmed |
-| Resume mechanism | `--resume <UUID>` | `--session-id <uuid>` on the first turn, `--resume <uuid>` after; never `--continue` | `thread/resume` or automatic within session | `session/load` or `session/resume`, whichever the handshake advertises, confirmed by a negative control and, for load, by observed replay |
-| Token accounting | The result event's `model_usage_since_last_result`, with the runtime's session journal settling what it leaves open | `session.usage_checkpoint` events on stdout, with the session-state journal's `session.usage_record` lines settling what they leave open | `thread/tokenUsage/updated` notification, with the thread's rollout file settling what it leaves open | The `session/prompt` result's `usage` member and the runtime's own records, read on the runtime's host, under the usage declaration the handshake selects; locally and over SSH alike |
-| Model reporting | Per served model, from `model_usage_since_last_result` and the journal | Per served model, from the usage checkpoints and the journal's `session.usage_record` lines | From the thread-open response, updated on reroute | From the runtime's records, where they name the serving model; none otherwise |
-| Permission control | `--permission-mode` or `--dangerously-skip-permissions` | `--autopilot` + `--no-ask-user` + tool scoping | `approvalPolicy` and sandbox policy | `session/request_permission`, refused with the turn left open (the runtime decides whether it goes on), approved once under `permissions: approve-all`, or the attempt ends when only a person could answer |
-| Sortie's tools | Derived config file on `--mcp-config`, an inline document over SSH | Derived config file on `--additional-mcp-config`, an inline document over SSH | Generated servers re-expressed as command-line overrides; over SSH they ride the session's standard input | Generated servers re-expressed on `session/new`; over SSH a runtime that accepts HTTP MCP servers reaches them, and any tool is callable only when the runtime's own configuration authorizes the call without asking |
-| Authentication | `ANTHROPIC_API_KEY` (+ Bedrock, Vertex) | `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN` / `gh auth` | `CODEX_API_KEY` or cached Codex auth | None managed by Sortie; the named runtime authenticates itself |
+| Aspect | Claude Code | Codex | Agent Client Protocol |
+|---|---|---|---|
+| Kind | `claude-code` | `codex` | `agent-client-protocol` |
+| Default command | `claude` | `codex app-server` | None; `agent.command` names both the runtime and its protocol-mode switch |
+| Subprocess model | New process per turn | Persistent process across turns | Persistent process across turns |
+| Protocol | CLI flags + JSONL stdout | JSON-RPC 2.0 over stdin/stdout | Agent Client Protocol: newline-delimited JSON-RPC 2.0 over stdio |
+| Session ID source | UUID generated by adapter | Thread ID from `thread/start` response | `session/new` response, or the resumed identifier when continuation is confirmed |
+| Resume mechanism | `--resume <UUID>` | `thread/resume` or automatic within session | `session/load` or `session/resume`, whichever the handshake advertises, confirmed by a negative control and, for load, by observed replay |
+| Token accounting | The result event's `model_usage_since_last_result`, with the runtime's session journal settling what it leaves open | `thread/tokenUsage/updated` notification, with the thread's rollout file settling what it leaves open | The `session/prompt` result's `usage` member and the runtime's own records, read on the runtime's host, under the usage declaration the handshake selects; locally and over SSH alike |
+| Model reporting | Per served model, from `model_usage_since_last_result` and the journal | From the thread-open response, updated on reroute | From the runtime's records, where they name the serving model; none otherwise |
+| Permission control | `--permission-mode` or `--dangerously-skip-permissions` | `approvalPolicy` and sandbox policy | `session/request_permission`, refused with the turn left open (the runtime decides whether it goes on), approved once under `permissions: approve-all`, or the attempt ends when only a person could answer |
+| Sortie's tools | Derived config file on `--mcp-config`, an inline document over SSH | Generated servers re-expressed as command-line overrides; over SSH they ride the session's standard input | Generated servers re-expressed on `session/new`; over SSH a runtime that accepts HTTP MCP servers reaches them, and any tool is callable only when the runtime's own configuration authorizes the call without asking |
+| Authentication | `ANTHROPIC_API_KEY` (+ Bedrock, Vertex) | `CODEX_API_KEY` or cached Codex auth | None managed by Sortie; the named runtime authenticates itself |
 
 ---
 
@@ -635,8 +637,8 @@ See the pages for [Gemini CLI](/reference/agent-client-protocol-gemini/), [Kiro 
 
 - [Gemini CLI on the Agent Client Protocol](/reference/agent-client-protocol-gemini/): the first runtime published on this route
 - [Kiro CLI on the Agent Client Protocol](/reference/agent-client-protocol-kiro/): the second runtime published on this route
-- [Copilot CLI on the Agent Client Protocol](/reference/agent-client-protocol-copilot/): the Copilot CLI launch command, credential, and route comparison
-- [OpenCode on the Agent Client Protocol](/reference/agent-client-protocol-opencode/): the OpenCode launch command, configuration, and route comparison
+- [Copilot CLI on the Agent Client Protocol](/reference/agent-client-protocol-copilot/): the Copilot CLI launch command, credential, and spend
+- [OpenCode on the Agent Client Protocol](/reference/agent-client-protocol-opencode/): the OpenCode launch command, configuration, and spend
 - [WORKFLOW.md configuration reference](/reference/workflow-config/): full `agent` schema and the `agent-client-protocol` extension block
 - [Environment variables reference](/reference/environment/): how a runtime's own credential reaches its subprocess
 - [Error reference](/reference/errors/#agent-errors): all agent error kinds with retry behavior

@@ -7,7 +7,7 @@ date: 2026-05-29
 weight: 230
 url: /guides/write-custom-agent-adapter/
 ---
-This guide shows you how to write an agent adapter: the package that lets Sortie drive a coding-agent CLI it does not bundle. The orchestrator already drives several agents (Claude Code, Codex, Copilot CLI, and any runtime that speaks the Agent Client Protocol) through one Go interface, `domain.AgentAdapter`.
+This guide shows you how to write an agent adapter: the package that lets Sortie drive a coding-agent CLI it does not bundle. The orchestrator already drives several agents (Claude Code, Codex, and any runtime that speaks the Agent Client Protocol, Copilot CLI among them) through one Go interface, `domain.AgentAdapter`.
 
 A new agent is a new package behind that interface, additive only. You add code under `internal/agent/<kind>/` and register it; you change nothing in the orchestrator, the retry logic, or the state machine. By the end you will have a registered adapter, unit tests, an env-gated integration test, and a checklist for the rest of what ships with it.
 
@@ -21,7 +21,7 @@ Sortie takes no position on how your adapter is produced: by hand, by a hired de
 
 - A Go toolchain set up the project's way. See `CONTRIBUTING.md` and the `Makefile`; this guide verifies steps with `make test` and `go test`, so you do not need to memorize build flags.
 - Familiarity with the repository layout: `internal/domain` holds the contract, `internal/agent/` holds adapters and the shared `agentcore` machinery, and `internal/registry` wires adapters to kind strings.
-- The target agent's CLI behavior captured in a research note. Every adapter starts from one (see the `docs/*-adapter-notes.md` files, for example `docs/copilot-adapter-notes.md`): the launch command, the output shape, the exit-code and stderr semantics, the auth model, resume support, and whether it reports tokens.
+- The target agent's CLI behavior captured in a research note. Every adapter starts from one (see the `docs/*-adapter-notes.md` files, for example `docs/claude-code-adapter-notes.md`): the launch command, the output shape, the exit-code and stderr semantics, the auth model, resume support, and whether it reports tokens.
 - The [agent adapter model concept](/concepts/adapter-model/) for the architecture overview.
 
 {{% steps %}}
@@ -57,7 +57,7 @@ The data flows like this. `StartSession` receives `StartSessionParams` (the work
 
 The orchestrator copies `SessionID` and token deltas out of the events and the result; it never reads `Session.Internal`. A non-empty `SessionID`, whether from a `session_started` event or from `TurnResult`, replaces whatever session id the orchestrator has accepted so far, for this run's dispatch record, its exit result, and what a continuation retry resumes under.
 
-Report the id your runtime would continue the session under as of the end of that turn, never one it has already moved past: Copilot CLI's adapter, for example, captures the session id off a turn's own result and returns it as that turn's `TurnResult.SessionID`, so a runtime-assigned change reaches the orchestrator without any extra event.
+Report the id your runtime would continue the session under as of the end of that turn, never one it has already moved past. Returning it as the turn's `TurnResult.SessionID` carries a runtime-assigned change to the orchestrator without any extra event.
 
 Report `UsageMeasured`, which your `GetUsage` hook and `agentcore.TurnMeta` carry, as true only once the runtime has reported a usage figure for the session: a `false` value with zero `Usage` records the spend as unknown rather than as nothing, which is what keeps a token budget from silently treating an unmeasurable agent as free.
 
@@ -65,7 +65,7 @@ Report `UsageMeasured`, which your `GetUsage` hook and `agentcore.TurnMeta` carr
 
 ### Choose your execution model
 
-Fork-per-turn is the default: one subprocess per turn, launched fresh, scanned while it runs, and reaped on its own exit. Claude Code and Copilot CLI both work this way. The shared skeleton in `internal/agent/agentcore` implements the lifecycle for you, and the rest of this guide uses it.
+Fork-per-turn is the default: one subprocess per turn, launched fresh, scanned while it runs, and reaped on its own exit. Claude Code works this way. The shared skeleton in `internal/agent/agentcore` implements the lifecycle for you, and the rest of this guide uses it.
 
 Every one-process-per-turn kind runs on `agentcore.NewForkPerTurnSession`. Your adapter keeps only the argv, the line parsing, the usage source, and the environment content. When the runtime needs something the skeleton lacks, add it to `agentcore.ForkPerTurnHooks` in the same pull request instead of writing around it. A contract test fails a package that runs its own streaming subprocess loop.
 
@@ -217,7 +217,7 @@ You do not declare when figures arrive or what they name. `AgentMeta.UsageDispos
 
 The example declares an `incremental`, `per_model` kind. A `none` session is enforced, not merely documented: the orchestrator discards a token figure such a session sends rather than trusting it, exactly as the [usage reporting reference](/reference/workflow-config/#usage-reporting-by-agent-kind) describes for every kind.
 
-Nothing about that failure reaches your adapter's own return values or errors, so catch it yourself: drive a real turn through your fake runtime and check it with `agenttest.AssertUsageReporting` (see [Test the adapter](#test-the-adapter)), the same way the built-in `claude-code` and `copilot-cli` packages do.
+Nothing about that failure reaches your adapter's own return values or errors, so catch it yourself: drive a real turn through your fake runtime and check it with `agenttest.AssertUsageReporting` (see [Test the adapter](#test-the-adapter)), the same way the built-in `claude-code` and `agent-client-protocol` kinds do.
 
 A Warn log Sortie emits once per run, naming your kind (see [monitor with logs](/guides/monitor-with-logs/#agent-session)), is what's left to catch a runtime shape none of your own tests drove.
 
@@ -237,13 +237,13 @@ Call `SessionCreated()` once, before the first turn, when the runtime creates th
 
 When the kind settles its figure only after the turn's work is over (a `turn_end` arrival), report it through `agentcore.TurnEndUsage` instead of emitting `token_usage` yourself. Construct it with `agentcore.NewTurnEndUsage()` exactly once, directly in `StartSession`'s own method body outside every function literal, and store the pointer on your session state. `GetUsage` returns its `Snapshot()`, `ByModel()` and `Measured()`. In `SettleUsage`, pass the figure `agentcore.SettleSpend` returns to `state.usage.Settle(emit, recovered)`, which emits the turn's one `token_usage` event, and end the turn in `OnFinalize` with `state.usage.Finalize(emit, logger, ev, sessionID, apiDurationMS, nil, *spend)` in place of `agentcore.FinalizeTurn`.
 
-`TestUsageDeclarationContractInvariant` in `agentcore` enforces this shape: it fails a package that constructs `agentcore.NewTurnEndUsage()` and also calls `agentcore.FinalizeTurn` directly, references `domain.EventTokenUsage` directly, or constructs it anywhere but that one place. Copilot CLI is the worked example. It settles in `SettleUsage` and passes `nil` to `Finalize`.
+`TestUsageDeclarationContractInvariant` in `agentcore` enforces this shape: it fails a package that constructs `agentcore.NewTurnEndUsage()` and also calls `agentcore.FinalizeTurn` directly, references `domain.EventTokenUsage` directly, or constructs it anywhere but that one place. The Agent Client Protocol adapter is the in-tree user. It runs no `SettleUsage` hook, because it keeps one process across turns, and hands each turn's recovered figure straight to `Finalize`, which settles it before ending the turn.
 
 Declare against the code path that always runs, not against a path your runtime only sometimes feeds. A live source declared `DuringTurn` must report while the turn is still working, because `agenttest.AssertUsageReporting` fails an `incremental` kind whose turn settles one figure after its last tool result, and a `turn_end` kind that reports a figure while still working or reports more than one. Read your own parser before writing the declaration, not the CLI's documentation. For what complete figures, provenance and lower bounds mean to the operator reading them, see [spend measurement](/concepts/spend-measurement/).
 
 [`sortie validate`](/reference/cli/#validate) turns a `none` disposition into operator-facing warnings, `agent.kind.no_usage_reporting` when a workflow also sets `agent.max_tokens`, a `no_usage_reporting` warning on each money ceiling it sets, such as `agent.max_cost_usd.no_usage_reporting`, and `agent.kind.no_cost_estimate` when it prices your kind in `token_rates`, so an operator learns the setting is inert instead of waiting for a ceiling that never arrives.
 
-`SessionResumeBlockedBy` is optional and reports which of *your* pass-through keys, under the pass-through Sortie hands it, stops your runtime continuing a session across separate agent launches. Return the operator-visible key name; return the empty string when the configuration resumes normally. Leave the field out entirely when your runtime has no such key at all. That is the safe answer, and it is what the built-in Codex, Copilot CLI, Agent Client Protocol and mock kinds do.
+`SessionResumeBlockedBy` is optional and reports which of *your* pass-through keys, under the pass-through Sortie hands it, stops your runtime continuing a session across separate agent launches. Return the operator-visible key name; return the empty string when the configuration resumes normally. Leave the field out entirely when your runtime has no such key at all. That is the safe answer, and it is what the built-in Codex, Agent Client Protocol and mock kinds do.
 
 ```go {filename="acme.go"}
 SessionResumeBlockedBy: func(passthrough map[string]any) string {
@@ -427,7 +427,7 @@ This is the decision that shapes the whole adapter. Read your research note and 
 
 #### Structured output
 
-When the CLI emits JSONL (Claude Code does, in addition to Codex), `ParseLine` decodes each line into native events, hands each usage report to the session's `usage.Ledger`, drives a `ToolTracker` to produce `EventToolResult`, and returns the terminal result line for `OnFinalize` to consume. The `SettleUsage` hook then settles the turn's spend once, after the process is reaped. This sketch follows the Claude Code adapter and the `incremental` declaration registered above; a `turn_end` kind such as Copilot CLI emits no `token_usage` event from `ParseLine` and reports through `agentcore.TurnEndUsage` instead, as [Register the adapter](#register-the-adapter) describes.
+When the CLI emits JSONL (Claude Code does, in addition to Codex), `ParseLine` decodes each line into native events, hands each usage report to the session's `usage.Ledger`, drives a `ToolTracker` to produce `EventToolResult`, and returns the terminal result line for `OnFinalize` to consume. The `SettleUsage` hook then settles the turn's spend once, after the process is reaped. This sketch follows the Claude Code adapter and the `incremental` declaration registered above; a `turn_end` kind emits no `token_usage` event from `ParseLine` and reports through `agentcore.TurnEndUsage` instead, as [Register the adapter](#register-the-adapter) describes.
 
 ```go
 ParseLine: func(line []byte, emit func(domain.AgentEvent), pid string, spend *agentcore.TurnSpend) (any, error) {
@@ -571,7 +571,7 @@ Truncate captured text with `redact.Truncate`, which masks every credential Sort
 
 `summaryReading` is your own parser for the summary line, and `state.turnReading` is reset at the top of each `RunTurn`. `state.ledger` and `state.usage` are the `usage.Ledger` and `agentcore.TurnEndUsage` built in `StartSession` as [Register the adapter](#register-the-adapter) describes, so `OnFinalize` ends the turn with `state.usage.Finalize`. A turn that ends without its summary line settles nothing: `GetUsage` keeps `measured` false until a figure arrives, which records the spend as unknown rather than as nothing, and a turn that printed output is reported as not covered. `state.work` is the per-turn work observer covered under [classify the outcome](#classify-the-outcome-and-pick-the-right-error-kind); a transcript line that is not blank is the only work signal this runtime offers, so that is the one signal the adapter declares and the one it records here.
 
-In both modes, `GetSessionID` returns your current session id and `GetUsage` returns the token snapshot, its split by model and whether the session is measured; the skeleton calls them when it builds the `TurnResult` on the cancellation paths. `EmitSessionStartID` is the one optional hook: leave it `nil` if you emit `session_started` from inside `ParseLine` (Claude Code does this on its init line), or set it to a closure returning the session id to emit `session_started` before the scan loop (Copilot CLI does this).
+In both modes, `GetSessionID` returns your current session id and `GetUsage` returns the token snapshot, its split by model and whether the session is measured; the skeleton calls them when it builds the `TurnResult` on the cancellation paths. `EmitSessionStartID` is the one optional hook: leave it `nil` if you emit `session_started` from inside `ParseLine` (Claude Code does this on its init line), or set it to a closure returning the session id to emit `session_started` before the scan loop.
 
 **Verify:** `parse_test.go` decodes `testdata/` fixtures into the expected events for a structured agent, or asserts ANSI stripping and stderr classification for an unstructured one.
 
@@ -889,7 +889,7 @@ These steps need repository access an outside contributor does not have. Make th
 - [Agent adapter model](/concepts/adapter-model/): why Sortie uses adapter interfaces and how the registry wires them
 - [Claude Code adapter reference](/reference/adapter-claude-code/): the structured, incrementally metered worked example
 - [Claude Code adapter reference](/reference/adapter-claude-code/): the structured-output worked example
-- [Copilot CLI adapter reference](/reference/adapter-copilot/): a fork-per-turn adapter that emits `session_started` before the scan loop
+- [Agent Client Protocol adapter reference](/reference/adapter-agent-client-protocol/): a persistent-subprocess kind that reports its spend at turn end
 - [Codex adapter reference](/reference/adapter-codex/): the persistent-subprocess model this guide does not cover
 - [Error reference: agent errors](/reference/errors/#agent-errors): the error-kind taxonomy and retry classification
 - [WORKFLOW.md reference](/reference/workflow-config/): the `agent` section and adapter extension blocks
