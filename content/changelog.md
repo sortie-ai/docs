@@ -11,6 +11,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [1.33.0] - 2026-12-17 { #1.33.0 }
 
+Sortie 1.33.0 lets each notification destination send its own text, and runs Copilot CLI and OpenCode only through the `agent-client-protocol` agent kind.
+
+Slack, Telegram, Discord, and tracker comment notifications can now use your own text for each event, in any language. Set it with `templates` on the destination's notifications entry. Events without a template keep Sortie's text. `sortie validate` checks every template and names the entry, the event, and the line of a mistake, and `sortie validate --render` shows what each template sends. A template that fails the check stops startup, and a reload keeps the previous configuration. Discord messages can now ping the users and roles you list under `allowed_mentions`.
+
+The `copilot-cli` and `opencode` agent kinds are removed. A workflow that still names them keeps running, converted to `agent-client-protocol`, with one warning that says what to write instead. Converted runs show under `agent-client-protocol` in run history and `sortie stats`. For Copilot CLI, `agent.max_turns` replaces `max_autopilot_continues`, so an agent that stops early gets another turn, and `no_custom_instructions` no longer withholds instruction files. Each dispatch rule can now set its own model and launch switches, such as tool rules, with `agent-client-protocol.model` and the new `agent-client-protocol.args`, locally and on SSH workers.
+
+Fewer issues and pull requests sit waiting with no clear reason. A retry that finds every agent slot or SSH host busy now starts as soon as a session ends, instead of backing off while the freed slot stays idle. When issues live in one repository and pull requests in another, the `ci_failure` reaction reads CI checks from the pull request's repository and starts a fix. On GitLab, a merge request with conflicts starts the `merge_conflicts` reaction even when GitLab names another blocker first. When Sortie fails to add the parking label to an issue, it tries again on later polls until the label shows.
+
+Before you upgrade, check two things. Replace `copilot-cli` and `opencode` in your workflow with `agent-client-protocol` as the warning describes, because the automatic conversion is temporary. If you set `agent-client-protocol.model`, make sure the agent offers that model: a model the agent does not offer, or refuses, now fails the session start, where before it was ignored.
+
 ### Added
 
 - Every GitHub release now carries the OpenAPI description of the JSON API as `openapi.json`, so a client can fetch the description of the newest release from `https://github.com/sortie-ai/sortie/releases/latest/download/openapi.json` and that of any release from `https://github.com/sortie-ai/sortie/releases/download/<tag>/openapi.json`. ([#1669](https://github.com/sortie-ai/sortie/issues/1669))
