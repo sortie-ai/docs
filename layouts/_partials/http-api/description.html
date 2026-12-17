@@ -1,0 +1,12 @@
+{{- $url := site.Params.apiDescriptionURL -}}
+{{- $doc := dict -}}
+{{- with resources.GetRemote $url -}}
+  {{- /* The body text is parsed because a .json release asset can arrive as text/plain, which a media-type driven parser would not recognize. */ -}}
+  {{- $doc = transform.Unmarshal .Content -}}
+  {{- if not (and (reflect.IsMap $doc) $doc.paths) -}}
+    {{- errorf "The API description at %s lists no paths, so the HTTP API reference cannot be built from it." $url -}}
+  {{- end -}}
+{{- else -}}
+  {{- errorf "The API description at %s was not found. The build needs a Sortie release carrying openapi.json." $url -}}
+{{- end -}}
+{{- return $doc -}}

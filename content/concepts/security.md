@@ -109,7 +109,7 @@ And one piece sits outside Sortie's reach: a variable your own `ssh_config` list
 
 The control Sortie does offer is subtractive, and `worker.ssh_disallow_pass_env` is it: names Sortie sends under no circumstances, so the remote host's own value or login stays in effect. It exists because a carried variable wins on arrival.
 
-A `GITHUB_TOKEN` the orchestrator holds for its tracker would otherwise re-authenticate every remote Copilot session as the tracker's identity, silently and successfully, which is the worst shape a credential mistake can take. Precedence has to be settled one way or the other; settling it in favor of the carried value, with an explicit opt-out, is the version an operator can reason about from the workflow file alone.
+An `ANTHROPIC_API_KEY` in the orchestrator's environment would otherwise sign every remote Claude Code session in with that key instead of the login the host holds, silently and successfully, which is the worst shape a credential mistake can take. Precedence has to be settled one way or the other; settling it in favor of the carried value, with an explicit opt-out, is the version an operator can reason about from the workflow file alone.
 
 Sortie does not include a secrets vault, KMS integration, or encrypted config store. These are solved problems with purpose-built tools: HashiCorp Vault, AWS Secrets Manager, `systemd EnvironmentFile`, Kubernetes Secrets. Adding a bespoke secrets layer would be redundant, less audited, and less secure than the infrastructure you already have. Use `$VAR` indirection to bridge your existing secrets infrastructure into Sortie configuration.
 
@@ -195,6 +195,8 @@ A tracker issue can be read by people outside your deployment, so Sortie keeps t
 
 Agent-written text reaches an issue in exactly one way. When an agent stops on `blocked`, `needs-human-review`, or `no-change-needed`, it can write a reason after the value in `.sortie/status`, and Sortie publishes that stop statement with its own stop event. A message the agent sends through `notify_operator` never reaches the issue, and the agent never picks a destination. Each destination decides which events it receives, and the operator's configuration is the only thing that does.
 
+That fixed text is the default. A `tracker_comment` destination can replace it with a [template](/reference/notification-templates/#what-a-tracker-comment-never-shows) the operator writes, and the template draws on the same public view the built-in text is built from: the common values, the event's own figures, and on a stop event the agent's stop statement. The run identity (session ID, dispatch ID, agent kind) is left out of that view, so a template cannot print it, and one that names it fails the check when the workflow loads. A template on an issue sees a subset of what a template on a chat channel sees.
+
 The tracker comment is also an input, not only an output, and the two do not mix: the comments Sortie posts are recorded by identifier and left out of the comments the agent is handed, so the stop statement an agent wrote does not return to it as a new instruction (see [issue comments reach the agent unasked](#issue-comments-reach-the-agent-unasked)).
 
 The statement is untrusted text, and the one thing Sortie guards is a secret leaking through it. Sortie masks the secrets it knows, normalizes line endings, strips control characters, replaces invalid UTF-8, and bounds the length once, before any destination sees it. Every destination then receives that same cleaned text, appended after the fixed text of the notification and rendered as plain text. The webhook carries it under its own JSON key (`agent_text`) beside the fixed fields.
@@ -249,7 +251,7 @@ Bounded failure also limits blast radius from bugs. An agent caught in an infini
 - [Reactions reference](/reference/reactions/) for the auto-merge fields, preconditions, and escalation policy
 - [Agent extensions reference](/reference/agent-extensions/) for the notify_operator tool schema and delivery behavior
 - [Claude Code adapter reference](/reference/adapter-claude-code/) for agent-specific approval and sandbox settings
-- [Copilot CLI adapter reference](/reference/adapter-copilot/) for agent-specific approval and sandbox settings
+- [Copilot CLI on the Agent Client Protocol](/reference/agent-client-protocol-copilot/) for its permission posture and launch switches
 - [Codex adapter reference](/reference/adapter-codex/) for agent-specific approval and sandbox settings
 - [Error reference](/reference/errors/) for non-retryable error classification
 - [Harness hardening guidance](https://github.com/sortie-ai/sortie/blob/main/docs/architecture/20-security-and-operational-safety.md) in the architecture spec for the full hardening checklist

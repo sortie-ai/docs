@@ -92,7 +92,7 @@ mkdir -p .sortie && printf '%s\n' "blocked" "The ticket asks for both soft and h
 | Applies to | `blocked`, `needs-human-review`, and `no-change-needed`. Sortie takes the statement from the read that produced the signal, after a coding turn or inside the self-review phase. A `no-change-needed` declaration that self-review retracts takes its statement with it. |
 | Read bound | The first 1024 bytes of the file, the value line included. A longer file is cut there, and the published statement ends with `…`. |
 | Cleanup before publishing | Line endings become line feeds. Control characters other than tab and line feed are removed. Invalid UTF-8 is replaced with U+FFFD. Secrets Sortie knows are masked as `[redacted]`, including a trailing fragment of one that the read bound cut. Surrounding whitespace is trimmed, and a result longer than 1024 characters is cut there and ends with `…`. A statement that is empty after this is not published, and the stop is reported without it. |
-| Where it appears | On the `session.stopped` event, and with the run itself. The tracker comment, Slack, Telegram, and Discord show it as plain text after the message, separated by a blank line, and the webhook carries it under `agent_text`. Telegram and Discord cut the whole message at their length limit, so a long message can cut the statement. See [what each destination receives](/reference/workflow-config/#what-each-destination-receives). Every run that ended on a recognized status keeps that status and the statement in its run history, whatever the notification settings. The [HTTP API](/reference/http-api/#get-apiv1runs-run-history) serves both with each run, and the dashboard shows the statement beside the outcome (see [run outcome words](/reference/dashboard/#run-outcome-words)). |
+| Where it appears | On the `session.stopped` event, and with the run itself. The tracker comment, Slack, Telegram, and Discord show it as plain text after the message, separated by a blank line, and the webhook carries it under `agent_text`. A `session.stopped` template on a `slack`, `telegram`, `discord`, or `tracker_comment` entry replaces that text, and the statement then appears only where the template prints `agent_text` or includes `sortie.default`; `sortie validate` warns about a template that does neither. The statement itself is unchanged by a template. Telegram and Discord cut the whole message at their length limit, so a long message can cut the statement. See [what each destination receives](/reference/workflow-config/#what-each-destination-receives). Every run that ended on a recognized status keeps that status and the statement in its run history, whatever the notification settings. The [HTTP API](/reference/http-api/#get-apiv1runs-run-history) serves both with each run, and the dashboard shows the statement beside the outcome (see [run outcome words](/reference/dashboard/#run-outcome-words)). |
 | Who sees it | A destination receives it only when its `events` list names `session.stopped`, or, for the tracker comment, when the deprecated `tracker.comments.on_completion` is `true`. With neither, no notification carries it, but the run still does. |
 
 The statement is the agent's own text, written for people who read the issue. Sortie masks only the secrets it knows, so the agent must not write credentials into it. The tracker comment never carries the agent kind, the session ID, or error text, but the statement can carry anything the agent writes. See [the security model](/concepts/security/#what-reaches-a-tracker-comment).
@@ -108,9 +108,11 @@ The statement is the agent's own text, written for people who read the issue. So
 
 ### Auto-injection
 
-Sortie appends protocol instructions to the first-turn prompt automatically. The agent receives this text without any workflow author configuration:
+Sortie appends protocol instructions to the first-turn prompt automatically, after the rendered template and after the tool advertisement when one is written. The agent receives this text without any workflow author configuration. It opens with its own level-2 heading, so it is a separate section of the prompt:
 
 ```
+## Report your status
+
 If you determine that you cannot make further progress on this task without human
 intervention, or if your work is complete and requires human review, or if you
 determine that the requested outcome already held and you changed nothing, signal
@@ -189,15 +191,13 @@ The worker writes `.sortie/mcp.json` for every agent kind. Getting its servers t
 | Agent kind | Local launch | SSH launch |
 |---|---|---|
 | `claude-code` | A file derived from the generated one, `.sortie/claude-mcp.json`, on `--mcp-config`. See [Claude Code adapter reference](/reference/adapter-claude-code/#sorties-own-tools-and-the-mcp_config-field). | The same servers as an inline JSON document on `--mcp-config`. |
-| `copilot-cli` | A derived file, `.sortie/copilot-mcp.json`, on `--additional-mcp-config` as `@<path>`. See [Copilot CLI adapter reference](/reference/adapter-copilot/#sorties-own-tools-and-the-mcp_config-field). | The same servers as an inline JSON document on `--additional-mcp-config`. |
 | `codex` | The runtime accepts no config path, so the servers are re-expressed as configuration overrides on the app-server command line. See [Codex adapter reference](/reference/adapter-codex/#mcp). | The same overrides, sent on the SSH session's standard input instead of the command line. |
-| `opencode` | The runtime accepts no config path, so the servers are re-expressed as the `mcp` member of the runtime's inline configuration document, delivered in the turn's environment. See [OpenCode adapter reference](/reference/adapter-opencode/#mcp). | The same document, sent on the SSH session's standard input. |
 | `agent-client-protocol` | The servers are declared on `session/new`. A runtime that advertises HTTP MCP support gets Sortie's server over HTTP; any other runtime gets the stdio entries and no HTTP server. See [Agent Client Protocol adapter reference](/reference/adapter-agent-client-protocol/#mcp). | The servers are declared on `session/new` over HTTP. A runtime that does not advertise HTTP MCP support gets none. |
 | `mock` | None. The simulated session launches no process, so there is nothing to deliver to. | None. |
 
 On an SSH launch only HTTP servers are delivered. Sortie's own server reaches the runtime over the reverse forward described under [delivery over SSH](#delivery-over-ssh). A server from `mcp_config` that runs as a local program (stdio) is withheld, because the program would have to run on the worker host. An HTTP server from `mcp_config` is delivered with its URL and headers.
 
-A header value from `mcp_config` reaches `claude-code`, `copilot-cli`, `codex`, and `opencode` by reference. The configuration names an environment variable, `SORTIE_MCP_HEADER_<n>` with `<n>` numbered from 1 in byte order of server name and then header name, and Sortie sets that variable in the runtime's environment. The value never appears in a command line or in a configuration file. The `agent-client-protocol` kind has no reference form, so it carries the value inside the `session/new` request.
+A header value from `mcp_config` reaches `claude-code` and `codex` by reference. The configuration names an environment variable, `SORTIE_MCP_HEADER_<n>` with `<n>` numbered from 1 in byte order of server name and then header name, and Sortie sets that variable in the runtime's environment. The value never appears in a command line or in a configuration file. The `agent-client-protocol` kind has no reference form, so it carries the value inside the `session/new` request.
 
 A session that reaches no tools receives no advertisement either, whichever row it falls in. That is what keeps the prompt and the channel consistent: Sortie does not name a tool it cannot deliver.
 
@@ -215,7 +215,7 @@ An SSH launch keeps the server on the orchestrator host. This keeps the tracker 
 4. The server rejects a request for another path, a request whose `Origin` header names a non-loopback host, and a request without the bearer.
 5. The server exits when the session ends.
 
-Because a forward is part of the launch's own SSH connection, the `claude-code`, `copilot-cli`, and `opencode` kinds, which start one process per turn, open a new forward on every turn. The server lives for the whole session.
+Because a forward is part of the launch's own SSH connection, the `claude-code` kind, which starts one process per turn, opens a new forward on every turn. The server lives for the whole session.
 
 Each remote session start also opens one short extra SSH connection that runs `true` with the same forward, to learn whether the worker host accepts it before the agent launches. A forward the worker host refuses therefore declares its gap before the first prompt.
 
@@ -955,6 +955,8 @@ The `slack` backend posts a Slack incoming-webhook body whose `text` field rende
 The Slack rendering carries only the message. The envelope (issue key, dispatch ID, session ID) does not appear in the Slack text.
 
 The `telegram` and `discord` backends post the same text as `slack`: the severity in uppercase and the title on one line, then the body, as plain text in a Telegram chat or a Discord channel. A message longer than the destination's limit is cut at the limit. See [what each destination receives](/reference/workflow-config/#what-each-destination-receives) for the bodies and [the notifications section](/reference/workflow-config/#notifications) for the limits.
+
+An `agent.message` template on a `slack`, `telegram`, or `discord` entry replaces this text. The template can read the agent's `title`, `body`, and `category` plus the [values every event offers](/reference/notification-templates/#variables), and the agent still supplies its own values; the template changes the wording around them, not what the agent said. The `webhook` backend takes no template and keeps its JSON object. The tool server checks only the entry's `agent.message` template and `locale`. A template it rejects logs one warning, `notification template rejected`, naming the destination and the error, and that destination keeps the built-in text; the tool is still registered and the other entries are unaffected. A template that passes the check and then fails at send time, or renders to nothing but whitespace, sends the built-in text and logs `notification template fell back to built-in text` once per template. See [notification templates](/reference/notification-templates/).
 
 An `agent.message` payload carries exactly the keys above. The same backends also receive events Sortie produces, which add `event_type` and `agent_text` to the webhook payload; see [what each destination receives](/reference/workflow-config/#what-each-destination-receives).
 

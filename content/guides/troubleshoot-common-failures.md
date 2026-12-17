@@ -65,15 +65,13 @@ The message ends with what the agent itself reported, here Claude Code's answer 
     level=WARN msg="ssh_pass_env variable is not set or empty in the orchestrator environment" variable=ANTHROPIC_API_KEY
     ```
 
-5. On `copilot-cli`, a rejected credential can instead fail with `port_exit` and the CLI's own message, because that CLI refuses a credential by printing a message and exiting. That case is [agent exits before it responds](#agent-exits-before-it-responds); the fixes above still apply.
-
 No `agent credential verified` line precedes an error raised by the check; that line only appears once the check has actually passed. If you do see `agent credential verified` followed by a failure, the credential itself is fine and the problem is in the working turn instead: see [agent exits without producing output](#agent-exits-without-producing-output) or [a turn runs long and gets cut off](#a-turn-runs-long-and-gets-cut-off).
 
 ## A remote agent authenticates as the wrong account
 
-The session starts and turns run, but the work lands under an identity nobody expected: a pull request opened by the tracker's service account, or a Copilot session billed to the wrong seat.
+The session starts and turns run, but the work lands under an identity nobody expected, such as a Claude Code session billed to an API key instead of the subscription the host signed in with.
 
-A variable Sortie carries overrides the value or login the remote host holds under that name. The usual cause is one variable serving two purposes. `tracker.api_key: $GITHUB_TOKEN` puts `GITHUB_TOKEN` in Sortie's environment for the tracker; `copilot-cli` declares `GITHUB_TOKEN` as one of its credential variables; every remote session then signs in with the tracker's token instead of the host's own `copilot auth login`.
+A variable Sortie carries overrides the value or login the remote host holds under that name. The usual cause is one variable serving two purposes. `claude-code` declares `ANTHROPIC_API_KEY` as one of its credential variables, so when Sortie's environment holds that key for any reason, every remote Claude Code session signs in with it instead of the host's own login.
 
 1. Check which names your agent kind carries by default in the [environment reference](/reference/environment/#variables-carried-to-a-remote-agent).
 
@@ -84,7 +82,7 @@ A variable Sortie carries overrides the value or login the remote host holds und
       ssh_hosts:
         - "build01.internal"
       ssh_disallow_pass_env:
-        - GITHUB_TOKEN
+        - ANTHROPIC_API_KEY
     ```
 
 3. Save the file. The worker block reloads without a restart, and the next dispatch runs under whatever identity the host itself holds.
@@ -99,7 +97,7 @@ level=WARN msg="agent stderr" line="sortie: dd is required on the remote host to
 
 Sortie delivers environment variables to a remote agent on the SSH session's standard input, and the remote shell reads them with `dd`. A host without `dd` on `PATH` fails the launch, and Sortie retries it, so the same line repeats until the utility is there.
 
-Every remote `opencode` launch carries variables whatever your configuration says, because the adapter sends settings of its own. So does every launch that delivers Sortie's tools, because the tool server's bearer travels the same way. Other launches carry variables whenever the kind's credential variables are set in Sortie's environment or `worker.ssh_pass_env` names something.
+Every remote launch of OpenCode carries variables whatever your configuration says, because Sortie sends a setting of its own. So does every launch that delivers Sortie's tools, because the tool server's bearer travels the same way. Other launches carry variables whenever the kind's credential variables are set in Sortie's environment or `worker.ssh_pass_env` names something.
 
 1. Check each host:
 
@@ -136,13 +134,11 @@ level=WARN msg="worker run failed, scheduling retry" error="agent session start:
 
 The agent process ended before it answered, and everything after the exit status is the end of what it wrote to standard error, with known credentials shown as `[redacted]`. A prefix of `agent session start:` means it happened before the first turn, on the credential check or while the working session started; `agent turn N:` means a working turn. The quoted output usually names the cause, so read it first. For the exact message format, see the [early exit report](/reference/errors/#early-exit-report).
 
-1. **A switch the agent does not accept.** Remove or correct the flag in `agent.command`. On `copilot-cli`, a CLI older than 1.0.51 rejects the `--session-id` switch Sortie always passes; check `copilot --version` and upgrade. See [session identity](/reference/adapter-copilot/#session-identity).
+1. **A switch the agent does not accept.** Remove or correct the flag in `agent.command`.
 
-2. **A rejected credential.** Copilot CLI can report a rejected credential this way rather than as `credential_unverified`. Fix it as described under [agent crashes on authentication](#agent-crashes-on-authentication).
+2. **A program that cannot start.** A wrapper script that starts its interpreter through `/usr/bin/env` on a host without that interpreter, or a remote host without the agent binary (`exit status 127`). Install what is missing, or point `agent.command` at a program that exists.
 
-3. **A program that cannot start.** A wrapper script that starts its interpreter through `/usr/bin/env` on a host without that interpreter, or a remote host without the agent binary (`exit status 127`). Install what is missing, or point `agent.command` at a program that exists. A local `copilot-cli` launch fails earlier instead, at its version check: the error reads `agent_not_found: copilot binary found but not functional; ensure Node.js 22+ is available`, and Sortie releases the claim rather than retrying. See [session start](/reference/adapter-copilot/#session-start).
-
-4. **Confirm the fix.** Run the configured command by hand, on the same host and in the workspace directory, and check it no longer prints the error. The run is retried with exponential backoff, so the fix takes effect on the next scheduled retry, and `agent credential verified` in the log shows the check has passed.
+3. **Confirm the fix.** Run the configured command by hand, on the same host and in the workspace directory, and check it no longer prints the error. The run is retried with exponential backoff, so the fix takes effect on the next scheduled retry, and `agent credential verified` in the log shows the check has passed.
 
 ## Agent exits without producing output
 
@@ -151,11 +147,11 @@ level=WARN msg="agent exited without producing output, treating as failure"
 level=WARN msg="worker run failed, scheduling retry" error="agent turn 1: agent: turn_failed: agent exited without producing output: no message from the agent and no tool call" next_attempt=1 delay_ms=10000
 ```
 
-The agent subprocess wrote output and exited with code 0, but reported no turn outcome, and the adapter found no evidence the model produced anything. Evidence is a message from the agent or a tool call, read from that turn's own stream, and the error line names the signals the adapter looked for after a colon. Claude Code, Copilot CLI, and OpenCode look for both, so their line ends `no message from the agent and no tool call`.
+The agent subprocess wrote output and exited with code 0, but reported no turn outcome, and the adapter found no evidence the model produced anything. Evidence is a message from the agent or a tool call, read from that turn's own stream, and the error line names the signals the adapter looked for after a colon. Claude Code looks for both, so its line ends `no message from the agent and no tool call`.
 
 Sortie treats every one of these as `turn_failed` and retries with exponential backoff. An agent that exited without writing anything to standard output fails as [agent exits before it responds](#agent-exits-before-it-responds) instead, with its own standard error in the message. Common causes:
 
-1. **MCP config parsing failure.** The agent failed to parse `--additional-mcp-config` or `--mcp-config` and exited silently. Check the WARN-level log lines immediately above the error. Sortie emits the agent's stderr content, which contains the parse error. On `codex` and `opencode` a bad MCP configuration fails differently: those adapters read it themselves before the agent starts, so the session ends with a `response_error` naming the file rather than a silent exit.
+1. **MCP config parsing failure.** The agent failed to parse `--mcp-config` and exited silently. Check the WARN-level log lines immediately above the error. Sortie emits the agent's stderr content, which contains the parse error. On `codex` and `agent-client-protocol` a bad MCP configuration fails differently: those adapters read it themselves before the agent starts, so the session ends with a `response_error` naming the file rather than a silent exit.
 
 2. **Missing or invalid model configuration.** The agent started but the configured model was unavailable, causing an immediate exit before any LLM work.
 
@@ -178,21 +174,6 @@ A signal Sortie did send, from stall detection, reconciliation, or shutdown, rep
 2. **Check container and service limits.** A memory limit on the container, or a cgroup limit on the systemd unit that runs Sortie, ends the agent the same way. See [how to run Sortie as a systemd service](/guides/run-as-systemd-service/) and [how to deploy Sortie to Kubernetes](/guides/deploy-sortie-to-kubernetes/).
 
 3. **Rule out other tools.** A cleanup job or a process supervisor that terminates stray processes by name can match the agent binary.
-
-## Copilot CLI stops without finishing the task
-
-```
-level=WARN msg="copilot turn ended without a task-completion report" autopilot_continuations_observed=50 max_autopilot_continues=50
-level=WARN msg="worker run failed, scheduling retry" error="agent turn 1: agent: turn_incomplete: agent stopped without reporting the task complete: raise copilot-cli.max_autopilot_continues if the turn needs more steps" next_attempt=1 delay_ms=10000
-```
-
-Copilot CLI exited cleanly, but the turn stopped before it produced a `session.task_complete` report: the `--max-autopilot-continues` ceiling was reached mid-task. Only the Copilot CLI adapter can report this; every other agent adapter still has no way to detect a turn cut off partway through.
-
-1. **Raise `copilot-cli.max_autopilot_continues`** (default `50`) if the task genuinely needs more autopilot steps per turn. See [`agent.max_turns` vs. `copilot-cli.max_autopilot_continues`](/reference/adapter-copilot/#agentmax_turns-vs-copilot-climax_autopilot_continues) for how this budget relates to `agent.max_turns`.
-
-2. **Let the retry run.** `turn_incomplete` is retried on the same exponential backoff as other transient turn failures, and the retry starts a new Copilot session over the same workspace, so the files the earlier session wrote are still there. Raising the ceiling is often enough on its own.
-
-3. **Tell it apart from a stall or a genuine failure.** A stall reports `turn_cancelled`; an agent that reported its own failure, or exited with nothing to show for the turn, reports `turn_failed`. `turn_incomplete` means specifically that the turn's `result` event arrived and the exit was clean, but no `session.task_complete` report ever did.
 
 ## A turn runs long and gets cut off
 
@@ -428,7 +409,7 @@ An issue listed there is eligible. Its entry says what holds it and what release
 
 1. **State names must match exactly.** Verify `tracker.active_states` matches your tracker (case-sensitive). `"To Do"` and `"to do"` are different states.
 
-2. **An open issue carries no state label (GitHub, Gitea, GitLab).** Sortie dispatches an open issue only when it carries a label from `tracker.active_states`. It logs `skipped open issues without a state label` at INFO with the number it left alone, and logs again only when that number changes. A label from `active_states` that the tracker does not have draws the warning `configured active label missing from tracker labels` at the first poll. An open issue that also carries a `terminal_states` label reads as terminal, because terminal labels outrank active ones.
+2. **An open issue carries no state label (GitHub, Gitea, GitLab).** Sortie dispatches an open issue only when it carries a label from `tracker.active_states`. It logs `skipped open issues without a state label` at INFO with the number it left alone, and logs again only when that number changes. A label from `active_states` that the tracker does not have draws the warning `configured active label missing from tracker labels` at the first poll. On Gitea, a separate warning, `organization labels not readable, checking active labels against repository labels only`, appears when the token lacks `read:organization`, and granting that scope lets Sortie see organization labels. An open issue that also carries a `terminal_states` label reads as terminal, because terminal labels outrank active ones.
 
 3. **Use dry-run** to see what Sortie would dispatch:
 
@@ -454,7 +435,7 @@ An issue listed there is eligible. Its entry says what holds it and what release
 
 11. **The instance spend ceiling was reached.** With `agent.max_daily_cost_usd`, `agent.max_weekly_cost_usd`, or `agent.max_monthly_cost_usd` set, Sortie starts no agent session for any issue once the estimated cost of the UTC day, the UTC week (which starts on Monday at 00:00 UTC), or the UTC month reaches that window's ceiling, and scheduled retries wait with their attempt numbers kept. Every eligible issue shows under **Not dispatched** with the reason "Daily spend ceiling reached", "Weekly spend ceiling reached", or "Monthly spend ceiling reached" and the time left until the window resets. Check the item of the same name under **Needs attention** on the dashboard, `curl -s localhost:7678/api/v1/state | jq '.spend_ceiling'` for `holds_dispatch` and `resets_at`, or grep your logs for `spend ceiling reached`. Dispatch stays held until every window that has reached its ceiling clears, either because the window resets or because you raise or remove its ceiling. See [how to control agent costs](/guides/control-costs/#cap-what-the-whole-instance-spends).
 
-12. **An agent provider's usage limit is reached.** Only `claude-code` and `codex` produce this hold; on any other agent kind a refused session takes the ordinary retry backoff and no issue is held. When the provider refuses a session and reports when the limit resets, **Not dispatched** shows every issue routed to that kind with the reason "Usage limit reached for" the kind and the time left until the reset. A limit on one configured model reads "Usage limit reached for" that model "on" the kind, and issues routed to other agents or models keep dispatching. To confirm, list the entries with `usage_limit` as the reason:
+12. **An agent provider's usage limit is reached.** Only `claude-code`, `codex` and `agent-client-protocol` produce this hold, the last for a runtime whose refusal it [recognizes](/reference/adapter-agent-client-protocol/#usage-limits), such as Copilot CLI; any other refused session takes the ordinary retry backoff and no issue is held. When the provider refuses a session and reports when the limit resets, **Not dispatched** shows every issue routed to that kind with the reason "Usage limit reached for" the kind and the time left until the reset. A limit on one configured model reads "Usage limit reached for" that model "on" the kind, and issues routed to other agents or models keep dispatching. To confirm, list the entries with `usage_limit` as the reason:
 
     ```bash
     curl -s localhost:7678/api/v1/state | jq '.held[] | select(.hold.reason == "usage_limit") | {issue_identifier, agent_kind: .hold.agent_kind, resets_at: .hold.resets_at}'

@@ -169,15 +169,15 @@ Self-review and CI feedback are complementary, not redundant. Self-review catche
 
 ## Why one process per workflow file
 
-Sortie dispatches exactly one workflow per process. Running multiple workflows means running multiple processes. This is intentional, not a limitation waiting to be lifted.
+Sortie dispatches exactly one workflow per process. Running multiple workflows means running multiple processes. The sections below explain why a process serves one workflow.
 
-The root cause is state keying. Every running issue is tracked by its internal tracker ID: the claimed set, the retry queue, and the SQLite persistence layer all key on this identifier. A Jira issue has an internal ID like `10042`. If two workflows target different tracker projects, or different trackers, their internal issue IDs can collide.
+The core reason is state keying. Every running issue is tracked by its internal tracker ID: the claimed set, the retry queue, and the SQLite persistence layer all key on this identifier. A Jira issue has an internal ID like `10042`. If two workflows target different tracker projects, or different trackers, their internal issue IDs can collide.
 
-When they do, dispatch for one issue silently suppresses dispatch for another, retry accounting crosses between unrelated tickets, and workspace cleanup can target the wrong directory. Preventing this correctly would require a composite key at every point where issue IDs appear: orchestration state, persistence, workspace names, prompt rendering, snapshot API. That is a full data model rewrite, not an incremental extension.
+When they do, dispatch for one issue silently suppresses dispatch for another, retry accounting crosses between unrelated tickets, and workspace cleanup can target the wrong directory. Preventing this correctly would require a composite key at every point where issue IDs appear: orchestration state, persistence, workspace names, prompt rendering, snapshot API. Sortie keys on the bare tracker ID at all of these points, so two workflows in one process could not tell colliding IDs apart.
 
 Concurrency limits compound the problem. `max_concurrent_agents: 5` has clear meaning within one process: one slot pool, one scheduler, one resource budget. In a shared process hosting multiple workflows it becomes ambiguous: does each workflow get 5 slots, or is 5 the total?
 
-Per-workflow limits let one workflow starve another. A shared total can't be expressed by each workflow's own configuration file. Neither answer is right without introducing a new global configuration surface (a cap separate from any workflow's own settings) that does not exist today.
+Per-workflow limits let one workflow starve another. A shared total can't be expressed by each workflow's own configuration file. Neither answer is right without a global configuration surface (a cap separate from any workflow's own settings), which does not exist.
 
 Configuration divergence closes the argument. Each workflow defines its own `active_states`, `terminal_states`, and `poll_interval_ms`. Reconciliation works by evaluating each running issue against these definitions to decide whether to keep the agent alive, stop it, or release the claim. In a shared process, reconciliation must associate every running issue with the workflow that claimed it and apply that workflow's definitions, not any other.
 

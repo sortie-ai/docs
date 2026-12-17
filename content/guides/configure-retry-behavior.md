@@ -244,7 +244,7 @@ What this means in practice: each issue gets up to 3 sessions. Each session runs
 
 Worst case for a single issue: 3 sessions × 3 turns × 30 minutes = 4.5 hours of compute time, plus retry delays between sessions. In reality, most issues resolve in one session, and failed turns trigger backoff well before hitting the turn timeout.
 
-If a retry fires but no concurrency slot is available, it stays in the retry queue and keeps the issue's claim. It moves to the next attempt number, so its delay grows by one backoff step, and its error reads `no available orchestrator slots`.
+If a retry fires and every concurrency slot or SSH host is busy, it waits in the queue with the issue's claim and its error reads `no available orchestrator slots` or `no available SSH hosts`. Its attempt number stays where it was, so the wait never stretches toward `agent.max_retry_backoff_ms`: Sortie looks again every `polling.interval_ms`. A session that ends and frees a slot starts the waiting retries without waiting for that look, earliest first, as far as the free slots and `agent.max_concurrent_agents_by_state` allow.
 
 ## Run a waiting retry now
 
@@ -270,7 +270,7 @@ A retry waits out its delay, up to `max_retry_backoff_ms`. When the cause is gon
    grep -e "retry made due on request" -e "retried issue dispatched" sortie.log
    ```
 
-The request skips one check: the [usage-limit hold](#wait-for-a-provider-usage-limit), so a retry of a refused issue starts at once even before the reset. Every other check applies. The retry still needs a free agent slot and room in the session and token budgets, and the issue must still be in an active tracker state. A retry that cannot start goes back to waiting at the same attempt number and the due time it had before your request, and its `error` in the list from step 1 says why. A retry the issue's state pauses stays paused.
+The request skips one check: the [usage-limit hold](#wait-for-a-provider-usage-limit), so a retry of a refused issue starts at once even before the reset. Every other check applies. The retry still needs a free agent slot and room in the session and token budgets, and the issue must still be in an active tracker state. A retry that cannot start goes back to waiting at the same attempt number and the due time it had before your request (a retry that found no free slot or host is due at the earlier of that time and one poll interval), and its `error` in the list from step 1 says why. A retry the issue's state pauses stays paused.
 
 If the response is `404` with `retry_not_found`, the issue has no waiting retry: it already ran, or Sortie released it. The server has no authentication, so keep it behind a reverse proxy with authentication or a VPN when others can reach it. For the response fields and every status code, see the [HTTP API reference](/reference/http-api/#post-apiv1retriesidentifierrun-run-a-scheduled-retry-now).
 

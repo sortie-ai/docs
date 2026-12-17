@@ -32,7 +32,7 @@ notifications:
 
 The three events cover every worker exit. Soft stops (`blocked`, `needs-human-review`, `no-change-needed`) are `session.stopped`, not `session.completed`, so an entry that lists only `session.completed` misses them. Add `session.started` for a comment when Sortie claims the issue.
 
-The entry takes only `kind` and `events`. At most one `tracker_comment` entry is allowed, and `events: []` is valid when you want no comments beyond what the deprecated settings enable.
+The entry takes `kind` and `events`, plus `templates` and `locale` when you want to [change the wording](#write-your-own-message-text). At most one `tracker_comment` entry is allowed, and `events: []` is valid when you want no comments beyond what the deprecated settings enable.
 
 ## Show the agent's reason for stopping
 
@@ -157,6 +157,86 @@ Here `agent.message` reaches Slack only, because only that entry lists it. The a
 
 For every event name and when it fires, see the [event catalog](/reference/workflow-config/#event-catalog).
 
+## Write your own message text
+
+Each event has default text. A `templates` map on a `slack`, `telegram`, `discord`, or `tracker_comment` entry replaces it, event by event. An event without a template keeps Sortie's text. A `webhook` entry sends structured data and takes no template.
+
+A template is a string under an event name. An event with cases takes a map from case name to string instead. `locale` selects the plural rules that `plural` uses and has no other effect.
+
+### Translate an escalation and count the failing checks
+
+`escalation.ci_failure` has two cases, `exhausted` and `triage`. This Telegram entry writes both in German. The `exhausted` text uses `plural` for the count and `join` for the check names:
+
+```yaml
+notifications:
+  - kind: telegram
+    bot_token: $SORTIE_TELEGRAM_BOT_TOKEN
+    chat_id: "-1001234567890"
+    locale: de
+    events:
+      - escalation.ci_failure
+    templates:
+      escalation.ci_failure:
+        exhausted: 'CI bei {{ .issue }} bleibt rot: {{ .failing_count }} {{ plural .failing_count "one" "Prüfung" "other" "Prüfungen" }} fehlgeschlagen ({{ join .failing_check_names ", " }}).'
+        triage: 'CI bei {{ .issue }} ist rot, Sortie prüft es.'
+```
+
+Preview one case:
+
+```sh
+sortie validate --render escalation.ci_failure:exhausted WORKFLOW.md
+```
+
+```text
+notifications[0].templates[escalation.ci_failure][exhausted] telegram full
+CI bei PROJ-123 bleibt rot: 3 Prüfungen fehlgeschlagen (build, lint).
+
+notifications[0].templates[escalation.ci_failure][exhausted] telegram bare
+CI bei PROJ-123 bleibt rot: 0 Prüfungen fehlgeschlagen ().
+```
+
+When three checks fail, the chat shows a line shaped like the `full` one. Without `:exhausted` the command prints every case.
+
+### Shorten a stop message
+
+`session.stopped` fires when an agent signals `blocked`, `needs-human-review`, or `no-change-needed`. This Slack entry replaces the title line and the severity tag with one line and appends the agent's reason when there is one:
+
+```yaml
+notifications:
+  - kind: slack
+    webhook_url: $SORTIE_SLACK_WEBHOOK_URL
+    events:
+      - session.stopped
+    templates:
+      session.stopped: '{{ .issue }} {{ select .stop_reason "blocked" "is blocked" "needs-human-review" "needs a human review" "other" "needs nothing" }}{{ with .agent_text }}: {{ . }}{{ end }}'
+```
+
+```sh
+sortie validate --render session.stopped WORKFLOW.md
+```
+
+```text
+notifications[0].templates[session.stopped] slack full
+PROJ-123 is blocked: Waiting for a decision on the schema.
+
+notifications[0].templates[session.stopped] slack bare
+PROJ-123 is blocked
+```
+
+Slack shows `PROJ-123 is blocked: ` followed by the agent's reason, or just `PROJ-123 is blocked` when the agent wrote none. Sortie does not add the reason to a template's text, so a `session.stopped` template shows it only where it prints `agent_text` or includes `sortie.default`.
+
+To keep Sortie's text and add to it, write `{{ template "sortie.default" $ }}` where the built-in text should go, for example after a mention.
+
+### Check a change before it reloads
+
+`--render` prints what each template of the event sends, once with every value filled in (`full`) and once with every value empty or zero (`bare`). The values are samples, not data from a run, and nothing prints when the workflow has an error. Run `sortie validate` on the edited file to see the check's verdict. A running Sortie applies the same check when it reloads the saved file. A mistake is reported with its place in the text and the names on offer:
+
+```text
+error: config.notifications[0].templates[escalation.ci_failure][exhausted]: line 1, column 36, unknown name "failing_cnt"; names on offer are event, severity, issue, case, ref, attempts, failing_count, has_failing_checks, checks, failing_check_names, and run
+```
+
+The command exits `1`. On a reload, Sortie rejects a template that fails and keeps the previous configuration. For every rule, function, and variable of every event, see the [notification templates reference](/reference/notification-templates/). For the `--render` flag, see the [CLI reference](/reference/cli/).
+
 ## Get an escalation as a comment without a label
 
 Reactions label the issue by default when they hand it to a person. To get a comment instead, or as well, subscribe to the escalation event:
@@ -274,6 +354,7 @@ A finished migration prints no `deprecated` or `implicit` warnings from the list
 - `reactions.<kind>.escalation.deprecated`
 - `notifications.tracker_comment.implicit_auto_merge` and `notifications.tracker_comment.implicit_budget_hold`
 - `notifications[<i>].events.missing`
+- `notifications[<i>].templates[<event>].agent_text`, a `session.stopped` template that never shows the agent's reason
 
 Then trigger one real event, such as a session on a test issue, and check each destination. The run log shows `tracker comment posted` for the issue and a `notification delivery failed` warning, with the `event_type` and `destination`, for a send to any other kind that did not go through.
 
@@ -287,6 +368,10 @@ Then trigger one real event, such as a session on a test issue, and check each d
 
 **Slack, Telegram, Discord, or the webhook receives nothing.** For an entry that lists `agent.message`, check that the URL or token variable starts with `SORTIE_`; the tool server sees only variables with that prefix. Otherwise read the `notification delivery failed` warning, which names the destination.
 
+**A message still has Sortie's text.** The event has no entry under `templates`, or a case of it has none. A template that fails at send time also falls back to Sortie's text, and the run log shows one `notification template fell back to built-in text` warning for it, with the `destination` and `event_type`.
+
+**`sortie validate` rejects a template.** The error names the entry, the event, the line where the mistake has one, and the names on offer. Correct the name, or see the [template errors](/reference/notification-templates/#errors) for each rule.
+
 **A config edit did not apply.** Events Sortie produces use the new entries from the next poll tick. The agent's `notify_operator` messages use them from the next agent session. A reload that cannot build a destination is rejected, and the previous configuration stays in force.
 
 ## Related
@@ -294,4 +379,5 @@ Then trigger one real event, such as a session on a test issue, and check each d
 - [WORKFLOW.md reference: notifications](/reference/workflow-config/#notifications)
 - [Reactions reference: escalation actions](/reference/reactions/#escalation-actions)
 - [Agent extensions reference: stop statement](/reference/agent-extensions/#stop-statement)
+- [Notification templates reference](/reference/notification-templates/)
 - [What reaches a tracker comment](/concepts/security/#what-reaches-a-tracker-comment)

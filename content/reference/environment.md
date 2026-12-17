@@ -274,15 +274,15 @@ That inheritance belongs to a local launch. An agent Sortie starts on a remote h
 | `CLOUD_ML_REGION` | `claude-code` adapter (Google Vertex AI) | GCP region. Required when `CLAUDE_CODE_USE_VERTEX=1`. |
 | `ANTHROPIC_BASE_URL` | `claude-code` adapter (proxy) | Override the Anthropic API base URL. Use for LiteLLM, custom gateways, or corporate proxies. |
 | `CLAUDE_CODE_EFFORT_LEVEL` | `claude-code` adapter (optional) | Sets Claude Code's effort level. Ignored while [`claude-code.effort`](/reference/adapter-claude-code/#reasoning-effort) is set: Sortie then withholds it from every launch, local and remote. It keeps its effect while `effort` is unset. |
-| `COPILOT_GITHUB_TOKEN` | `copilot-cli` adapter; Copilot CLI on `agent-client-protocol` | GitHub token dedicated to Copilot CLI. Highest priority among the three token variables the CLI checks. |
-| `GH_TOKEN` | `copilot-cli` adapter; Copilot CLI on `agent-client-protocol` | GitHub token shared with the `gh` CLI. Second priority for Copilot CLI authentication. Also used by many GitHub tooling integrations. |
-| `GITHUB_TOKEN` | `copilot-cli` adapter; Copilot CLI on `agent-client-protocol` | GitHub token common in CI environments. Third priority for Copilot CLI authentication. |
-| `COPILOT_HOME` | `copilot-cli` adapter (optional) | Root directory the Copilot CLI writes its per-session state under. Default: `~/.copilot`. Sortie reads it too: the adapter resolves `<COPILOT_HOME>/session-state/<session id>/events.jsonl`, the [session-state journal](/reference/adapter-copilot/#session-state-journal) that settles a turn the [usage checkpoints](/reference/adapter-copilot/#usage-checkpoints) on the event stream leave open. An empty or unset value resolves to the default. On a remote launch the remote shell resolves the variable on the worker host; see [usage measurement over SSH](/reference/adapter-copilot/#usage-measurement-over-ssh). |
+| `COPILOT_GITHUB_TOKEN` | Copilot CLI on `agent-client-protocol` | GitHub token dedicated to Copilot CLI. Highest priority among the three token variables the CLI checks. |
+| `GH_TOKEN` | Copilot CLI on `agent-client-protocol` | GitHub token shared with the `gh` CLI. Second priority for Copilot CLI authentication. Also used by many GitHub tooling integrations. |
+| `GITHUB_TOKEN` | Copilot CLI on `agent-client-protocol` | GitHub token common in CI environments. Third priority for Copilot CLI authentication. |
+| `COPILOT_HOME` | Copilot CLI on `agent-client-protocol` (optional) | Root directory the Copilot CLI writes its per-session state under. Default: `~/.copilot`. Sortie reads it too: it resolves `<COPILOT_HOME>/session-state/<session id>/events.jsonl`, the session-state journal it measures a [Copilot CLI run's spend](/reference/agent-client-protocol-copilot/) from. An empty or unset value resolves to the default. On a remote launch the remote shell resolves the variable on the worker host. |
 | `CODEX_API_KEY` | `codex` adapter | OpenAI API key. Sortie reads it from its own environment and signs the app-server in with it over the adapter's protocol channel, on a local launch and a remote one alike, when the runtime reports no account of its own. A local subprocess also inherits the variable; a remote one never receives it. With the variable unset, the adapter falls back to whatever credentials the runtime already holds where it runs, such as `~/.codex/auth.json`. |
 
 **A missing `ANTHROPIC_API_KEY` is the most common `claude-code` deployment failure.** Sortie starts and polls the tracker normally, but every agent session fails at credential verification with an auth error. The Sortie logs show a worker exit with `exit_type=error`; the root cause is only visible in the agent's stderr output.
 
-**For `copilot-cli`, a missing GitHub token is the equivalent failure.** The Copilot CLI itself implements try-and-fallback across `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, and `GITHUB_TOKEN`; precedence matters only when multiple sources hold different valid tokens. Sortie itself reads the first of the three that is set in the agent's environment to request the account's [usage limits](/reference/adapter-copilot/#usage-limits) when a turn ends.
+**For Copilot CLI, a missing GitHub token is the equivalent failure.** The Copilot CLI itself implements try-and-fallback across `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, and `GITHUB_TOKEN`; precedence matters only when multiple sources hold different valid tokens. Sortie itself reads the first of the three that is set in the agent's environment to request the account's [usage limits](/reference/agent-client-protocol-copilot/) when a turn ends.
 
 Sortie runs no preflight of its own here: whether one of these variables resolves to a working credential is settled by the [credential-verification step](/reference/workflow-config/#credential-verification), which fails before any work starts when none of them does: with error kind `credential_unverified`, or with the [early exit report](/reference/errors/#early-exit-report) under `port_exit`, carrying the CLI's own message, when the CLI prints that message and exits.
 
@@ -295,19 +295,6 @@ Copilot CLI requires a **fine-grained personal access token** (prefix `github_pa
 **For `codex`, a missing `CODEX_API_KEY` produces the same pattern as Claude Code.** Sortie starts normally, but every agent session fails with an authentication error during the app-server initialization handshake. If `CODEX_API_KEY` is unset, the adapter attempts to use cached credentials from `~/.codex/auth.json`; if those are also absent or expired, the session fails to start with `response_error`.
 
 A remote session works the same way: the login travels as a protocol message over the SSH connection, so the key never enters the remote agent's environment and never needs to be present on the host.
-
-**For `opencode`, authentication is provider-specific and the adapter does not preflight it.** OpenCode resolves credentials from its own environment, auth store, project `.env`, or `opencode.json` provider config, while the Sortie adapter injects or overrides a small managed `OPENCODE_*` set on every `run` and usage-recovery subprocess. See the [OpenCode adapter reference](/reference/adapter-opencode/#managed-environment) for what each carries.
-
-| Variable | Purpose | Description |
-|---|---|---|
-| `OPENCODE_DISABLE_AUTOUPDATE` | Self-update | Sortie-managed runs force this to `true`. |
-| `OPENCODE_CONFIG_CONTENT` | Inline configuration | Set on every turn, carrying the permission policy (from `opencode.allowed_tools`, `opencode.denied_tools`, and, when `opencode.dangerously_skip_permissions` is `false`, the `external_directory` setting), sharing (always `"disabled"`), compaction (from `opencode.disable_autocompact`), and the switch that disables the title agent. The document carries the tool servers on a local turn and on a remote turn alike; a remote turn that delivers them sets the variable on the SSH session's standard input. |
-
-On a local launch the adapter removes an inherited `OPENCODE_AUTO_SHARE`, `OPENCODE_DISABLE_AUTOCOMPACT`, `OPENCODE_DISABLE_LSP_DOWNLOAD`, or `OPENCODE_PERMISSION` so an operator-side value never reaches OpenCode, and it replaces an inherited `OPENCODE_DISABLE_AUTOUPDATE` and `OPENCODE_CONFIG_CONTENT` with its own.
-
-In local mode the adapter injects only the managed `OPENCODE_*` values above; every provider credential, and any OpenCode config-discovery variable such as `OPENCODE_CONFIG`, comes from the parent environment or from OpenCode's own auth and config state, unmanaged by Sortie.
-
-A remote session receives `OPENCODE_DISABLE_AUTOUPDATE` and `OPENCODE_CONFIG_CONTENT`, plus the [tool delivery variables](#tool-delivery-variables) when it delivers tools, and nothing else of Sortie's own. The adapter strips nothing there and leaves the remote host's own variables, `OPENCODE_PERMISSION` included, as they are. The provider credentials your model selection needs must already exist on the remote host, or be named under [`worker.ssh_pass_env`](/reference/workflow-config/#environment-variables-carried-to-a-remote-agent).
 
 **For `agent-client-protocol`, Sortie manages no credential at all.** This kind names no default runtime, so there is no fixed variable to preflight or document here: whichever binary `agent.command` names reads its own credential from the inherited environment, exactly like every other agent adapter's subprocess. The [`agent-client-protocol.env`](/reference/adapter-agent-client-protocol/#env) setting adds variables to that environment on a local launch and on an SSH launch; a name it sets replaces the inherited variable of the same name.
 
@@ -322,12 +309,10 @@ Every agent kind declares the environment variables its runtime reads as the cre
 | Agent kind | Carried automatically on a remote launch |
 |---|---|
 | `claude-code` | `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` |
-| `copilot-cli` | `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN` |
 | `codex` | None. The login travels as a protocol message instead, so `CODEX_API_KEY` never reaches the remote agent's environment. |
-| `opencode` | None. Provider credentials are OpenCode's own to resolve. Sortie's managed `OPENCODE_DISABLE_AUTOUPDATE` and `OPENCODE_CONFIG_CONTENT` do reach a remote session, on the same delivery path but under neither worker field's control. |
-| `agent-client-protocol` | None. The kind names no default runtime, so it has no fixed credential to declare. The entries of [`agent-client-protocol.env`](/reference/adapter-agent-client-protocol/#env) are carried, and `worker.ssh_pass_env` carries any other name. |
+| `agent-client-protocol` | None. The kind names no default runtime, so it has no fixed credential to declare. The entries of [`agent-client-protocol.env`](/reference/adapter-agent-client-protocol/#env) are carried, and `worker.ssh_pass_env` carries any other name. A workflow [converted](/reference/workflow-config/#converted-agent-kinds) from `copilot-cli` also carries `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, and `GITHUB_TOKEN`, unless `agent-client-protocol` is already its default kind. |
 
-A variable carried this way overrides the value or login the remote host already holds. If Sortie's own environment sets one of these names for an unrelated purpose, `GITHUB_TOKEN` for the tracker while your `copilot-cli` hosts sign in on their own, name it under [`worker.ssh_disallow_pass_env`](/reference/workflow-config/#environment-variables-carried-to-a-remote-agent) to keep the host's login in effect.
+A variable carried this way overrides the value or login the remote host already holds. If Sortie's own environment sets one of these names for an unrelated purpose, `GITHUB_TOKEN` for the tracker while the hosts of a converted `copilot-cli` workflow sign in on their own, name it under [`worker.ssh_disallow_pass_env`](/reference/workflow-config/#environment-variables-carried-to-a-remote-agent) to keep the host's login in effect.
 
 Anything else a remote agent needs from Sortie's environment, a provider key for OpenCode, a registry token a hook cannot supply, goes in [`worker.ssh_pass_env`](/reference/workflow-config/#environment-variables-carried-to-a-remote-agent) by name. Both fields take names and never values, and neither affects a local launch. For the precedence rules, the skipped-value warnings, and the remote host's `dd` requirement, see that section.
 
@@ -551,8 +536,8 @@ Sortie sets these in the environment of a runtime so that a configuration names 
 
 | Variable | Set for | Value |
 |---|---|---|
-| `SORTIE_MCP_HEADER_<n>` | `claude-code`, `copilot-cli`, `codex`, `opencode`, on a local launch and on an SSH launch | The value of one HTTP header of a server from `mcp_config`. `<n>` counts from 1 in byte order of server name, then header name. The configuration refers to the variable in place of the value. |
-| `SORTIE_TOOL_SERVER_BEARER` | The `sortie mcp-server --http` process, and on an SSH launch the `claude-code`, `copilot-cli`, `codex`, and `opencode` runtimes | The per-session bearer token for Sortie's HTTP tool server. The server refuses an HTTP request that does not present it. |
+| `SORTIE_MCP_HEADER_<n>` | `claude-code`, `codex`, on a local launch and on an SSH launch | The value of one HTTP header of a server from `mcp_config`. `<n>` counts from 1 in byte order of server name, then header name. The configuration refers to the variable in place of the value. |
+| `SORTIE_TOOL_SERVER_BEARER` | The `sortie mcp-server --http` process, and on an SSH launch the `claude-code` and `codex` runtimes | The per-session bearer token for Sortie's HTTP tool server. The server refuses an HTTP request that does not present it. |
 
 The `agent-client-protocol` kind sets neither variable on the runtime, because the protocol has no reference form: it sends header values and the bearer inside the `session/new` request. On an SSH launch the variables travel on the SSH session's standard input, never in an argument. The bearer is masked in Sortie's log, run history, and dashboard while its session lives.
 

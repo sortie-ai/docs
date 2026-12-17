@@ -172,7 +172,7 @@ Everything above `agent:` matches the Copilot walkthrough. The highlighted lines
 | `--skip-trust` | Trusts the checked-out workspace for this session. In a folder it does not trust, Gemini silently drops Sortie's tool servers and stops auto-approving tools. |
 | `--approval-mode yolo` | Auto-approves every tool Gemini runs, its shell included. Without it, Sortie declines each approval request and the call never runs. |
 
-The file pins no model, so Gemini uses its own default. There is no `model:` field on this kind; you would pin one by adding `--model <id>` to the same string, as the [Gemini CLI runtime reference](/reference/agent-client-protocol-gemini/#installation-and-configuration) describes.
+The file pins no model, so Gemini uses its own default. `agent-client-protocol.model` selects no model on Gemini; you would pin one by adding `--model <id>` to the same string, as the [Gemini CLI runtime reference](/reference/agent-client-protocol-gemini/#installation-and-configuration) describes.
 
 ### Before you run it: what `--approval-mode yolo` allows
 

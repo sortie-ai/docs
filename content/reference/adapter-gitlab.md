@@ -496,7 +496,7 @@ The `gitlab` kind also provides an SCM adapter and a CI status provider, so a Gi
 
 Both roles take `api_key` and `endpoint` from a top-level `gitlab:` block ([adapter pass-through configuration](/reference/workflow-config/#adapter-pass-through-configuration)), falling back to the `tracker` block's values for any key that block omits when `tracker.kind` is also `gitlab`. `endpoint` behaves exactly as it does for the tracker, defaulting to `https://gitlab.com` and taking the instance root rather than the API path.
 
-The CI status provider also requires `project`; the SCM adapter ignores it, because owner and repo arrive with each call. Neither role makes a network call when the adapter is built.
+Neither role reads `project`, because owner and repo arrive with each call; a `project` key in the `gitlab:` block is ignored. Neither role makes a network call when the adapter is built.
 
 ### SCM read operations
 
@@ -518,14 +518,17 @@ The reviewers, notes, and label-event routes all paginate through the same `Link
 
 ### Mergeability
 
-GitLab exposes mergeability as a single `detailed_merge_status` string rather than GitHub's `mergeable_state` enum. The adapter maps four values and treats everything else as blocked:
+GitLab exposes mergeability as a single `detailed_merge_status` string rather than GitHub's `mergeable_state` enum. The adapter maps the values below and treats everything else as blocked. The same merge request read carries a `has_conflicts` boolean, which the adapter consults only for the statuses in the first row:
 
 | `detailed_merge_status` | Mergeability |
 |---|---|
+| `locked_paths`, `need_rebase`, `not_approved`, or `security_policy_pipeline_check`, with `has_conflicts` true | Dirty |
 | `mergeable` | Clean |
 | `conflict` | Dirty |
 | `unchecked`, `checking`, `preparing`, `approvals_syncing` | Unknown |
-| Any other value, including one the adapter does not recognize | Blocked, logged at WARN when unrecognized |
+| Any other value, including one the adapter does not recognize, and the first row's statuses when `has_conflicts` is false | Blocked, logged at WARN when unrecognized |
+
+GitLab reports only the first failing check as `detailed_merge_status`, so a merge request that conflicts can carry one of the first row's statuses instead of `conflict`. The adapter relies on `has_conflicts` to see the conflict behind them, and maps the merge request to Dirty, which starts the [`merge_conflicts`](/reference/reactions/#reactionsmerge_conflicts) reaction. It ignores `has_conflicts` for every other status, because GitLab also sets it for a missing source branch and for a merge request without commits, and only behind those statuses does the adapter know the source branch exists and holds commits.
 
 The adapter never reports [`unstable`](/reference/reactions/#normalized-mergeability-states). A pipeline whose only failing job carries `allow_failure: true` reports `success`, so its merge request reports `mergeable` and maps to clean; the warning survives only in the pipeline's own detailed status, which no merge read consults.
 
@@ -605,7 +608,7 @@ The platform's own mergeability check is not a backstop here: a merge request wi
 
 ### CI status provider
 
-The CI status provider drives the [`ci_failure` reaction](/reference/reactions/#reactionsci_failure). Reading a ref's CI status resolves the given ref to a commit SHA and the pipeline GitLab reports as that commit's current one, then reads that pipeline's commit-status list to exhaustion and normalizes each entry to a check run. A commit with no pipeline yields an empty check-run list and a pending result, the same convention the GitHub and Gitea providers use.
+The CI status provider drives the [`ci_failure` reaction](/reference/reactions/#reactionsci_failure). Reading a ref's CI status resolves the given ref to a commit SHA and the pipeline GitLab reports as that commit's current one, then reads that pipeline's commit-status list to exhaustion and normalizes each entry to a check run. A commit with no pipeline yields an empty check-run list and a pending result, the same convention the GitHub and Gitea providers use. The read targets the project named by the pull request's `owner` and `repo`, built [the same way as the SCM routes](#scm-read-operations), so it works when issues are tracked in a different project.
 
 The commit-status read scopes to one pipeline twice: on the wire, through the `pipeline_id` query parameter, and again after decoding, by discarding any entry whose own `pipeline_id` differs, across every page the read walks. The second check is what keeps the scope correct against a deployment that ignores the query parameter, whether the mismatched entries land on the first page or a later one.
 

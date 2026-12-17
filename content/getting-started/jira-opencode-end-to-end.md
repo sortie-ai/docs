@@ -187,7 +187,7 @@ The block carries these settings:
 
 - `permissions: approve-all` approves every tool call OpenCode asks about. Without it, Sortie refuses the request, because nobody is there to answer, and the turn fails. A tool that OpenCode's own rules deny stays denied.
 - `env` hands OpenCode its environment. `OPENCODE_DISABLE_AUTOUPDATE` stops it from updating itself in the middle of a run. `OPENCODE_CONFIG_CONTENT` is OpenCode's own configuration document as a JSON string: its `model` member selects the model, and `"share":"disabled"` keeps sessions private.
-- `model` repeats the model id for Sortie, which uses it to scope a usage-limit hold. Keep the two ids identical.
+- `model` repeats the model id for Sortie, which sets it on OpenCode's model option when each session opens and uses it to scope a usage-limit hold. Keep the two ids identical.
 
 OpenCode rolls provider selection into the model string: `anthropic/claude-sonnet-4-5` means "use Anthropic, then use that model." Swap in any provider and model pair OpenCode lists in its [provider docs](https://opencode.ai/docs/providers/), and check the id for typos. OpenCode runs its default model when it cannot resolve an id, and prints nothing to say so.
 

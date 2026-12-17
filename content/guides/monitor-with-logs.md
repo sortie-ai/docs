@@ -193,8 +193,6 @@ time=2026-03-26T14:31:46.010+00:00 level=INFO msg="agent session id accepted" is
 
 The `session_id` field on this line, like on every other line for the run, still names the id from `agent session started`: it identifies the run in the logs and never changes, so the recipes below keep working against it. `accepted_session_id` is the new value, and it is what the run's tracker comment, its operator notifications, and a continuation retry's resume attempt carry from this point on.
 
-Copilot CLI's adapter is one example: it captures the session id from each turn's own result and reports it back as that turn's session id, so a runtime-side change can reach Sortie this way.
-
 On the `agent-client-protocol` kind, the runtime's handshake decides how the session's token usage is read. Sortie logs the name and version the runtime reported once the session id is known:
 
 ```

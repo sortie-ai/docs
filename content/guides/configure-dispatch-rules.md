@@ -222,7 +222,7 @@ Two overlay behaviors matter when you build on this example:
 - A key you write in a rule replaces the inherited value whole. A list such as `allowed_tools` is replaced, not extended.
 - `null` removes an inherited key, so the agent kind falls back to its own default. Suppose the top-level block sets `effort: medium` and a rule sets only a cheaper `model`. The rule would ask the cheaper model for a level chosen for another one, and `sortie validate` warns with `agent.effort.inherited`. Write `effort: null` in the rule to clear the level, or write the level the cheaper model should use.
 
-A rule that sends issues to a different agent kind carries that kind's whole block. With `agent: opencode` in a rule and an `opencode:` block under it, you need no top-level `opencode:` block.
+A rule that sends issues to a different agent kind carries that kind's whole block. With `agent: codex` in a rule and a `codex:` block under it, you need no top-level `codex:` block.
 
 The agent budgets and timeouts, such as `agent.max_tokens` and `agent.turn_timeout_ms`, stay workflow-wide and are not rule settings. See the [`dispatch` reference](/reference/workflow-config/#rule-settings-blocks) for the keys a rule's block cannot write.
 
@@ -237,6 +237,33 @@ Sortie reads a rule's settings, like the top-level ones, at the start of every a
 An attempt whose settings fail validation does not start a session. A retry is scheduled again with backoff, and the first dispatch of an issue is skipped until you fix the file.
 
 A resumed session keeps its session identifier when the model or level changes, and the new settings go with it.
+
+### Change the model and the launch switches on a protocol runtime
+
+When `agent-client-protocol` is the default kind, a rule can give an issue its own model and its own launch switches without routing to another kind. A rule cannot write `agent.command`, so the switches that differ go in `agent-client-protocol.args`, which a rule's block replaces whole:
+
+```yaml
+agent:
+  kind: agent-client-protocol
+  command: copilot --acp --allow-all-tools
+
+agent-client-protocol:
+  model: <default-model-id>
+  args: [--model, <default-model-id>]
+
+dispatch:
+  rules:
+    - name: hard
+      match:
+        labels: ["hard"]
+      agent-client-protocol:
+        model: <strong-model-id>
+        args: [--model, <strong-model-id>, --deny-tool, "shell(git push)"]
+```
+
+An issue labeled `hard` launches `copilot --acp --allow-all-tools --model <strong-model-id> --deny-tool "shell(git push)"`. The rule restates `--model` because its `args` list replaces the top-level list, and `[]` clears the inherited list. Each element is one argument, so the rule's `shell(git push)` needs no quoting. A switch every rule shares, such as `--allow-all-tools`, can stay in `agent.command`.
+
+`model` is the runtime's model id. Sortie sets it on the session's model option each time a session opens, and a model the session does not offer fails the session start. A runtime that lists no model option starts with one warning and runs the model its launch selects, which is why the example pairs `model` with the runtime's own switch. See [`model`](/reference/adapter-agent-client-protocol/#model) and [`args`](/reference/adapter-agent-client-protocol/#args) for the failure cases and the argument rules.
 
 ## Route by issue title
 

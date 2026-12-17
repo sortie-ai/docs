@@ -204,9 +204,9 @@ Two credentials are in play, and they do different jobs. `SORTIE_GITEA_TOKEN` au
 
 OpenCode takes that configuration as a JSON document, and `OPENCODE_CONFIG_CONTENT` in `agent-client-protocol.env` is how the workflow hands it over. For a fully self-hosted stack, the document declares a custom provider named `local` that carries the `baseURL` of your local endpoint, and a `model` member that selects `local/your-model`, meaning "the `local` provider, then that model". The [OpenCode provider docs](https://opencode.ai/docs/providers/) cover the provider schema. No cloud model API key is involved, and the model that writes your code runs on hardware you control.
 
-`agent-client-protocol.model` repeats the same id. Sortie does not pass it to OpenCode; it names the model that a usage-limit hold applies to. Check that the id in both places matches the one your server lists, because OpenCode runs its default model when it cannot resolve an id, and prints nothing to say so.
+`agent-client-protocol.model` repeats the same id. Sortie sets it on OpenCode's model option when each session opens, and it names the model that a usage-limit hold applies to. Check that the id in both places matches the one your server lists, because OpenCode runs its default model when it cannot resolve the id in the document, and prints nothing to say so.
 
-The other two entries keep the run self-contained. `OPENCODE_DISABLE_AUTOUPDATE` stops OpenCode from updating itself mid-session, and `"share": "disabled"` turns off OpenCode's session sharing. For every setting and how each maps from older configurations, see the [guide to running OpenCode in ACP mode](/guides/run-opencode-in-acp-mode/).
+The other two entries keep the run self-contained. `OPENCODE_DISABLE_AUTOUPDATE` stops OpenCode from updating itself mid-session, and `"share": "disabled"` turns off OpenCode's session sharing. For the other settings the route takes, see [where each setting goes](/reference/agent-client-protocol-opencode/#where-each-setting-goes) in the OpenCode reference.
 
 #### Inner turn budget
 
@@ -338,5 +338,5 @@ This is the same OpenCode loop that powers the [Jira + OpenCode tutorial](/getti
 - [Monitor with Prometheus](/guides/monitor-with-prometheus/): collect token usage, session counts, and retry rates as time-series metrics
 - [Gitea adapter reference](/reference/adapter-gitea/): the tracker field contract, label-driven state model, and error mapping
 - [OpenCode on the Agent Client Protocol](/reference/agent-client-protocol-opencode/): launch command, where each setting goes, credentials, and limitations
-- [How to run OpenCode in ACP mode](/guides/run-opencode-in-acp-mode/): every setting of the route and how to convert an older configuration
+- [How to run OpenCode in ACP mode](/guides/run-opencode-in-acp-mode/): the launch command, the credential on remote workers, and a check of the first run
 - [Scale agents with SSH](/guides/scale-agents-with-ssh/): distribute sessions across remote machines for larger deployments

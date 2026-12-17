@@ -258,7 +258,7 @@ Once your agents open merge requests, the same `gitlab` kind reacts to them: a r
 
 The mechanics are provider-agnostic and live elsewhere: [how to set up PR reactions](/guides/setup-pr-reactions/) covers the shared machinery, including the `.sortie/scm.json` metadata your hook writes, and the [reactions reference](/reference/reactions/) documents every kind, field, and default. This section is the GitLab-specific wiring.
 
-Activate a reaction kind by giving it `provider: gitlab`. Every active SCM reaction in one workflow must name the same provider. Because the tracker is already `kind: gitlab`, the reactions reuse the tracker's `endpoint`, `api_key`, and `project`, so you repeat no credentials; to point them at a different instance or project, set overrides in a top-level `gitlab:` block ([adapter pass-through configuration](/reference/workflow-config/#adapter-pass-through-configuration)).
+Activate a reaction kind by giving it `provider: gitlab`. Every active SCM reaction in one workflow must name the same provider. Because the tracker is already `kind: gitlab`, the reactions reuse the tracker's `endpoint` and `api_key`, so you repeat no credentials; to point them at a different instance, set overrides in a top-level `gitlab:` block ([adapter pass-through configuration](/reference/workflow-config/#adapter-pass-through-configuration)).
 
 ```yaml
 reactions:
@@ -280,7 +280,7 @@ reactions:
     delete_branch: true     # remove the source branch after the merge
 ```
 
-The `owner` and `repo` your hook writes to `.sortie/scm.json` are joined with a slash and encoded once, so together they must reconstruct the project's full namespace path. For a project nested in subgroups, either `owner: platform/backend` with `repo: api-gateway` or `owner: platform` with `repo: backend/api-gateway` resolves; `owner: platform` with `repo: api-gateway` does not, and returns 404. Write both halves unencoded.
+The `owner` and `repo` your hook writes to `.sortie/scm.json` are joined with a slash and encoded once, so together they must reconstruct the project's full namespace path. For a project nested in subgroups, either `owner: platform/backend` with `repo: api-gateway` or `owner: platform` with `repo: backend/api-gateway` resolves; `owner: platform` with `repo: api-gateway` does not, and returns 404, for the pipeline read behind `ci_failure` as much as for the merge request reads. Write both halves unencoded.
 
 `bot_usernames` is optional here, unlike on Gitea. GitLab carries a bot marker on a user's own record, and Sortie resolves it once per comment author and caches the answer, so an account the platform marks as a bot routes to `bot_review` without appearing in any list. Name a review tool in the list when it comments under a regular user account.
 

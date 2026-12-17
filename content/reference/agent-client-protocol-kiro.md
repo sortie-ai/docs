@@ -24,9 +24,11 @@ agent:
 
 The `acp` subcommand does not appear in `kiro-cli --help`. It is listed under `kiro-cli --help-all` only, which is worth knowing before concluding a build does not carry it.
 
-This kind has no model configuration key. The sample pins no model, so an unpinned run resolves whatever the credential defaults to, and a qualification measurement taken against one pinned model does not transfer to another.
+The sample pins no model, so an unpinned run resolves whatever the credential defaults to, and a qualification measurement taken against one pinned model does not transfer to another.
 
-`--model <id>` on the `acp` entry point takes effect, setting the model for the session the run starts. To pin one, add `--model <id>` to `agent.command`, and read the account's own model set off `kiro-cli chat --list-models -f json`, which the runtime serves from the account's own backend rather than from the binary. A pinned model also lets the [credential-verification request](/reference/adapter-agent-client-protocol/#the-credential-verification-request) run under an agent with no tools; without `--model`, that request carries Kiro CLI's full context.
+`--model <id>` on the `acp` entry point takes effect, setting the model for the session the run starts. To pin one, add `--model <id>` to `agent-client-protocol.args` or `agent.command`, and read the account's own model set off `kiro-cli chat --list-models -f json`, which the runtime serves from the account's own backend rather than from the binary. A pinned model also lets the [credential-verification request](/reference/adapter-agent-client-protocol/#the-credential-verification-request) run under an agent with no tools; without `--model` in either place, that request carries Kiro CLI's full context.
+
+The default engine lists its models only in a member Sortie does not read, so [`agent-client-protocol.model`](/reference/workflow-config/#agent-client-protocol) selects nothing there. The key draws one warning, `model not applied by the agent`, and scopes a usage-limit hold. Under `--agent-engine v3` the session lists a model option, which `model` sets each time a session opens.
 
 ---
 

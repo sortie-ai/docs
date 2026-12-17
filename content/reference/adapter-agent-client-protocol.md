@@ -8,7 +8,7 @@ url: /reference/adapter-agent-client-protocol/
 ---
 The Agent Client Protocol adapter connects Sortie to any runtime that speaks the [Agent Client Protocol](https://agentclientprotocol.com/), a newline-delimited JSON-RPC 2.0 protocol several coding-agent CLIs implement. It launches the runtime named by `agent.command` as a persistent subprocess, local or over SSH, performs an `initialize` handshake, and drives a session that survives across turns. Registered under kind `"agent-client-protocol"`.
 
-Unlike every other agent kind, this one names no default runtime. `claude-code` launches `claude` and `copilot-cli` launches `copilot` unless `agent.command` names another program; this kind launches whatever `agent.command` names, together with the flag or subcommand that puts that binary into protocol mode.
+Unlike every other agent kind, this one names no default runtime. `claude-code` launches `claude` and `codex` launches `codex app-server` unless `agent.command` names another program; this kind launches whatever `agent.command` names, together with the flag or subcommand that puts that binary into protocol mode.
 
 One operator build of this adapter can therefore drive several different vendor runtimes, and this page describes only what the protocol and the adapter guarantee across all of them. What one specific runtime does with a capability the protocol leaves optional, and the launch switches that runtime needs, are covered on that runtime's own page. These runtimes have one:
 
@@ -57,12 +57,13 @@ agent:
 
 ### `agent-client-protocol` extension section
 
-The block holds the settings Sortie reads itself. Every other setting a specific runtime needs, such as a model flag or a trust switch, is part of `agent.command` or of the runtime's own configuration, because those settings are the runtime's own and this kind has no runtime-specific schema.
+The block holds the settings Sortie reads itself. Every other setting a specific runtime needs, such as a trust switch, is part of `agent.command`, of [`args`](#args), or of the runtime's own configuration, because those settings are the runtime's own and this kind has no runtime-specific schema.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `mcp_config` | string | _(none)_ | Path to an operator-supplied MCP server configuration file, resolved relative to the WORKFLOW.md directory when not absolute. Its servers are merged into the generated configuration; the adapter re-expresses the merged result on `session/new`. See [MCP](#mcp). |
-| `model` | string | _(none)_ | The model a usage-limit refusal is attributed to: where each usage window meters one model, only the windows of this model, and the windows that name no model, set the refusal's reset. It does not select the runtime's model, which `agent.command` or the runtime's own configuration does. A value that is not a string reads as absent. |
+| `model` | string | _(none)_ | The runtime's model id, set when each session opens. See [`model`](#model). It also names the model a usage-limit refusal is attributed to: where each usage window meters one model, only the windows of this model, and the windows that name no model, set the refusal's reset. A value that is not a string reads as absent. |
+| `args` | list of strings | _(none)_ | Arguments appended after `agent.command` on every launch. See [`args`](#args). |
 | `env` | map of string to string | _(none)_ | Environment variables set for the runtime on every launch. See [`env`](#env). |
 | `permissions` | string | `deny-all` | How Sortie answers a permission request. See [`permissions`](#permissions). |
 | `effort` | string | _(none)_ | The runtime's own reasoning level name, set when each session opens. See [`effort`](#effort). |
@@ -79,7 +80,48 @@ agent-client-protocol:
     agent: reviewer
 ```
 
-Sortie reads `mcp_config`, `model`, `env`, `permissions`, `effort`, and `config_options` from the block. A `variant` key has no effect: it draws the `agent-client-protocol.variant.not_read` warning, and the reasoning level is written as `effort`. A dispatch rule's settings block replaces each of these keys whole; a map is replaced, never merged, so a rule that writes `env` or `config_options` restates every entry it keeps. See [rule settings blocks](/reference/workflow-config/#rule-settings-blocks).
+Sortie reads `mcp_config`, `model`, `args`, `env`, `permissions`, `effort`, and `config_options` from the block. A dispatch rule's settings block replaces each of these keys whole; a map or a list is replaced, never merged, so a rule that writes `env`, `config_options`, or `args` restates every entry it keeps. See [rule settings blocks](/reference/workflow-config/#rule-settings-blocks).
+
+### `model`
+
+The runtime's own model id, delivered exactly as written: Sortie does not trim it, change its case, or check it against a list. An absent key, a YAML null, an empty string, and a value that is not a string set nothing.
+
+Sortie sets the model once when each session opens, new, continued, or credential-verification, before the first prompt. It sets the model after the [`config_options`](#config_options) entries, because a named agent an entry selects can carry a model of its own and the configured model is the one that runs, and before [`effort`](#effort), because a model change can change the levels the session offers. The target is the first select option the runtime lists under the protocol's `model` category, whatever its id. Sortie sends one request, and only when that option offers the exact id.
+
+Unlike `effort` and a `config_options` entry, a model that does not take effect fails the session start, because a run on another model misstates its cost and the model a usage-limit hold names. The error carries what happened:
+
+| Condition | Error kind | Message |
+|---|---|---|
+| The option does not offer the id. Sortie sends no request. | `response_error` | `agent-client-protocol.model "<model>" is not offered by the agent's model option "<option id>", which offers <values>` |
+| The runtime answered the request with an error. | `response_error` | `agent-client-protocol.model "<model>" was refused by the agent with error <code>: <runtime text>` |
+| The runtime did not answer within [`read_timeout_ms`](#agent-section). | `response_timeout` | `agent-client-protocol.model "<model>" got no answer from the agent within <ms> ms` |
+| The runtime answered but reports another model as current. | `response_error` | `agent-client-protocol.model "<model>" was not applied, because the agent reports "<current>" as its current model` |
+| The runtime's answer lists no model option, or lists it with no current value. | `response_error` | `agent-client-protocol.model "<model>" was not applied, because the agent's answer lists no current model` |
+
+A long list of offered values is truncated in the message. A lost connection fails the start as it fails any start request.
+
+A session that lists no select option under the `model` category starts and runs the model its launch selects. Sortie logs one warning, `model not applied by the agent`, with `agent_kind`, `model`, and `reason` set to `no_option`. A runtime that takes a model switch on its command line selects the model through [`args`](#args) in that case.
+
+A continued session with no `model` runs the model its runtime holds, which an earlier session may have set. When the runtime lists a model option with a current value, Sortie's log carries `continued session keeps the agent's model` with `agent_kind`, `option`, and `current` when the session opens.
+
+The same value names the model whose new sessions a [usage-limit hold](#usage-limits) stops.
+
+### `args`
+
+A list of strings Sortie appends after `agent.command` on every launch: local, over SSH, and for the [credential-verification](/reference/workflow-config/#credential-verification) session. An absent key, a YAML null, and an empty list add nothing. A dispatch rule cannot write `agent.command`, so `args` is how a rule changes the switches of a launch.
+
+- Each element is one argument, taken as written. Sortie does not split it, expand `~`, or resolve a `$VAR` reference, so a value that holds a space or a `$` arrives intact. An element is never empty.
+- A local launch runs the command's words, then each element. On a credential-verification session the switches Sortie adds for the runtime follow; see [the credential-verification request](#the-credential-verification-request).
+- Over SSH each element reaches the remote shell as one word, whether `agent.command` is a string or a list.
+- An element counts as part of the command line when Sortie decides whether a launch already sets a switch, for the credential-verification request.
+- Sortie does not treat an element as a credential. A secret reaches the runtime through [`env`](#env), not through an argument.
+
+A dispatch rule's `args` replaces the inherited list whole, and `[]` clears it, so a rule that changes one switch restates every element it keeps.
+
+```yaml
+agent-client-protocol:
+  args: ["--model", "<model id>"]
+```
 
 ### `env`
 
@@ -125,10 +167,10 @@ The session then runs at the level the runtime reports. A lost connection fails 
 
 A mapping of the runtime's session option ids to value ids, for settings that only a session option carries. Each key is an option id as the runtime lists it, each value is one of that option's value ids, and Sortie matches both exactly and holds no table of runtimes. An absent key, a YAML null, and an empty mapping set nothing. Copilot CLI's `agent` option, which selects a named agent, is an example: `agent: <name>`.
 
-Sortie sets the entries when each session opens, new, continued, or credential-verification, after the session is created and before `effort` and the first prompt.
+Sortie sets the entries when each session opens, new, continued, or credential-verification, after the session is created and before `model`, `effort`, and the first prompt.
 
 - Entries are set in the order the runtime lists its options. Each answer's option list is the one the next entry is checked against, so an option that appears only after another is set can be named.
-- An entry never reaches an option the runtime lists under the `model` or `thought_level` category; the level goes in `effort`.
+- An entry never reaches an option the runtime lists under the `model` or `thought_level` category; the model goes in `model` and the level in `effort`.
 - Only select options are set.
 - An option no entry names keeps the value its runtime holds, which on a continued session can be a value an earlier session set. Removing an entry does not reset its option; to return an option to its default, set the entry to the option's default value. When a continued session holds a value for an option of a runtime-specific category (a category name that begins with an underscore) that no entry names, Sortie's log names the option and its value when the session opens.
 - A credential-verification session sets the entries too, in the same order.
@@ -147,7 +189,7 @@ The session then runs at the value the runtime reports. A lost connection fails 
 
 ### Settings refused at session start
 
-A malformed value under `mcp_config`, `env`, `permissions`, `effort`, or `config_options` fails the session start with the [`agent_not_found`](/reference/errors/#agent-errors) error kind and the text `sortie validate` reports for it; see [validate-time checks](#validate-time-checks).
+A malformed value under `mcp_config`, `args`, `env`, `permissions`, `effort`, or `config_options` fails the session start with the [`agent_not_found`](/reference/errors/#agent-errors) error kind and the text `sortie validate` reports for it; see [validate-time checks](#validate-time-checks).
 
 ---
 
@@ -161,21 +203,17 @@ When `agent.kind` is `agent-client-protocol`, the [`sortie validate`](/reference
 |---|---|---|
 | `agent-client-protocol.mcp_config.wrong_type` | `mcp_config` is present with a YAML type other than a string | Names the key and the type found. |
 | `agent-client-protocol.effort.wrong_type` | `effort` is present with a YAML type other than a string | Names the key and the type found. |
+| `agent-client-protocol.args.wrong_type` | `args` is not a list, or an element is not a string. The first fault in element order is reported. | Names the key (`args` or `args[<i>]`), the type wanted, and the type found. |
+| `agent-client-protocol.args.empty_element` | An element of `args` is an empty string. | `args[<i>]: must not be empty` |
 | `agent-client-protocol.env.wrong_type` | `env` is not a mapping, or an entry's value is not a string | Names the key (`env` or `env.<name>`), the type wanted, and the type found. |
 | `agent-client-protocol.env.invalid_name` | An `env` name is not a valid environment variable name, or is the name the SSH carrier reserves. The first offending name in ascending order is reported. | `env: "<name>" is not a usable environment variable name` |
 | `agent-client-protocol.permissions.wrong_type` | `permissions` is present with a YAML type other than a string | Names the key and the type found. |
 | `agent-client-protocol.permissions.invalid_value` | `permissions` is a string other than `deny-all` or `approve-all` | `permissions: accepted values are "deny-all" and "approve-all"` |
 | `agent-client-protocol.config_options.wrong_type` | `config_options` is not a mapping, or an entry's value is not a string | `agent-client-protocol.config_options must be a mapping of session option ids to values`, or `agent-client-protocol.config_options.<id> must be a string` |
 
-### Warnings
-
-| Check | Condition | Message |
-|---|---|---|
-| `agent-client-protocol.variant.not_read` | `variant` is present and not null | `agent-client-protocol.variant has no effect: this kind reads the reasoning level from agent-client-protocol.effort` |
-
 Building the adapter reports the same fault with the same message, so the two paths can never disagree.
 
-This kind declares no check that would leave the runtime waiting for a person: unlike `codex.approval_policy` or `claude-code.permission_mode`, no value of a key here puts the runtime into an interactive posture, because whatever posture the runtime takes is spelled inside `agent.command` or the runtime's own configuration. `permissions` chooses how Sortie answers a request the runtime raises anyway; see [permission handling](#permission-handling).
+This kind declares no check that would leave the runtime waiting for a person: unlike `codex.approval_policy` or `claude-code.permission_mode`, no value of a key here puts the runtime into an interactive posture, because whatever posture the runtime takes is spelled inside `agent.command`, `args`, or the runtime's own configuration. `permissions` chooses how Sortie answers a request the runtime raises anyway; see [permission handling](#permission-handling).
 
 ---
 
@@ -192,7 +230,7 @@ Launches the subprocess, performs the `initialize` handshake, and creates or con
 5. Renders the MCP servers into the wire format `session/new` (or a continuation call) will carry. When the handshake's `mcpCapabilities.http` is `true`, Sortie's own server is an HTTP entry, served from the orchestrator host. Otherwise any HTTP server is omitted. A stdio server is never withheld by this step on a local launch; the protocol allows omitting a server type, not the whole channel.
 6. Resolves the session: `session/new` alone when no session ID from a previous run is supplied, or the handshake advertises no continuation method; otherwise the advertised route, confirmed and falling back to `session/new` within this same call when not confirmed. See [session resume mechanism](#session-resume-mechanism).
 7. Records the identifier to end through the protocol later, only when the handshake advertised a teardown method: a [credential-verification](/reference/workflow-config/#credential-verification) session records `session/delete` when the handshake advertises `sessionCapabilities.delete`, falling back to `session/close` when only that is advertised; every other session records `session/close` when advertised and nothing otherwise. See [session close](#session-close).
-8. Sets the `config_options` entries and then `effort`, before the session's first prompt, in a new, a continued, and a credential-verification session alike; see [`config_options`](#config_options) and [`effort`](#effort). A value that does not take effect draws a warning and the session goes on.
+8. Sets the `config_options` entries, then `model`, then `effort`, before the session's first prompt, in a new, a continued, and a credential-verification session alike; see [`config_options`](#config_options), [`model`](#model), and [`effort`](#effort). An entry or a level that does not take effect draws a warning and the session goes on. A model that does not take effect fails the start.
 9. The session records the identifier the runtime actually created as its session ID, and the subprocess PID as the agent's process ID.
 
 **Errors:**
@@ -201,7 +239,8 @@ Launches the subprocess, performs the `initialize` handshake, and creates or con
 |---|---|
 | Empty or non-existent workspace path | `invalid_workspace_cwd` |
 | Workspace path is not a directory | `invalid_workspace_cwd` |
-| A malformed `mcp_config`, `env`, `permissions`, `effort`, or `config_options` value; see [validate-time checks](#validate-time-checks) | `agent_not_found` |
+| A malformed `mcp_config`, `args`, `env`, `permissions`, `effort`, or `config_options` value; see [validate-time checks](#validate-time-checks) | `agent_not_found` |
+| A configured `model` the session does not confirm; see [`model`](#model) | `response_error`, or `response_timeout` when the runtime gives no answer |
 | Agent command is empty | `agent_not_found` |
 | Local runtime binary not found in `PATH` | `agent_not_found` |
 | SSH binary not found (SSH mode) | `agent_not_found` |
@@ -275,7 +314,7 @@ The Agent Client Protocol declares eleven `session/update` notification variants
 | `agent_thought_chunk` | `other_message` with an empty message |
 | `user_message_chunk` | No event. This variant exists only as replay evidence for session continuation; the adapter observes it directly rather than through a normalized event. It ends the agent message being accumulated. |
 | `tool_call` | No event yet; the call is recorded internally, keyed by its own identifier, until its terminal update arrives. |
-| `tool_call_update`, status `completed` or `failed` | `tool_result`, carrying the tool name, the duration between the call's begin and end, the error flag set when the status is `failed`, and the update's own `title` as the message, truncated to 500 runes and empty when the update carries none. The name is the call's tool kind, and the kinds `other` and `switch_mode` report none; see [tool call tracking](#tool-call-tracking). |
+| `tool_call_update`, status `completed` or `failed` | `tool_result`, carrying the tool name, the duration between the call's begin and end, the error flag set when the status is `failed`, and the update's own `title` as the message, truncated to 500 runes and empty when the update carries none. The name is the call's tool kind, and the kinds `other` and `switch_mode` report none, except Copilot CLI's skill call; see [tool call tracking](#tool-call-tracking). |
 | `tool_call_update`, any other status | No event; the internal record is updated, nothing more. |
 | `plan` | `other_message` with an empty message |
 | `available_commands_update`, `current_mode_update`, `config_option_update`, `session_info_update`, `usage_update` | No event; logged at debug level only |
@@ -395,10 +434,10 @@ The protocol carries no usage-limit report, so a session reports the limits of t
 
 | Runtime | How the limits are read | Reference |
 |---|---|---|
-| Copilot CLI | Pulled when a turn ends, from GitHub with the first GitHub token the runtime's environment carries, or, without one or when GitHub refuses it, by asking the runtime's own command on its host. | [Copilot CLI usage limits](/reference/adapter-copilot/#usage-limits); the [Copilot CLI route page](/reference/agent-client-protocol-copilot/) |
+| Copilot CLI | Pulled when a turn ends, from GitHub with the first GitHub token the runtime's environment carries, or, without one or when GitHub refuses it, by asking the runtime's own command on its host. | [Copilot CLI on the Agent Client Protocol](/reference/agent-client-protocol-copilot/) |
 | Gemini CLI | Pulled when a turn ends, from the endpoint the runtime itself calls, with the runtime's Google sign-in. | [Gemini CLI usage limits](/reference/agent-client-protocol-gemini/#usage-limits) |
 | Kiro CLI | Pulled when a turn ends, over the session's own connection. | [Kiro CLI usage limits](/reference/agent-client-protocol-kiro/#usage-limits) |
-| OpenCode | Pulled when a turn ends, by running the runtime's own command on its host. | [OpenCode usage limits](/reference/adapter-opencode/#usage-limits); the [OpenCode route page](/reference/agent-client-protocol-opencode/) |
+| OpenCode | Pulled when a turn ends, by running the runtime's own command on its host. | [OpenCode usage windows](/reference/agent-client-protocol-opencode/#usage-windows) |
 
 A pull runs after a turn ends and not after a turn that was cancelled or timed out. The credential-verification session pulls nothing. A pull that fails reports nothing and leaves the limits already reported in place. A pull that finds the runtime cannot answer in this session, such as a Gemini CLI on an API key, stops the pulls for the rest of the session.
 
@@ -426,7 +465,9 @@ A session that delivered at least one declared tool server, and then meets a per
 
 ## Tool call tracking
 
-Sortie's tools reach the session as MCP servers declared on `session/new` (or a continuation call), and the runtime carries every call and result. The adapter observes rather than routes: it correlates a `tool_call` update with its own terminal `tool_call_update` by the call's own identifier and emits one `tool_result` event per completed or failed call, carrying the tool name, the duration between begin and end, the error flag, and the terminal update's own `title` as the message. The protocol's optional tool `name` is not read. The call is named by its kind, so the name is one of `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, and a call of kind `other`, `switch_mode`, an absent kind, or an unrecognized kind reports no name. A `read` call is classed as a read, `edit`, `delete`, and `move` calls as an edit, and an `execute` call as a shell call; the other kinds carry no class. The call's main argument is the path of its first reported location for a read, edit, delete, or move, and the call's title for an `execute`, because the protocol defines no command member. The other kinds carry none. The served members are listed in the [HTTP API reference](/reference/http-api/), and the [dashboard reference](/reference/dashboard/#session-view) shows how they read in the session view.
+Sortie's tools reach the session as MCP servers declared on `session/new` (or a continuation call), and the runtime carries every call and result. The adapter observes rather than routes: it correlates a `tool_call` update with its own terminal `tool_call_update` by the call's own identifier and emits one `tool_result` event per completed or failed call, carrying the tool name, the duration between begin and end, the error flag, and the terminal update's own `title` as the message. The protocol's optional tool `name` is not read. The call is named by its kind, so the name is one of `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, and a call of kind `other`, `switch_mode`, an absent kind, or an unrecognized kind reports no name. A `read` call is classed as a read, `edit`, `delete`, and `move` calls as an edit, and an `execute` call as a shell call; the other kinds carry no class. The call's main argument is the path of its first reported location for a read, edit, delete, or move, and the call's title for an `execute`, because the protocol defines no command member. The other kinds carry none.
+
+Copilot CLI's skill call is the exception for kind `other`, and for an absent or unrecognized kind, which reads as `other`. A call whose `title` begins `Using skill: ` is named `skill` and classed as a skill call, and its argument is the string under `skill` in the call's `rawInput`. Sortie records that argument as the skill name, which [`sortie stats`](/reference/cli/#skill-calls) and the dashboard count; a call with no such string is named and classed but records no skill. Sortie recognizes the call only when `agent.command` names Copilot CLI. The served members are listed in the [HTTP API reference](/reference/http-api/), and the [dashboard reference](/reference/dashboard/#session-view) shows how they read in the session view.
 
 Every tool call's declared kind is normalized to a closed, ten-value set: `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `switch_mode`, and `other`, substituting `other` for an absent or unrecognized value.
 
@@ -546,8 +587,8 @@ Sortie creates the temporary file or directory on the launching host and removes
 
 - The launch is remote, because the command line is not visible there and a file Sortie writes exists only on the launching host.
 - The command line names no runtime from the table, or names more than one.
-- The command line or Sortie's environment already sets one of the switches the runtime would get. Replacing your own setting could change the model, provider, or credential the runtime uses. The exception is a configuration document held in a variable, which Sortie adds its setting to instead of replacing; see the runtime's own page.
-- The runtime is Kiro CLI and the command line has no `--model`. Selecting an agent replaces your default agent, which could carry the model, and the verification agent sets none.
+- The command line, `args`, or Sortie's environment already sets one of the switches the runtime would get. Replacing your own setting could change the model, provider, or credential the runtime uses. The exception is a configuration document held in a variable, which Sortie adds its setting to instead of replacing; see the runtime's own page.
+- The runtime is Kiro CLI and neither the command line nor `args` has `--model`. Selecting an agent replaces your default agent, which could carry the model, and the verification agent sets none.
 
 A runtime that exits before it responds on the first check is checked once more with none of these switches; see [credential verification](/reference/workflow-config/#credential-verification).
 
@@ -567,19 +608,19 @@ See the pages for [Gemini CLI](/reference/agent-client-protocol-gemini/), [Kiro 
 
 ## Key differences from other adapters
 
-| Aspect | Claude Code | Copilot CLI | Codex | OpenCode | Agent Client Protocol |
-|---|---|---|---|---|---|
-| Kind | `claude-code` | `copilot-cli` | `codex` | `opencode` | `agent-client-protocol` |
-| Default command | `claude` | `copilot` | `codex app-server` | `opencode` | None; `agent.command` names both the runtime and its protocol-mode switch |
-| Subprocess model | New process per turn | New process per turn | Persistent process across turns | New process per turn, plus an `export` subprocess | Persistent process across turns |
-| Protocol | CLI flags + JSONL stdout | CLI flags + JSONL stdout | JSON-RPC 2.0 over stdin/stdout | CLI flags + newline-delimited stdout envelopes | Agent Client Protocol: newline-delimited JSON-RPC 2.0 over stdio |
-| Session ID source | UUID generated by adapter | UUID generated by adapter | Thread ID from `thread/start` response | Discovered from the first JSON envelope | `session/new` response, or the resumed identifier when continuation is confirmed |
-| Resume mechanism | `--resume <UUID>` | `--session-id <uuid>` on the first turn, `--resume <uuid>` after; never `--continue` | `thread/resume` or automatic within session | `--session <sessionID>` | `session/load` or `session/resume`, whichever the handshake advertises, confirmed by a negative control and, for load, by observed replay |
-| Token accounting | The result event's `model_usage_since_last_result`, with the runtime's session journal settling what it leaves open | `session.usage_checkpoint` events on stdout, with the session-state journal's `session.usage_record` lines settling what they leave open | `thread/tokenUsage/updated` notification, with the thread's rollout file settling what it leaves open | `step_finish` reports, settled by a separate `export` subprocess | The `session/prompt` result's `usage` member and the runtime's own records, read on the runtime's host, under the usage declaration the handshake selects; locally and over SSH alike |
-| Model reporting | Per served model, from `model_usage_since_last_result` and the journal | Per served model, from the usage checkpoints and the journal's `session.usage_record` lines | From the thread-open response, updated on reroute | Recovered from export `providerID/modelID` | From the runtime's records, where they name the serving model; none otherwise |
-| Permission control | `--permission-mode` or `--dangerously-skip-permissions` | `--autopilot` + `--no-ask-user` + tool scoping | `approvalPolicy` and sandbox policy | `--dangerously-skip-permissions` plus a synthesized policy in the inline configuration document | `session/request_permission`, refused with the turn left open (the runtime decides whether it goes on), approved once under `permissions: approve-all`, or the attempt ends when only a person could answer |
-| Sortie's tools | Derived config file on `--mcp-config`, an inline document over SSH | Derived config file on `--additional-mcp-config`, an inline document over SSH | Generated servers re-expressed as command-line overrides; over SSH they ride the session's standard input | Generated servers re-expressed as an inline configuration document; over SSH it names HTTP servers only | Generated servers re-expressed on `session/new`; over SSH a runtime that accepts HTTP MCP servers reaches them, and any tool is callable only when the runtime's own configuration authorizes the call without asking |
-| Authentication | `ANTHROPIC_API_KEY` (+ Bedrock, Vertex) | `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN` / `gh auth` | `CODEX_API_KEY` or cached Codex auth | OpenCode-managed provider auth | None managed by Sortie; the named runtime authenticates itself |
+| Aspect | Claude Code | Codex | Agent Client Protocol |
+|---|---|---|---|
+| Kind | `claude-code` | `codex` | `agent-client-protocol` |
+| Default command | `claude` | `codex app-server` | None; `agent.command` names both the runtime and its protocol-mode switch |
+| Subprocess model | New process per turn | Persistent process across turns | Persistent process across turns |
+| Protocol | CLI flags + JSONL stdout | JSON-RPC 2.0 over stdin/stdout | Agent Client Protocol: newline-delimited JSON-RPC 2.0 over stdio |
+| Session ID source | UUID generated by adapter | Thread ID from `thread/start` response | `session/new` response, or the resumed identifier when continuation is confirmed |
+| Resume mechanism | `--resume <UUID>` | `thread/resume` or automatic within session | `session/load` or `session/resume`, whichever the handshake advertises, confirmed by a negative control and, for load, by observed replay |
+| Token accounting | The result event's `model_usage_since_last_result`, with the runtime's session journal settling what it leaves open | `thread/tokenUsage/updated` notification, with the thread's rollout file settling what it leaves open | The `session/prompt` result's `usage` member and the runtime's own records, read on the runtime's host, under the usage declaration the handshake selects; locally and over SSH alike |
+| Model reporting | Per served model, from `model_usage_since_last_result` and the journal | From the thread-open response, updated on reroute | From the runtime's records, where they name the serving model; none otherwise |
+| Permission control | `--permission-mode` or `--dangerously-skip-permissions` | `approvalPolicy` and sandbox policy | `session/request_permission`, refused with the turn left open (the runtime decides whether it goes on), approved once under `permissions: approve-all`, or the attempt ends when only a person could answer |
+| Sortie's tools | Derived config file on `--mcp-config`, an inline document over SSH | Generated servers re-expressed as command-line overrides; over SSH they ride the session's standard input | Generated servers re-expressed on `session/new`; over SSH a runtime that accepts HTTP MCP servers reaches them, and any tool is callable only when the runtime's own configuration authorizes the call without asking |
+| Authentication | `ANTHROPIC_API_KEY` (+ Bedrock, Vertex) | `CODEX_API_KEY` or cached Codex auth | None managed by Sortie; the named runtime authenticates itself |
 
 ---
 
@@ -596,8 +637,8 @@ See the pages for [Gemini CLI](/reference/agent-client-protocol-gemini/), [Kiro 
 
 - [Gemini CLI on the Agent Client Protocol](/reference/agent-client-protocol-gemini/): the first runtime published on this route
 - [Kiro CLI on the Agent Client Protocol](/reference/agent-client-protocol-kiro/): the second runtime published on this route
-- [Copilot CLI on the Agent Client Protocol](/reference/agent-client-protocol-copilot/): the Copilot CLI launch command, credential, and route comparison
-- [OpenCode on the Agent Client Protocol](/reference/agent-client-protocol-opencode/): the OpenCode launch command, configuration, and route comparison
+- [Copilot CLI on the Agent Client Protocol](/reference/agent-client-protocol-copilot/): the Copilot CLI launch command, credential, and spend
+- [OpenCode on the Agent Client Protocol](/reference/agent-client-protocol-opencode/): the OpenCode launch command, configuration, and spend
 - [WORKFLOW.md configuration reference](/reference/workflow-config/): full `agent` schema and the `agent-client-protocol` extension block
 - [Environment variables reference](/reference/environment/): how a runtime's own credential reaches its subprocess
 - [Error reference](/reference/errors/#agent-errors): all agent error kinds with retry behavior

@@ -64,7 +64,7 @@ This repository is the source of [docs.sortie-ai.com](https://docs.sortie-ai.com
 
 | Component | Value |
 |---|---|
-| Static site generator | Hugo ≥ 0.146.0, **extended** edition |
+| Static site generator | Hugo ≥ 0.164.0, **extended** edition |
 | Theme | Hextra v0.13.0, pulled as a Hugo Module (see `go.mod`) |
 | Build output | `public/` (`publishDir` in `hugo.toml`) |
 | Hosting | **Cloudflare Workers static assets** — not Cloudflare Pages |
@@ -115,3 +115,12 @@ Two representations. Both are live, and neither replaces the other.
 custom output formats declared at the bottom of `hugo.toml`. `/llms.txt`
 follows <https://llmstxt.org/>; `/llms-full.txt` is a Mintlify convention and
 is not in that specification.
+
+### HTTP API reference
+
+The `http-api` shortcode renders the parameters, response schemas, and stream events of `content/reference/http-api.md` from `params.apiDescriptionURL`, the `openapi.json` of the latest Sortie release.
+Hand-written tables on that page carry meaning and never a type.
+A route the description adds appears under the `other-routes` call until someone writes its section.
+A build fails when the URL answers 404, when the description lists no paths, or when a `route=` call names a route the description lacks.
+The development environment overrides that URL in `config/development/hugo.toml` with the description on Sortie's main branch, so a local preview works before any release carries one.
+`HUGO_PARAMS_APIDESCRIPTIONURL` points a local build at another published description, and production never sets it.

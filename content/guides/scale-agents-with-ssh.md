@@ -60,7 +60,7 @@ If you also have `agent.max_concurrent_agents` set, total concurrency is the low
 
 `ssh` does not hand your shell's environment to the remote host, so an agent there starts with whatever that host holds. For the credential its own runtime reads, you need no configuration: every agent kind declares its credential variable names, and Sortie sends those from its own environment on each remote launch.
 
-A `claude-code` pool picks up the orchestrator's `ANTHROPIC_API_KEY`, a `copilot-cli` pool its `GH_TOKEN`. An `agent-client-protocol` pool declares none, so its runtime reads the credential or login the remote host already holds, or a variable you name below. The [environment reference](/reference/environment/#variables-carried-to-a-remote-agent) has the full per-kind list.
+A `claude-code` pool picks up the orchestrator's `ANTHROPIC_API_KEY`. An `agent-client-protocol` pool declares none, Copilot CLI's included, so its runtime reads the credential or login the remote host already holds, or a variable you name below. The [environment reference](/reference/environment/#variables-carried-to-a-remote-agent) has the full per-kind list.
 
 Anything else is opt-in. Name it under `ssh_pass_env`:
 
@@ -88,7 +88,7 @@ Values reach the host on the SSH connection's standard input, never on a command
 
 A carried variable overrides whatever the remote host already holds for that name. That is what you want for a credential you manage centrally, and the opposite of what you want when the hosts sign themselves in.
 
-The case that catches people runs like this. You set `tracker.api_key: $GITHUB_TOKEN`, which puts `GITHUB_TOKEN` in Sortie's environment for the tracker. `copilot-cli` declares `GITHUB_TOKEN` as one of its credential names. Now every remote Copilot session authenticates as your tracker token instead of the `copilot auth login` sitting on the build host. Name it under `ssh_disallow_pass_env`:
+The case that catches people runs like this. Sortie's environment holds an `ANTHROPIC_API_KEY`, and `claude-code` declares `ANTHROPIC_API_KEY` as one of its credential names. Now every remote Claude Code session authenticates with that key instead of the subscription login sitting on the build host. Name it under `ssh_disallow_pass_env`:
 
 ```yaml
 # WORKFLOW.md (front matter excerpt)
@@ -97,7 +97,7 @@ worker:
     - "build01.internal"
     - "build02.internal"
   ssh_disallow_pass_env:
-    - GITHUB_TOKEN
+    - ANTHROPIC_API_KEY
 ```
 
 Sortie now sends nothing of its own for that name and the host's login stands. `ssh_disallow_pass_env` outranks `ssh_pass_env`, so a name in both lists is not sent either.
@@ -114,7 +114,7 @@ If the launch fails before the agent runs at all, with this line, the host is mi
 level=WARN msg="agent stderr" line="sortie: dd is required on the remote host to receive environment variables"
 ```
 
-Sortie needs `dd` on the host for any launch that carries a variable, which includes every remote `opencode` launch whatever your configuration says. It ships with coreutils and busybox, so most images have it; distroless and scratch-based images often do not. Install it and the retry succeeds.
+Sortie needs `dd` on the host for any launch that carries a variable, which includes every remote launch of OpenCode whatever your configuration says. It ships with coreutils and busybox, so most images have it; distroless and scratch-based images often do not. Install it and the retry succeeds.
 
 ## Let remote agents use Sortie's tools
 
@@ -330,6 +330,6 @@ The key pieces:
 - **Least-loaded dispatch**: Sortie balances work across hosts automatically
 - **Retry affinity**: failed sessions prefer the same host on retry, avoiding redundant workspace setup
 - **Agent tools**: available to every agent kind except `mock` over a reverse forward, provided each host's `sshd` allows it; a session on a host that refuses runs without them
-- **Token usage**: reported remotely on `claude-code`, `codex`, and `opencode`; `copilot-cli` and `agent-client-protocol` report none over SSH, because both recover their figures from files the runtime writes on the machine that ran it, which the adapter reads only on a local launch, so token budgets and cost estimates go inert for those sessions
+- **Token usage**: a runtime is measured over SSH exactly when it is measured locally; see [runs on SSH worker hosts](/concepts/spend-measurement/#runs-on-ssh-worker-hosts)
 
 For the full SSH configuration schema, see the [WORKFLOW.md reference](/reference/workflow-config/). For environment variables injected into hooks during SSH dispatch, see the [environment variables reference](/reference/environment/).

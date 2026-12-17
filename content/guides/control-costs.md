@@ -28,7 +28,7 @@ claude-code:
   max_budget_usd: 3
 ```
 
-The other kinds (`codex`, `copilot-cli`, `opencode`, and `agent-client-protocol`) have no per-turn money cap. [`agent.max_tokens`](#cap-tokens-per-issue) and [`agent.max_cost_usd`](#cap-an-issues-spend-in-dollars) bound their sessions through the token figure each run reports. A run that reports its spend only in a vendor unit, such as a Kiro CLI run on `agent-client-protocol`, which reports credits, or a run that reports nothing, adds nothing to those ceilings; [bound runs the token and money ceilings do not count](#bound-runs-the-token-and-money-ceilings-do-not-count) covers what limits it instead. OpenCode, for example, exposes model selection but no budget field, so its hard limits are `agent.max_tokens`, `agent.max_sessions`, `agent.max_turns`, concurrency caps, and `turn_timeout_ms`. See the [OpenCode CLI adapter reference](/reference/adapter-opencode/) for the adapter-specific details.
+The other kinds (`codex` and `agent-client-protocol`) have no per-turn money cap. [`agent.max_tokens`](#cap-tokens-per-issue) and [`agent.max_cost_usd`](#cap-an-issues-spend-in-dollars) bound their sessions through the token figure each run reports. A run that reports its spend only in a vendor unit, such as a Kiro CLI run on `agent-client-protocol`, which reports credits, or a run that reports nothing, adds nothing to those ceilings; [bound runs the token and money ceilings do not count](#bound-runs-the-token-and-money-ceilings-do-not-count) covers what limits it instead. OpenCode on `agent-client-protocol`, for example, lets you choose the model but has no budget setting, so its hard limits are `agent.max_tokens`, `agent.max_sessions`, `agent.max_turns`, concurrency caps, and `turn_timeout_ms`. See [OpenCode on the Agent Client Protocol](/reference/agent-client-protocol-opencode/#spend-and-usage) for how its runs are measured.
 
 The cap applies to each turn, not to the issue. A session runs up to `agent.max_turns` turns, and an issue retries across up to `agent.max_sessions` sessions, so the worst-case money spend per issue is:
 
@@ -269,7 +269,7 @@ $$
 
 With `agent.max_turns: 3` and `claude-code.max_turns: 50`, the agent gets up to 150 agentic steps per session. Setting the adapter's turn limit too low causes the agent to exit mid-task; too high gives it room to explore tangents. The per-turn budget cap acts as the financial backstop regardless of how many steps run.
 
-OpenCode and Codex do not expose a second inner-turn cap in Sortie. One turn runs until the CLI exits or `turn_timeout_ms` fires, so orchestrator-level turn, session, and concurrency limits matter more. See the [OpenCode CLI adapter reference](/reference/adapter-opencode/) for the OpenCode turn model.
+Codex and the `agent-client-protocol` kind do not expose a second inner-turn cap in Sortie. One turn runs until the agent ends it or `turn_timeout_ms` fires, so orchestrator-level turn, session, and concurrency limits matter more.
 
 ## Throttle concurrency
 
@@ -293,7 +293,7 @@ A conservative starting point: set the global cap to `2`. You can always raise i
 
 If your adapter supports model selection, this is the bluntest cost lever. Cheaper models burn fewer dollars per token, and most routine code tasks (bug fixes, small features, test generation) don't need the most expensive option.
 
-`model` and `effort` live in the extension block of your agent kind. The `claude-code`, `codex`, `copilot-cli`, and `opencode` kinds all read `effort` under that name:
+`model` and `effort` live in the extension block of your agent kind. The `claude-code`, `codex`, and `agent-client-protocol` kinds all read `effort` under that name:
 
 ```yaml
 # Claude Code adapter example
@@ -304,9 +304,9 @@ claude-code:
 
 A cheaper model and a lower effort setting are the two bluntest levers you have, and they cost nothing to change. Both are pass-through keys: Sortie forwards the value and does not interpret it, so which models exist, which effort levels each one accepts, and what they cost are the provider's to publish. Check the provider's own model and pricing pages before choosing, because both change often. Leave `effort` out and the agent runs at its own default level.
 
-On `agent-client-protocol`, `effort` has no effect, and `sortie validate` warns when you set it. Put the runtime's own reasoning option in `agent.command` instead. See the [reasoning effort reference](/reference/workflow-config/#adapter-pass-through-configuration) for how each kind reads the key.
+On `agent-client-protocol`, `model` and `effort` take effect when the runtime's session lists a model option and a reasoning option. Sortie sets each when a session opens, and `sortie validate` raises no warning for either. A runtime that lists no such option draws a warning in the run log and runs its own default, so put the runtime's own switch in `agent-client-protocol.args` or `agent.command` for it. See the [reasoning effort reference](/reference/workflow-config/#adapter-pass-through-configuration) for how each kind reads the key.
 
-If your issues mix routine and hard work, a dispatch rule can give each group its own model and effort level; see [Route issues to a cheaper or a stronger model](/guides/configure-dispatch-rules/#route-issues-to-a-cheaper-or-a-stronger-model).
+If your issues mix routine and hard work, a dispatch rule can give each group its own model and effort level; see [Route issues to a cheaper or a stronger model](/guides/configure-dispatch-rules/#route-issues-to-a-cheaper-or-a-stronger-model). On `agent-client-protocol` a rule also changes the launch switches; see [Change the model and the launch switches on a protocol runtime](/guides/configure-dispatch-rules/#change-the-model-and-the-launch-switches-on-a-protocol-runtime).
 
 Model pricing changes frequently. Check your provider's pricing page before making model decisions.
 

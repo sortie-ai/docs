@@ -160,7 +160,7 @@ For background on what Sortie persists and why it matters, see [Why persistence 
 
 ### Deploy the application
 
-The Deployment runs a single replica with Recreate strategy. SQLite does not support concurrent writers, so scaling beyond one replica corrupts the database.
+The Deployment runs a single replica with Recreate strategy. Keep it at one replica. The [persistence concepts page](/concepts/persistence/#sqlite-as-the-right-tool-for-this-job) explains why.
 
 ```yaml
 apiVersion: apps/v1
@@ -266,7 +266,7 @@ Key decisions in this manifest:
 
 | Setting | Rationale |
 |---|---|
-| `replicas: 1` / `Recreate` | SQLite requires exclusive access: no rolling updates, no concurrent pods |
+| `replicas: 1` / `Recreate` | The SQLite file must have one process: no rolling updates, no concurrent pods |
 | `runAsNonRoot` / UID 1000 | Matches the `sortie` user created in agent Dockerfiles. Claude Code refuses to run as root. |
 | `readOnlyRootFilesystem` | Write access is restricted to the PVC mount and `/tmp`. Limits the blast radius if the container is compromised. |
 | `fsGroup: 1000` | Kubernetes sets group ownership on the PVC to match, so the non-root user can write to it |

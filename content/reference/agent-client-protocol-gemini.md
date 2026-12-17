@@ -26,7 +26,7 @@ Installed with `npm install -g @google/gemini-cli`, which requires Node.js 20 or
 
 `GEMINI_CLI_HOME` is an optional configuration home for the runtime. Unset, Gemini reads and writes `~/.gemini`, which is why a login already established there works with no further configuration. Setting `GEMINI_CLI_HOME` replaces the home directory the runtime resolves that path against, so it reads and writes `$GEMINI_CLI_HOME/.gemini` instead, at the cost that a login established under one home is invisible under another; it narrows what a run can touch inside that directory, and it is not a substitute for either launch switch below.
 
-The sample pins no model: this kind has no model configuration key, so an unpinned run resolves whatever the credential defaults to. To pin one, add `--model <id>` to `agent.command`. Read the flag surface off `gemini --help` on the binary you are targeting for the accepted values, and Google's model-listing endpoint for the account's actual model set, since that depends on the credential's own subscription.
+The sample pins no model, so an unpinned run resolves whatever the credential defaults to. To pin one, add `--model <id>` to `agent.command`, or to `agent-client-protocol.args` when a dispatch rule changes it. Gemini CLI lists its models only in a member Sortie does not read, so [`agent-client-protocol.model`](/reference/workflow-config/#agent-client-protocol) selects nothing there: it draws one warning, `model not applied by the agent`, and scopes a usage-limit hold. Read the flag surface off `gemini --help` on the binary you are targeting for the accepted values, and Google's model-listing endpoint for the account's actual model set, since that depends on the credential's own subscription.
 
 ---
 
