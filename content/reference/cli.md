@@ -16,7 +16,7 @@ sortie --dry-run [--log-level level] [workflow-path]
 sortie --once [flags] [workflow-path]
 sortie --log-format json [flags] [workflow-path]
 sortie --env-file path [flags] [workflow-path]
-sortie validate [--format text|json] [workflow-path]
+sortie validate [--format text|json] [--render EVENT[:CASE]] [workflow-path]
 sortie stats [--format text|json] [--since value] [--until value] [workflow-path]
 sortie mcp-server --workflow <path>
 sortie -h | --help
@@ -383,7 +383,7 @@ Takes precedence over `--version` when both are provided. `-V` is intercepted be
 Checks that a workflow file is loadable, its configuration parses without type errors, required adapter fields are present, and the workspace root is writable. Does not start the orchestrator, open the database, or spawn a filesystem watcher.
 
 ```
-sortie validate [--format text|json] [workflow-path]
+sortie validate [--format text|json] [--render EVENT[:CASE]] [workflow-path]
 ```
 
 The validation pipeline runs the same checks as the main startup path through preflight validation (steps 1–5 of the [startup sequence](#startup-sequence)), then exits. No `.sortie.db` file is created.
@@ -412,6 +412,7 @@ The pipeline checks:
 - At least one of `tracker.active_states` or `tracker.terminal_states` is non-empty, and no entry of either list is empty or only white space (`config.tracker.active_states[<i>]`, `config.tracker.terminal_states[<i>]`). For `github`, `gitea`, and `gitlab`, `tracker.terminal_states` is non-empty too (`config.tracker.terminal_states`).
 - Adapter-specific config validation. When the registered tracker adapter declares its own config validation, the pipeline invokes it with the extracted tracker config fields. Adapter validation runs after the generic preflight checks and can produce both errors (block validity) and warnings (advisory). The Jira, GitHub, GitLab, Gitea, and Linear adapters each declare one; the `file` adapter does not. Each adapter reference page lists that adapter's checks, for example [GitHub adapter validation](/reference/adapter-github/#validate-time-checks).
 - `notifications` entries: the shape of the section, the `events` names, and the `tracker_comment` rules (one entry, a configured tracker, `events` written, no `agent.message`). For each entry that receives an event Sortie produces, `validate` also builds the backend, which reports an unknown `kind` and a required setting that resolved to the empty string (see [Errors](/reference/errors/) for the messages), as `config.notifications[<i>].kind` or `config.notifications[<i>]`. An entry that receives only `agent.message` is not built. The `reactions.<kind>.escalation` value is checked too.
+- `notifications` templates: the `templates` and `locale` of every entry that carries either, including a `tracker_comment` entry and an entry that receives only `agent.message`. A mistake is reported as `config.notifications[<i>].templates`, `config.notifications[<i>].templates[<event>]`, `config.notifications[<i>].templates[<event>][<case>]`, or `config.notifications[<i>].locale`, with the line and column of the fault in the message. The rules each check enforces are listed under [Errors](/reference/notification-templates/#errors) in the template reference, and the message texts in the [errors reference](/reference/errors/#startup-and-configuration-errors).
 - Agent adapter config validation. The `agent-client-protocol` kind checks the types and values of `mcp_config`, `args`, `env`, `permissions`, `effort`, and `config_options` in its block. It reports errors under `agent-client-protocol.<key>.wrong_type`, `agent-client-protocol.args.empty_element`, `agent-client-protocol.env.invalid_name`, and `agent-client-protocol.permissions.invalid_value`; each message and condition is listed in [validate-time checks](/reference/adapter-agent-client-protocol/#validate-time-checks).
 - Settings block presence (`dispatch.agent.missing_block`), for every agent kind a `dispatch.default.agent` or a `dispatch.rules[i].agent` names, when that kind is registered and differs from the top-level `agent.kind`. The kind must carry its own top-level block in the front matter, or the workflow is refused, naming the selector that introduced the kind and the block it expects. An empty block (`codex: {}` or a bare `codex:` key) is enough. A kind whose every selector is a rule that carries the kind's own settings block needs no top-level block, so the check does not fire for it. Skipped for a kind Sortie does not recognize as a registered adapter, since that is already reported separately as `agent_adapter`.
 - Session-resume refusal (`agent.kind.session_resume`), for every agent kind the configuration can reach. An adapter declares which of its own pass-through keys stops it resuming a session across separate agent launches; when the configuration sets that key to the blocking value, the workflow is refused. Sortie hands an issue its earlier session back on a continuation, including one still queued when Sortie restarts, and on the retry after a stall while Sortie keeps running, so every resumed turn would fail. The check reads the adapter's declaration and that adapter's own pass-through block, and no core setting; it runs offline with no network access and no subprocess launch. `claude-code.session_persistence` set to `false` is the only key any built-in adapter declares.
@@ -482,6 +483,7 @@ Every check in this group runs for every agent kind the configuration can reach,
 - **Deprecated tracker comment flag** (`tracker.comments.on_dispatch.deprecated`, `tracker.comments.on_completion.deprecated`, `tracker.comments.on_failure.deprecated`). The flag resolves to `true`, from the workflow file or from its `SORTIE_TRACKER_COMMENTS_*` variable. The flag keeps posting, and the message names the events to list in a `tracker_comment` entry of [`notifications`](/reference/workflow-config/#notifications). One warning per flag.
 - **Deprecated comment escalation** (`reactions.<kind>.escalation.deprecated`). A reaction with a provider sets `escalation: comment`. The message names `escalation: none` and the `escalation.<kind>` event to list in a `tracker_comment` entry. One warning per reaction.
 - **Implicit tracker comment** (`notifications.tracker_comment.implicit_auto_merge`, `notifications.tracker_comment.implicit_budget_hold`). A tracker is configured, no `tracker_comment` entry exists, and the workflow relies on the auto-merge success comment (the auto-merge reaction has a provider) or the budget-hold comment (`agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd` is above `0`). The comment keeps posting. Adding an entry that lists `auto_merge.merged` or `budget.held` ends the warning, and an entry that omits the event ends the comment.
+- **Template without the agent's statement** (`notifications[<i>].templates[session.stopped].agent_text`). A `session.stopped` template compiles and neither prints `agent_text` nor includes `sortie.default`, so the destination never shows the agent's statement. One warning per template. The run log carries the message `notification template omits the agent statement` with the attribute `setting`.
 - **Notification entry without `events`** (`notifications[<i>].events.missing`). An entry of kind `webhook`, `slack`, `telegram`, or `discord` omits `events` and so receives `agent.message` only. The message suggests `events: [agent.message]`. One warning per entry.
 - **Invalid token rate entry** (`token_rates`). The block or an entry has the wrong type, an entry uses an empty key or unknown key, a rate is invalid, or a kind entry lacks `input_per_mtok` or `output_per_mtok`. The warning names the rejected value or incomplete entry; the workflow remains valid.
 - **Kind entry turns off per-model pricing** (`token_rates.per_kind`). A [`token_rates`](/reference/workflow-config/#kind-entries) entry is keyed by an agent kind, so it prices every model of that kind alike. One warning per such entry. Key the entry by a model name to price that model alone.
@@ -498,11 +500,31 @@ Each of these is recomputed fresh every time the configuration is built. `sortie
 
 One positional argument is accepted. Two or more produce an error.
 
+#### Preview notification text
+
+`--render <event>[:<case>]` prints the text each notification template sends for one event, so a template can be read as its destination will show it before the workflow reloads. The flag takes an event name from the [event catalog](/reference/workflow-config/#event-catalog) and, for an event whose facts take variant shapes, an optional case after a colon. Without a case, the output covers each case of such an event that has a template. Flags go before the workflow path.
+
+`validate` renders each `notifications` entry that carries `templates` and has a template for the event, or for the named case. That covers `slack`, `telegram`, `discord`, and `tracker_comment` entries. An entry without a matching template prints nothing; it keeps Sortie's built-in text. `tracker_comment` text is rendered from the public view, and the other kinds from the operator view; see [Variables](/reference/notification-templates/#variables).
+
+Each template is rendered twice, under two sets of sample values:
+
+| Profile | Sample values |
+|---|---|
+| `full` | Every value is set to a representative example, and each list holds entries. |
+| `bare` | Every value that may be empty is empty, numbers are `0`, booleans are `false`, and lists are empty. |
+
+A template that reads well under `full` can leave a gap under `bare`; the second rendering shows it before a real event does. Where a template includes `sortie.default`, the output shows the literal text `[sortie.default]` in its place.
+
+The flag is rejected before the workflow is read when the event is not a known event type, when the case is not one of that event's cases, or when a case is given for an event that has none. The error is reported under the `args` check. The values are listed in the [template reference](/reference/notification-templates/#event-variables).
+
+`--render` never changes validity. When the workflow fails validation, `validate` prints the errors and no rendered text, and exits `1`. Rendered text appears only for a workflow that passes, and warnings still print beside it. An event no template covers produces no rendered text and exit status `0`. A mistake in a template is an error under a `config.notifications[<i>]` check with or without `--render`; the rules are in [Errors](/reference/notification-templates/#errors) of the template reference.
+
 #### Flags
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--format` | string | `text` | Output format: `text` or `json`. |
+| `--render` | string | none | `<event>[:<case>]`. Print what each notification template sends for that event, under two sets of sample values. See [Preview notification text](#preview-notification-text). |
 | `-h`, `--help` | boolean | `false` | Print the validate help message and exit. |
 
 Invalid `--format` values produce an error and exit `1`.
@@ -517,6 +539,16 @@ error: agent_adapter: unknown agent kind "nonexistent"
 ```
 
 Format: `{severity}: {check}: {message}`
+
+With `--render`, each rendered template is written to stdout before the diagnostics, as a header line followed by the text and a blank line. The header reads `notifications[<i>].templates[<event>]`, followed by `[<case>]` for an event with cases, the entry's `kind`, and the profile:
+
+```
+notifications[0].templates[escalation.ci_failure][exhausted] slack full
+PROJ-123: CI still red on 9f2c1ab after 3 tries
+
+notifications[0].templates[escalation.ci_failure][exhausted] slack bare
+PROJ-123: CI still red on 9f2c1ab after 0 tries
+```
 
 Warning-only output (exit `0`):
 
@@ -552,6 +584,12 @@ With warnings only:
 {"valid":true,"errors":[],"warnings":[{"severity":"warning","check":"unknown_key","message":"trackers: unknown top-level key \"trackers\""}]}
 ```
 
+With `--render`, the object also carries a `renders` array, present on success and on failure. It is empty when the workflow fails validation, when no template covers the event, or when the flag value is rejected, and absent when the flag is not given:
+
+```json
+{"valid":true,"errors":[],"warnings":[],"renders":[{"destination":"notifications[0]","kind":"slack","event":"session.completed","case":"","profile":"full","text":"PROJ-123 done in 3 turns"}]}
+```
+
 The `errors` and `warnings` arrays are always present (never `null`). `valid` is `true` when `errors` is empty, regardless of warnings. Each diagnostic element has three fields:
 
 | Field | Type | Description |
@@ -560,12 +598,23 @@ The `errors` and `warnings` arrays are always present (never `null`). `valid` is
 | `check` | string | Diagnostic category. Error checks match the [startup and configuration errors](/reference/errors/#startup-and-configuration-errors) table. Warning checks are listed under [advisory warning check values](#advisory-warning-check-values). |
 | `message` | string | Human-readable description. |
 
+Each element of `renders` has these fields:
+
+| Field | Type | Description |
+|---|---|---|
+| `destination` | string | The entry, as `notifications[<i>]`, with `<i>` the position in the `notifications` list. |
+| `kind` | string | The entry's `kind`. |
+| `event` | string | The event type. |
+| `case` | string | The case, or an empty string for an event without cases. |
+| `profile` | string | `full` or `bare`. |
+| `text` | string | The rendered text, with each value escaped as the destination escapes it. The destination's own length limit is not applied; see [Escaping and length](/reference/notification-templates/#escaping-and-length). |
+
 #### Exit codes
 
 | Code | Meaning |
 |---|---|
 | `0` | Workflow is valid (warnings may be present), or `-h`/`--help` was requested. |
-| `1` | One or more errors, invalid flag, or too many arguments. |
+| `1` | One or more errors, invalid flag (including a `--render` value that names no event or case), or too many arguments. |
 
 #### Diagnostic check values
 
@@ -586,6 +635,10 @@ The `check` field in JSON output and the prefix in text output use these values:
 | `reactions.scm_provider_conflict` | Two active SCM reactions name different providers. |
 | `scm_adapter` | The single provider named by the active SCM reactions has no registered SCM adapter. |
 | `ci_provider` | `reactions.ci_failure.provider` names a provider that has no CI status support registered. |
+| `config.notifications[<i>].templates` | The `templates` value of a `notifications` entry is not a map, or the entry's kind takes no templates. |
+| `config.notifications[<i>].templates[<event>]` | The template for an event fails the check, names an event the entry does not list, or is not a string for an event without cases. |
+| `config.notifications[<i>].templates[<event>][<case>]` | The template for one case of an event fails the check, or names no case of that event. |
+| `config.notifications[<i>].locale` | `locale` is not a string holding a BCP 47 language tag, or the entry's kind takes no `locale`. |
 | `template_parse` | A template or partial that cannot load: a Go template syntax error in the prompt body, the default template, a rule template, or a partial; a define name that two files both define; text outside the `define` blocks of a partial; or a call to a template that nothing defines. The message names the file and line. |
 | `tracker.kind` | Missing `tracker.kind` field. |
 | `tracker.api_key` | Missing or empty API key after environment variable expansion. |
@@ -637,6 +690,7 @@ Warning diagnostics use a separate set of check values. They appear only in the 
 | `env_file.missing` | The file named by [`--env-file`](#--env-file) or `SORTIE_ENV_FILE` does not exist; no values are read from it. |
 | `env_override.section_replaced` | A `SORTIE_*` override targets a section that is not a YAML mapping; the section is replaced with one holding only the overridden settings. |
 | `agent.kind.deprecated` | A reachable agent kind is deprecated: it still runs, and the message names its replacement. |
+| `notifications[<i>].templates[<event>].agent_text` | A `session.stopped` template neither prints `agent_text` nor includes `sortie.default`, so the destination never shows the agent's statement. |
 | `agent.kind.retired` | The workflow names `copilot-cli` or `opencode`, and its configuration was converted onto `agent-client-protocol`. The message names the launch command, the settings the conversion wrote, and what to write instead. |
 | `agent.effort.not_forwarded` | A reachable agent kind that passes no reasoning level to its agent has `effort` set in its settings block, or a dispatch rule of that kind resolves one, so the setting has no effect. |
 | `agent.effort.inherited` | A dispatch rule writes `model`, does not write `effort`, and inherits a non-empty `effort` from the top-level block of its kind. |
@@ -1771,6 +1825,9 @@ sortie validate /opt/sortie/WORKFLOW.md
 # Validate with JSON output (for CI pipelines)
 sortie validate --format json ./WORKFLOW.md
 
+# Print what each notification template sends for session.failed
+sortie validate --render session.failed ./WORKFLOW.md
+
 # Summarize every recorded run
 sortie stats
 
@@ -1822,6 +1879,7 @@ sortie mcp-server --workflow /opt/sortie/WORKFLOW.md
 
 - [WORKFLOW.md configuration reference](/reference/workflow-config/): all config fields
 - [Environment variables reference](/reference/environment/): `SORTIE_*` config overrides, agent runtime vars, `$VAR` indirection, hook env
+- [Notification templates reference](/reference/notification-templates/): rules, functions, and variables for notification text
 - [HTTP API reference](/reference/http-api/): JSON API endpoints and response shapes
 - [Dashboard reference](/reference/dashboard/): built-in web dashboard
 - [Prometheus metrics reference](/reference/prometheus-metrics/): metric names, types, labels, and PromQL examples

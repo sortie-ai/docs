@@ -12,6 +12,7 @@ Comprehensive reference for every CLI flag, configuration field, API endpoint, a
 {{< cards >}}
   {{< card link="cli" title="CLI" subtitle="Subcommands, flags, exit codes, and signals." >}}
   {{< card link="workflow-config" title="Workflow File" subtitle="Every WORKFLOW.md configuration field." >}}
+  {{< card link="notification-templates" title="Notification Templates" subtitle="Syntax, functions, and per-event values for replacing the text of chat messages and tracker comments." >}}
   {{< card link="environment" title="Environment Variables" subtitle="Every variable Sortie reads, injects, or filters." >}}
   {{< card link="http-api" title="HTTP API" subtitle="JSON endpoints, request/response schemas." >}}
   {{< card link="dashboard" title="Dashboard" subtitle="The web dashboard: screens, attention items, actions, live updates, and keyboard shortcuts." >}}

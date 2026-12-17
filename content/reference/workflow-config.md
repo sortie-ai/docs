@@ -139,6 +139,8 @@ notifications:
     webhook_url: $SORTIE_SLACK_WEBHOOK_URL  # SORTIE_-prefixed reference (required)
     events: [agent.message, session.failed]
     max_per_session: 20               # Cap on the agent's own messages; 0 selects the default (20)
+    templates:                        # Optional: your wording for an event, instead of Sortie's text
+      session.failed: "{{.issue}} failed"
   - kind: webhook
     url: $SORTIE_OPS_WEBHOOK_URL      # Generic JSON POST endpoint
     events: [session.started, session.completed, session.stopped, session.failed]
@@ -149,6 +151,9 @@ notifications:
   - kind: discord                     # Discord channel webhook
     webhook_url: $SORTIE_DISCORD_WEBHOOK_URL  # SORTIE_-prefixed reference (required)
     events: [session.failed]
+    allowed_mentions:                 # Optional: users and roles a message may ping; none without it
+      users: ["123456789012345678"]
+      roles: [987654321098765432]
 
 # --- Comment feed (issue comments handed to the agent; optional) ------
 comment_feed:
@@ -1290,13 +1295,15 @@ The destinations for Sortie's outbound messages. Each entry is one destination, 
 
 The value is a sequence: a second channel is a second entry. The `notify_operator` tool is registered only when at least one entry receives `agent.message`; otherwise the agent is never offered it. The tool contract (input schema, response shapes, error kinds) lives in the [agent extensions reference](/reference/agent-extensions/#notify_operator). To choose events for a deployment, see [how to route Sortie's events to the issue, Slack, or a webhook](/guides/route-notifications/).
 
-Each entry accepts three typed fields:
+Each entry accepts these typed fields:
 
 | Field             | Type            | Default      | Description |
 | ----------------- | --------------- | ------------ | ----------- |
 | `kind`            | string          | _(required)_ | Destination discriminator. Built-in values: `webhook`, `slack`, `telegram`, `discord`, and the reserved `tracker_comment`. |
 | `events`          | list of strings | `[agent.message]` for `webhook`, `slack`, `telegram`, and `discord`; _(required)_ for `tracker_comment` | The event types the entry receives. Each name must come from the [catalog](#event-catalog), none may repeat, and there is no wildcard. An entry of any of those four kinds that omits the key receives `agent.message` only, which is deprecated. A `tracker_comment` entry must write the key; `[]` means only the comments that deprecated settings enable. |
 | `max_per_session` | integer         | `20`         | Cap on the agent's own `notify_operator` calls for the whole agent run. `0` selects the default (`20`); it never means unlimited. Must be non-negative. It has no effect on an entry that does not receive `agent.message`, and a `tracker_comment` entry rejects it. |
+| `templates`       | map             | _(none)_     | Your own text for an event, in place of Sortie's. Each key is an event type the entry lists. The value is a template string, or for an event with cases, a map from case name to template string. Accepted on `slack`, `telegram`, `discord`, and `tracker_comment`; `webhook` rejects it. An event without a template keeps Sortie's text. `$VAR` references are not resolved in it. Syntax, functions, and variables: [Notification templates](/reference/notification-templates/#where-templates-go). |
+| `locale`          | string          | `en`         | A BCP 47 language tag, such as `en` or `pt-BR`, that selects the plural forms the entry's templates use. Accepted on the same kinds as `templates`; `webhook` rejects it. `$VAR` references are not resolved in it. See [Notification templates](/reference/notification-templates/#where-templates-go). |
 
 Every other key in an entry of those four kinds has `$VAR` and `${VAR}` references resolved on string values, the same mechanism as [adapter pass-through configuration](#adapter-pass-through-configuration). Per-backend fields:
 
@@ -1307,9 +1314,10 @@ Every other key in an entry of those four kinds has `$VAR` and `${VAR}` referenc
 | `telegram` | `bot_token` | Required. The bot's token, as a `SORTIE_`-prefixed environment reference. |
 | `telegram` | `chat_id` | Required. The target chat, written as an integer, as a string of digits, or as the `@username` of a public channel or supergroup. A negative id, such as that of a group, is accepted. |
 | `discord` | `webhook_url` | Required. Discord channel webhook URL that receives a JSON body with a `content` field. |
-| `tracker_comment` | _(none)_ | Takes only `kind` and `events`. Any other key is rejected. |
+| `discord` | `allowed_mentions` | Optional. A map with a `users` list and a `roles` list, each of at most 100 ids and each optional. An id is a non-negative integer or a string of ASCII digits. Without the key, no message pings anyone; with it, only the listed users and roles can. See [What each destination receives](#what-each-destination-receives). |
+| `tracker_comment` | _(none)_ | Takes only `kind`, `events`, `templates`, and `locale`. Any other key is rejected. |
 
-The URL is the only setting a `webhook`, `slack`, or `discord` backend has, and the bot token and chat are the only settings a `telegram` backend has. There is no key for headers, authentication, a Slack channel, a message format, or a timeout, and every send is a JSON POST with a fixed 10-second timeout. A key a backend does not read is ignored without an error, and `sortie validate` reports no warning for it, so a misspelled or unsupported key has no effect.
+The URL is the only setting a `webhook` or `slack` backend has, the URL and `allowed_mentions` are the only settings a `discord` backend has, and the bot token and chat are the only settings a `telegram` backend has. There is no key for headers, authentication, a Slack channel, a message format, or a timeout, and every send is a JSON POST with a fixed 10-second timeout. A key a backend does not read is ignored without an error, and `sortie validate` reports no warning for it, so a misspelled or unsupported key has no effect.
 
 A credential for the endpoint has to be part of the URL: a user and password written into it, such as `https://user:password@host/path`, are sent as HTTP Basic authentication. A `telegram` backend sends to `https://api.telegram.org`, with the bot token as part of the request path. Sortie registers every endpoint URL and the `bot_token` as secrets and masks them in logs, and a failed send is reported by category only (for example `unauthorized (HTTP 403)`, `rate limited (HTTP 429)`, `timeout`), never with the URL or the response body; see [secrets and credential handling](/concepts/security/#secrets-and-credential-handling).
 
@@ -1322,7 +1330,7 @@ Events Sortie produces never count against the cap, and an agent that has used i
 >
 > An entry that receives only events Sortie produces is built in the main process alone, where the prefix is not required. Use the prefix on every notification secret anyway, so adding `agent.message` to the entry later does not break it.
 
-`sortie validate` checks the section's shape: a sequence of maps, a non-empty `kind`, a non-negative `max_per_session`, and the `events` and `tracker_comment` rules below. For an entry that receives an event Sortie produces, it also builds the destination, which catches an unknown `kind` and a required secret that resolved to the empty string. It cannot do either for an entry that receives only `agent.message`, because the main process never builds that entry.
+`sortie validate` checks the section's shape: a sequence of maps, a non-empty `kind`, a non-negative `max_per_session`, the `events` and `tracker_comment` rules below, and the `templates` and `locale` of every entry. For an entry that receives an event Sortie produces, it also builds the destination, which catches an unknown `kind`, a required secret that resolved to the empty string, and a malformed `allowed_mentions`. It cannot build that destination for an entry that receives only `agent.message`, because the main process never builds that entry.
 
 > [!NOTE]
 > Environment variable overrides for `notifications` fields are not supported. Backend configuration must come from WORKFLOW.md; environment values reach a backend only through `$VAR` references inside its entry.
@@ -1399,7 +1407,7 @@ The destination follows these rules:
 
 ### What each destination receives
 
-For an event Sortie produces, the `title` is `<issue key>: <event type>`, the `severity` is the catalog severity, and the `body` is the same text the tracker comment carries.
+For an event Sortie produces, the `title` is `<issue key>: <event type>`, the `severity` is the catalog severity, and the `body` is the same text the tracker comment carries. A [template](/reference/notification-templates/#where-templates-go) replaces that text for the event it names on `slack`, `telegram`, `discord`, and `tracker_comment`; the `webhook` payload is never templated.
 
 The `slack` backend posts a Slack incoming-webhook body whose `text` field is the severity in uppercase and the title on one line, then the body. A stop statement follows after a blank line, as written:
 
@@ -1407,11 +1415,13 @@ The `slack` backend posts a Slack incoming-webhook body whose `text` field is th
 {"text": "[WARNING] PROJ-42: session.stopped\nSortie session completed (agent signaled: blocked).\nDuration: 12m4s\nTurns: 7\n\nThe ticket asks for both soft and hard delete of invoices.\nWhich one should the API expose?"}
 ```
 
-The `telegram` backend posts the same text as `slack` to the Bot API `sendMessage` method, as plain text with no parse mode, so formatting characters in it are shown literally. The `discord` backend posts the same text as the `content` of the webhook message and disables mention parsing. Telegram limits a message to 4096 characters and Discord limits `content` to 2000. Both are counted in UTF-16 code units, so a character outside the Basic Multilingual Plane, such as most emoji, counts as two. A longer text is cut at the limit on a character boundary, with no marker appended, and is neither split nor rejected. `slack` and `webhook` cut nothing.
+The `telegram` backend posts the same text as `slack` to the Bot API `sendMessage` method, as plain text with no parse mode, so formatting characters in it are shown literally. The `discord` backend posts the same text as the `content` of the webhook message. Telegram limits a message to 4096 characters and Discord limits `content` to 2000. Both are counted in UTF-16 code units, so a character outside the Basic Multilingual Plane, such as most emoji, counts as two. A longer text is cut at the limit on a character boundary, with no marker appended, and is neither split nor rejected. `slack` and `webhook` cut nothing.
 
 ```json
 {"chat_id": -1001234567890, "text": "[WARNING] PROJ-42: session.stopped\nSortie session completed (agent signaled: blocked).\nDuration: 12m4s\nTurns: 7\n\nThe ticket asks for both soft and hard delete of invoices.\nWhich one should the API expose?"}
 ```
+
+Every `discord` message carries an `allowed_mentions` member that decides who it can ping, whether the text is Sortie's or a template's. Without the `allowed_mentions` key, or with a value that lists no ids (an empty map, or no `users` and no `roles`), the member is `{"parse": []}`, so the message pings no user, no role, and not `@everyone` or `@here`. With ids, the member holds only the listed `users` and `roles` and no `parse` list: those users and roles can ping, wherever their mention syntax (`<@id>` for a user, `<@&id>` for a role) appears in the text, and nothing else can, including `@everyone` and `@here`. A list written as empty (`users: []`) is sent as an empty list and allows nobody.
 
 The `webhook` backend posts the same JSON object it posts for an `agent.message`, plus two keys that appear only on an event Sortie produces: `event_type`, the catalog name, and `agent_text`, the stop statement, present only when the event carries one. An `agent.message` payload carries neither key, so an endpoint configured before these keys existed receives the same JSON as before.
 
