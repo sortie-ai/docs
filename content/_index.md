@@ -69,4 +69,4 @@ Swap `agent.kind: claude-code` for [`codex`](/reference/adapter-codex/) or the g
 - [Changelog](/changelog/): release history
 - [GitHub](https://github.com/sortie-ai/sortie): source code
 - [Contributing](https://github.com/sortie-ai/sortie/blob/main/CONTRIBUTING.md): how to contribute
-- [Discord](https://discord.gg/MCNrc8Wf9M): Discord community
+- [Discord](https://discord.gg/KZJHXmZ5YA): Discord community
