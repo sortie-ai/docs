@@ -111,11 +111,23 @@ Sortie stops asking for the rest of the session when the command cannot answer: 
 
 ### A usage-limit refusal
 
-A prompt error whose name is `provider.free-limit`, `provider.quota`, `provider.budget-limit` or `provider.model-budget-limit` ends the turn as `usage_limit` and holds new sessions on the model set in `agent-client-protocol.model`. `provider.rate-limit` is a throttle and is not a refusal.
+A prompt error whose name is `provider.free-limit`, `provider.quota`, `provider.budget-limit`, `provider.model-budget-limit`, or `provider.go-limit` (an OpenCode Go plan limit) ends the turn as `usage_limit` and holds new sessions on the model set in `agent-client-protocol.model`. This applies to a working turn and to the [credential-verification request](/reference/adapter-agent-client-protocol/#the-credential-verification-request). `provider.rate-limit` is a throttle and `provider.go-active` asks for another model, so neither is a refusal, and both end `response_error`.
 
-OpenCode reports these over the protocol as a generic internal error that carries only the error name, so the retry delay is not on the wire. Sortie recovers it from the same session export it reads for spend, and uses it only when the exported error has the same name. Without a delay, `provider.quota` retries on the exponential backoff, and the other three take the latest reset among the exhausted console windows.
+Sortie takes the reset time from the first of these that gives one:
+
+1. The retry delay in the session export Sortie reads for spend, when the exported error has the same name.
+2. The `retryAfterMs` member of the error itself, which OpenCode sends when the provider sent a delay.
+3. The latest reset among the exhausted [console windows](#usage-windows). `provider.quota` never uses this source, because any provider can send it. The credential-verification session reads no windows.
+
+With none of them, the run retries on the exponential backoff, holds nothing, and counts toward `agent.max_sessions`.
 
 The refusal fixtures come from a real OpenCode talking to a local stand-in upstream. No refusal from a real provider was captured, so whether a live refusal carries a delay is not established.
+
+---
+
+## Token limits
+
+A prompt error whose `data.errorName` is `output-limit` ends the turn `turn_token_limit`: the answer was still cut after OpenCode's own continuations. An overflowing prompt or conversation is not recognized. It ends with `provider.invalid-request`, which an ordinary bad request also uses, or with `compaction.failed`, which a malformed summary also produces. Both end `response_error` and are retried.
 
 ---
 
@@ -142,7 +154,7 @@ OpenCode's handshake reports the name `OpenCode`, advertises session loading, an
 | Permission request | A request that offered a refusing option was refused inside the protocol. For a tool the model called directly, OpenCode then ended the turn with the `cancelled` stop reason and Sortie recorded it as failed. For a tool called from inside OpenCode's `execute` code tool, the refusal came back to the model as that tool's result, and the turn went on and succeeded. A question OpenCode would put to a person is cancelled by OpenCode itself and the model continues; this is stated from OpenCode's source, because no launch put such a question to the model. |
 | Runtime failure | A provider answering HTTP 400, set up through a stand-in upstream, ended the turn with a protocol-level error response. A bad model id cannot induce this, because it falls back to the default model. |
 | Lost process | After one kill of the process group, the launch reported a lost connection. |
-| Output-token limit | OpenCode continues a reply cut at its output-token limit by itself, so a prompt does not end with `max_tokens` or `max_turn_requests`. Three consecutive truncated replies end the turn with an internal error that names `output-limit`. |
+| Output-token limit | OpenCode continues a reply cut at its output-token limit by itself, so a prompt does not end with `max_tokens` or `max_turn_requests`. Three consecutive truncated replies end the turn with an internal error that names `output-limit`, which Sortie reports as `turn_token_limit`. |
 | Refusal | No measurement produced a `refusal` stop reason or a runtime refusal, so both are not observed. |
 | Windows | Not observed. |
 

@@ -223,6 +223,23 @@ If the stop landed while the run was in self-review, or before that phase starte
 
 4. **Set a warning threshold so the agent wraps up next time instead of getting cut off.** `agent.token_warning_percent` logs `token warning threshold reached` and marks the `cost_budget` tool's `warning_reached` field before the ceiling stops a run, giving a well-prompted agent room to finish cleanly. See [how to control agent costs](/guides/control-costs/#warn-before-the-ceiling-stops-a-run).
 
+## An issue is parked at a model token limit
+
+```
+level=ERROR msg="worker run failed, non-retryable, releasing claim" issue_id="PROJ-42" issue_identifier="PROJ-42" error="agent turn 2: agent: turn_token_limit: turn token limit reached"
+level=WARN msg="issue parked" issue_id="PROJ-42" issue_identifier="PROJ-42" reason="turn_token_limit" parked_state="In Progress" label="needs-human"
+```
+
+The prompt, the conversation, or an answer outgrew what the model accepts. The issue carries the parking label, and the dashboard lists it as "Parked: model token limit reached". Sortie does not retry, because it cannot tell whether the next run fits. This is not a provider usage limit, which [waits for its reset](/guides/configure-retry-behavior/#wait-for-a-provider-usage-limit) on its own, and not `agent.max_tokens`, which is Sortie's own spend budget.
+
+1. **Find out what overflowed.** Read the run's `error` in the log or in the [run history](/reference/http-api/#get-apiv1runs-run-history). The runtime's own message, when it has one, follows the error kind.
+
+2. **Change something before you release the issue.** The next run starts a new session, so the long conversation is gone. A prompt that was too long by itself stops the run again unless you shorten the issue description, split the issue, trim the prompt template, or pick a model with a larger context window or output limit. If your runtime's automatic compaction is off, turn it on.
+
+3. **Release the issue.** Remove the parking label, or move the issue to another state. The label rules are the same as for [other parks](/guides/configure-retry-behavior/#park-issues-stuck-in-a-loop-of-empty-runs). A [pull request fix the park held](/reference/reactions/#token-limit-parks-hold-fix-reactions) starts at its next check, which for CI can be five minutes away. If Sortie restarted during the park and the held fix is gone, move the issue back to an active state to start a new run.
+
+If a run clearly overflowed but was recorded as completed or retried, your runtime may report that ending in a way Sortie cannot recognize. Each agent reference lists what it recognizes: [Claude Code](/reference/adapter-claude-code/#token-limits), [Codex](/reference/adapter-codex/#error-category-mapping), and the [Agent Client Protocol runtimes](/reference/adapter-agent-client-protocol/#token-limits).
+
 ## Issue keeps re-running and never advances
 
 ```
@@ -429,7 +446,7 @@ An issue listed there is eligible. Its entry says what holds it and what release
 
 8. **A retry keeps being rescheduled with `retry agent settings refused`.** The retry queue shows that text as the issue's error. The settings the retry would run with, a [dispatch rule's](/guides/configure-dispatch-rules/) block laid over the agent kind's block, fail a check that is an error, usually after an edit to `WORKFLOW.md`. Run `sortie validate` to see the same check, then fix the settings and the next retry starts. The `check` and `diagnostic` fields of the log record name the failure; see [dispatch and agent settings](/guides/monitor-with-logs/#dispatch-and-agent-settings).
 
-9. **The issue is parked.** A parked issue stays in its active tracker state and is skipped on every poll until a person releases it. Check the `parked` list of `GET /api/v1/state`, or `GET /api/v1/{identifier}` for `status: "parked"`; the entry names the reason and the parking label. See [release a parked issue](/guides/configure-retry-behavior/#park-issues-stuck-in-a-loop-of-empty-runs) for how a park lifts.
+9. **The issue is parked.** A parked issue stays in its active tracker state and is skipped on every poll until a person releases it. Check the `parked` list of `GET /api/v1/state`, or `GET /api/v1/{identifier}` for `status: "parked"`; the entry names the reason and the parking label. For `turn_token_limit`, see [an issue is parked at a model token limit](#an-issue-is-parked-at-a-model-token-limit). See [release a parked issue](/guides/configure-retry-behavior/#park-issues-stuck-in-a-loop-of-empty-runs) for how a park lifts.
 
 10. **The running configuration is not the file you edited.** A reload that fails validation keeps the previous configuration in force. Sortie logs the failure and reports it in the `health` block of the state endpoint: `curl -s localhost:7678/api/v1/state | jq '.health.workflow'` prints the error, the time of the last successful load, and how many loads have failed since. A `status` of `fail` means the process still runs the older file; `/readyz` keeps passing in that case. Run `sortie validate` on the file, fix the error it reports, and the next reload clears the failure. To see what the process applies instead, run `curl -s localhost:7678/api/v1/state | jq '.config.tracker.active_states, [.config.dispatch.rules[].name]'`. See the [HTTP API reference](/reference/http-api/#get-apiv1state-system-state) for every `health` and `config` member.
 

@@ -323,8 +323,8 @@ When `turn/completed` carries `status: "failed"`, the `turn.error.codexErrorInfo
 |---|---|---|
 | `Unauthorized` | `credential_unverified` | Invalid or expired API credentials. The message reads `the agent runtime refused its credential:` followed by the app-server's own message. |
 | `BadRequest` | `response_error` | Malformed request. |
-| `ContextWindowExceeded` | `turn_failed` | Token limit exceeded. |
-| `UsageLimitExceeded` | `turn_failed` | API usage quota exhausted. |
+| `ContextWindowExceeded` | `turn_token_limit` | The context window is full. |
+| `UsageLimitExceeded` | `usage_limit` | The account's [usage limit](#usage-limits) is reached. |
 | `SandboxError` | `turn_failed` | Sandbox enforcement failure. |
 | `HttpConnectionFailed` | `turn_failed` | Upstream API connection failure. |
 | `ResponseStreamConnectionFailed` | `turn_failed` | SSE/WebSocket stream connection failure. |
@@ -336,7 +336,9 @@ When `turn/completed` carries `status: "failed"`, the `turn.error.codexErrorInfo
 
 The adapter compares the value without regard to case and accepts both wire forms: a plain string, and an object with one member named for the value. Whichever form arrives, or when the field is absent or unreadable, the turn keeps the app-server's own error message.
 
-`response_error`, `turn_failed`, and `credential_unverified` are all retryable with exponential backoff by [Sortie's default agent-error retry classification](/reference/errors/#agent-errors), same as every other agent error kind above `agent_not_found` and `invalid_workspace_cwd`; `codexErrorInfo` distinguishes only which error kind is reported, not whether the orchestrator retries.
+`response_error`, `turn_failed`, and `credential_unverified` are retried with exponential backoff, `usage_limit` [waits for the reported reset](/guides/configure-retry-behavior/#wait-for-a-provider-usage-limit), and `turn_token_limit` is not retried; see [agent errors](/reference/errors/#agent-errors).
+
+Two endings are not reported as a token limit, and both end `turn_failed`: an answer cut at a length limit, which arrives as `Other`, and a prompt above 1,048,576 characters, which Codex rejects before the model reads it.
 
 ### Process exit handling
 

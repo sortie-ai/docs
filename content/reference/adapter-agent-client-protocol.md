@@ -343,7 +343,7 @@ A notification naming a session identifier other than the one this session is ru
 
 ## Turn disposition
 
-The `session/prompt` response's `stopReason` decides how the turn ends, unless the adapter itself induced a cancellation or the runtime asked for something only a person could answer, either of which overrides whatever `stopReason` the response goes on to carry.
+The `session/prompt` response's `stopReason` decides how the turn ends, unless the adapter itself induced a cancellation or the runtime asked for something only a person could answer, either of which overrides whatever `stopReason` the response goes on to carry. A usage-limit refusal or a [token limit](#token-limits) that the runtime reports outside the stop reason overrides it too.
 
 | `stopReason` | Outcome | Error kind |
 |---|---|---|
@@ -357,9 +357,9 @@ The `session/prompt` response's `stopReason` decides how the turn ends, unless t
 
 Whether a runtime's own implementation actually produces every one of these five values, and what each one means for that runtime specifically, is that runtime's to document; see the runtime-specific pages linked at the top of this page.
 
-`refusal` and `max_tokens` are treated as non-retryable classification decisions rather than transport failures: a retry of the same input would meet the same refusal or the same limit. `max_turn_requests` is retryable with exponential backoff, since a fresh turn starts a new request budget on the runtime's side.
+`refusal` and `max_tokens` are not retried. A retry of a refusal would meet the same refusal. After a token limit Sortie cannot know whether the next run fits, so it [parks the issue](/reference/state-machine/#token-limit-parks). `max_turn_requests` is retryable with exponential backoff, since a fresh turn starts a new request budget on the runtime's side.
 
-Two conditions precede a `stopReason` read at all: a protocol-level error on the response reports `response_error`, except code `-32000`, which reports `credential_unverified`; and a lost connection reports `port_exit`.
+Two conditions precede a `stopReason` read at all: a protocol-level error on the response reports `response_error`, except code `-32000`, which reports `credential_unverified`, and except an error Sortie reads as a usage limit or a [token limit](#token-limits); and a lost connection reports `port_exit`.
 
 A lost connection covers the subprocess exiting, the stream ending, and a write to the runtime failing while a turn is active, when the connection's own end of stream does not follow within `read_timeout_ms` of that failure; a line exceeding the connection's bound reports `turn_outcome_unknown` instead, because it is a different failure from losing the process.
 
@@ -416,7 +416,7 @@ Sortie selects a session's declaration from the `agentInfo.name` of the `initial
 - Any other name selects the default declaration.
 - A response that carries no name selects the declaration of the runtime `agent.command` names, and the default declaration when it names none. `agent.command` names a runtime when one of its words is the runtime's executable or npm package; on an SSH launch Sortie reads the remote command, never the `ssh` executable.
 
-Before the handshake, the command alone decides what the launch carries for measurement: the OpenCode title setting, and the `initialize` subscription that lets Sortie read a Copilot CLI usage-limit refusal.
+Before the handshake, the command alone decides what the launch carries for measurement: the OpenCode title setting, and the `initialize` subscription that lets Sortie read a Copilot CLI usage-limit refusal or token limit.
 
 When the handshake names a runtime other than the one `agent.command` names, the session runs under the handshake's declaration and logs one `Warn` record, with `component=clientprotocol-adapter`:
 
@@ -425,6 +425,22 @@ When the handshake names a runtime other than the one `agent.command` names, the
 | `agent runtime differs from its configured command` | `configured_runtime`, the declaration the command named; `handshake_runtime`, the name the handshake reported; `usage_declaration`, the declaration the session runs under |
 
 Sortie does not start the runtime again. A command that names no runtime Sortie ships a declaration for logs nothing.
+
+---
+
+## Token limits
+
+A turn that a token limit of the model ended is reported as `turn_failed` with error kind `turn_token_limit`. The `max_tokens` stop reason does so for every runtime. Sortie also recognizes these runtime-specific shapes:
+
+| Runtime | Also recognized |
+|---|---|
+| [Copilot CLI](/reference/agent-client-protocol-copilot/#token-limits) | Some rejected prompts and cut answers |
+| [OpenCode](/reference/agent-client-protocol-opencode/#token-limits) | An answer still cut after the runtime's own continuations |
+| [Kiro CLI](/reference/agent-client-protocol-kiro/#token-limits), `--agent-engine v3` | An overflow with auto-compaction off |
+| [Gemini CLI](/reference/agent-client-protocol-gemini/#a-normal-looking-stop-reason-does-not-mean-the-turn-ended-cleanly) | Nothing else |
+| Any other runtime | Nothing else |
+
+Each runtime page also lists the endings Sortie misses. An ending Sortie does not recognize keeps the outcome it would otherwise have. When a turn reports more than one thing, a `cancelled` stop reason wins, then a usage-limit refusal, then the token limit. A token limit met by the [credential-verification request](#the-credential-verification-request) ends `credential_unverified` and is retried.
 
 ---
 

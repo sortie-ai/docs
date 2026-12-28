@@ -79,6 +79,25 @@ When each turn ends, Sortie asks Kiro CLI for the credits used against the accou
 
 Each usage entry that has a limit is one limit, labelled `Monthly` followed by the entry's display name and `limit`. The amount is reported in `credits`, used against the limit, and the share used is derived from it. The reset time is the start of the billing-cycle reset date, in UTC, because Kiro CLI states a date with no time. An entry without a limit is not reported, and the limits carry no status. The pulls stop for the session when Kiro CLI answers neither of the two usage requests it is asked.
 
+## Token limits
+
+On `--agent-engine v3`, Sortie ends a turn `turn_token_limit` in these cases:
+
+| Ending | Recognized by |
+|---|---|
+| Overflow with auto-compaction off (`chat.disableAutoCompaction`) | A prompt error whose `data.errorType` is `ContextWindowExceededError` |
+| An answer cut at the output limit | The `max_tokens` stop reason |
+
+These endings are not recognized, because nothing the runtime sets separates them:
+
+| Engine | Ending | Outcome |
+|---|---|---|
+| `v3`, default settings | Overflow | `turn_request_limit` after 300 requests, as for a long turn that uses many tools; retried |
+| Default | Overflow | `response_error`, retried |
+| Default | An answer cut | Completed |
+
+---
+
 ## Spend in credits
 
 Kiro CLI reports what a turn spent only in credits, the unit its vendor bills in, and Sortie records that amount with the run in the unit `credits`. Sortie reads each turn's credits from the report Kiro CLI sends as the turn completes, on the default engine and under `--agent-engine v3` alike, and holds them on the run as a whole rather than on a model. Local launches and launches on SSH worker hosts are recorded the same way.

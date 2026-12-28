@@ -31,7 +31,7 @@ Install the CLI with `npm install -g @github/copilot` and confirm `copilot` is o
 | `--allow-all-tools` | Approves every tool permission request, Sortie's own tools included. The sample workflow uses it. An unattended run needs this switch or `--allow-all`, which approves the same requests and also grants path verification and URL access; see [the permission posture](#the-permission-posture). |
 | `--model <id>` | Selects the model for the session. Without it the account default applies. |
 
-The sample leaves `--model` out. Pass it as shown to pin a model, in `agent.command` or in `agent-client-protocol.args`, and set `agent-client-protocol.model` to the same id. Where the session lists a select option under the protocol's `model` category, Sortie sets that option to the id each time a session opens, and an id the option does not offer fails the session start. Where the session lists none, Sortie logs one warning, `model not applied by the agent`, and the run uses the `--model` id. An id the runtime does not know does not fail the launch: the run executes on the account default and nothing marks it, so confirm the id against what the account offers. The key also scopes a [usage-limit hold](#usage-limit-refusals).
+The sample leaves `--model` out. Pass it as shown to pin a model, in `agent.command` or in `agent-client-protocol.args`, and set `agent-client-protocol.model` to the same id. Where the session lists a select option under the protocol's `model` category, Sortie sets that option to the id each time a session opens, and an id the option does not offer fails the session start. Where the session lists none, Sortie logs one warning, `model not applied by the agent`, and the run uses the `--model` id. An id the account does not offer fails the session start, with a message such as `Model "no-such-model-xyz" is not available`. An earlier Copilot CLI release ran the account default instead and reported nothing, so on an older installation confirm the id against what the account offers. The key also scopes a [usage-limit hold](#usage-limit-refusals).
 
 A switch the runtime rejects, or a combination it cannot start, fails the run before its first turn with the runtime's exit status and error text. Two cases were measured: an unknown `--reasoning-effort` level exits before the handshake, and a model that has no reasoning configuration fails session creation when a level is set.
 
@@ -204,13 +204,32 @@ With the subscription in place, the turn ends as a usage-limit refusal, and the 
 
 ---
 
+## Token limits
+
+Copilot CLI ends a turn that hit a token limit with a normal stop reason. Sortie reads the runtime's session events instead, through the subscription described under [usage-limit refusals](#usage-limit-refusals), and ends the turn `turn_token_limit` in these cases:
+
+| Ending | Recognized when |
+|---|---|
+| The runtime rejects the prompt before sending it | A `session.error` of type `query` carries no `statusCode`, the latest `usage_update` reports `used` above `size`, and the turn's newest compaction did not fail for a cause other than `context_limit` |
+| The provider rejects the prompt after history was dropped | A `session.error` of type `context_limit` |
+| An answer stays cut at a length limit, such as a full window | An `assistant.usage` event carries `finishReason` `length`, from an initiator other than `sub-agent`, and no model request follows |
+
+These endings are not recognized, and the turn is recorded completed:
+
+- A provider rejects the prompt with no history to drop, or with a text the runtime does not classify.
+- A prompt is over the window while compaction fails in a provider outage. A healthy session ends the same way and completes once the provider is back.
+
+A launch without the subscription recognizes none of the three cases.
+
+---
+
 ## Session behavior
 
 A continued session loads the earlier session by its identifier in a fresh process, and the recall turn returns what the seed turn asked it to remember. The runtime's handshake advertises `close` and `list` in its session capabilities, and no `resume`. A load within the UTC minute in which the runtime created the session waits up to a minute. The runtime offers no way to delete a session, so the conversation of each credential-verification request stays in its store.
 
 | Case | What Sortie sees |
 |---|---|
-| A model endpoint fails, or the prompt exceeds the model's budget | The runtime renders the error as agent text beginning `Error:` and ends the turn with a normal stop reason. Nothing on the wire marks the failure, so Sortie records a completed turn. |
+| A model endpoint fails, or the prompt exceeds the model's budget | The runtime renders the error as agent text beginning `Error:` and ends the turn with a normal stop reason. Sortie tells a [usage-limit refusal](#usage-limit-refusals) or a [token limit](#token-limits) from the runtime's session events. Any other such failure is recorded as a completed turn. |
 | The model declines a request | The turn ends normally and the refusal is the model's own prose. No `turn_refused` outcome was produced. |
 | A model id the runtime's multiplier table does not know | The runtime prints a notice, "Warning: No token count multiplier is known", as agent text before the first usage report. |
 | A tool call asks for permission | Sortie refuses, the turn ends as completed, and the next turn continues the session; see [the permission posture](#the-permission-posture). |

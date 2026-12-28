@@ -320,6 +320,8 @@ This differs from fresh-work retries (stall recovery and transient agent errors)
 
 Each kind keeps its own pending entry, fingerprint, and attempt counter. A successful auto-merge, or escalation of any single kind, cleans up only that kind's state and leaves the others on the same issue intact.
 
+One park stops the fix reactions. An issue [parked at a model token limit](/guides/troubleshoot-common-failures/#an-issue-is-parked-at-a-model-token-limit) gets no CI, review, bot review, or merge conflict fix turn until you release it, although `auto_merge` can still merge its pull request.
+
 ## Verify the setup
 
 Confirm reactions are wired correctly before trusting them in production.

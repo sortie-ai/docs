@@ -225,7 +225,7 @@ agent:
   max_concurrent_agents: 2
 ```
 
-- [`agent.max_sessions`](#cap-sessions-per-issue) caps the runs an issue gets. A run that a provider usage limit refused with a future reset time is left out of that count only when its token figure records no output token, so a refused run with no token figure still counts.
+- [`agent.max_sessions`](#cap-sessions-per-issue) caps the runs an issue gets. A run that a [provider usage limit refused](/guides/configure-retry-behavior/#wait-for-a-provider-usage-limit) is left out of that count only when Sortie knows it did no work.
 - [`agent.max_turns`](#limit-turns-per-session) caps the turns of each run, and `agent.turn_timeout_ms` caps the wall-clock time of each turn. Its default is `3600000` (one hour), and it cannot be turned off. With the values above, an issue gets at most 3 runs of 5 turns of 30 minutes each: 7.5 hours of agent time.
 - `agent.stall_timeout_ms` stops a session that has gone silent, and `agent.max_consecutive_absences` parks an issue whose runs leave no evidence of work. See [catch stalled sessions](/guides/configure-retry-behavior/#catch-stalled-sessions) and [park issues stuck in a loop of empty runs](/guides/configure-retry-behavior/#park-issues-stuck-in-a-loop-of-empty-runs).
 - [`agent.max_concurrent_agents`](#throttle-concurrency) caps how many such runs spend at the same time.

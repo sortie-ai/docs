@@ -66,9 +66,9 @@ The budget field differs by kind: `ci_failure` and `auto_merge` use `max_retries
 
 A budget of `0` escalates `ci_failure` and `merge_conflicts` on the first actionable signal with no fix attempt. `auto_merge` is the exception: its escalation check requires `max_retries` greater than zero, so a budget of `0` turns count-based escalation off entirely instead of making it immediate.
 
-Polling is bounded, for every kind, by `watch_window_ms`, a shared and configurable field: once it elapses, the orchestrator drops the entry and logs a warning instead of escalating, so the reaction goes silent with no tracker-visible signal. The window never drops an entry that holds a [standing escalation](#standing-escalations), and never drops a `review_comments` entry whose pull request is [waiting on a required approval](#waiting-on-a-required-approval). `review_comments`, `bot_review`, `merge_conflicts`, and `auto_merge` default to thirty minutes. For `auto_merge` the window is measured from the entry's creation. For the other three it is measured from the last time the entry waited for the issue's retry slot, or from the entry's creation when it never has.
+Polling is bounded, for every kind, by `watch_window_ms`, a shared and configurable field: once it elapses, the orchestrator drops the entry and logs a warning instead of escalating, so the reaction goes silent with no tracker-visible signal. The window never drops an entry that holds a [standing escalation](#standing-escalations), and never drops a `review_comments` entry whose pull request is [waiting on a required approval](#waiting-on-a-required-approval). `review_comments`, `bot_review`, `merge_conflicts`, and `auto_merge` default to thirty minutes. For `auto_merge` the window is measured from the entry's creation. For the other three it is measured from the entry's latest watch restart, or from its creation when it has had none. A wait for the issue's retry slot restarts the watch from the time of that wait, and a wait under a [token limit park](#token-limit-parks-hold-fix-reactions) restarts it from the next check that wait schedules.
 
-`ci_failure` defaults instead to twenty-four hours, measured from the last recorded head change rather than from entry creation. Every kind's value must be non-negative and must not exceed `9223372036854` (about 292 years); `0` removes the bound entirely, and where the bound does apply, the entry drops with the same silent warning and no escalation. A pending reaction's `watch_ends_at` in the [HTTP API](/reference/http-api/#field-notes) reports when its window ends.
+`ci_failure` defaults instead to twenty-four hours, measured from the last recorded head change, or from the entry's creation while it has recorded none. It is measured from the next check scheduled by the last wait under a token limit park when that is later. A wait for the retry slot does not restart it. Every kind's value must be non-negative and must not exceed `9223372036854` (about 292 years); `0` removes the bound entirely, and where the bound does apply, the entry drops with the same silent warning and no escalation. A pending reaction's `watch_ends_at` in the [HTTP API](/reference/http-api/#field-notes) reports when its window ends.
 
 An authentication-class or payload-class merge error still escalates `auto_merge` immediately regardless of the budget. To get near-immediate escalation on a failed merge, set `auto_merge.max_retries: 1`, the lowest budget its count-based check honors, which escalates after the first failed attempt.
 
@@ -131,6 +131,20 @@ When the tracker reports the issue in a terminal state, that release is immediat
 This happens whether or not a worker is still running for the issue, so the two [label-command kinds](/reference/label-commands/), which carry no expiry, stop polling the pull request's label journal as soon as the issue closes instead of continuing for the life of the process, and the issue is available for a fresh dispatch the moment it is reopened into an active state.
 
 The stored escalation records of the issue are deleted with the entries. Fingerprint rows and the stored record of [comments already given](#comments-already-given) are not deleted by this path. See the [state machine reference](/reference/state-machine/) for the claim and retry model.
+
+### Token limit parks hold fix reactions
+
+While an issue is [parked](/reference/state-machine/#token-limit-parks) with the reason `turn_token_limit`, `ci_failure`, `review_comments`, `bot_review`, and `merge_conflicts` start nothing for it. A check that finds work to dispatch runs no triage command, starts no fix turn, and begins no escalation. The reaction stays pending with the [`wait`](/reference/http-api/#field-notes) value `parked` and logs `issue parked, deferring` at debug level. An escalation that already stands is judged as usual.
+
+Each such wait restarts the watch window from the next check it schedules, so the window does not expire while work waits for the release. A check that finds nothing to dispatch does not restart it.
+
+`auto_merge`, `merge_completion`, and the [label commands](/reference/label-commands/) are not held, so an approved, mergeable pull request of a parked issue can still merge.
+
+When the run the token limit stopped, or a run queued behind it, was one of the four fix reactions, Sortie puts that reaction back and clears the dispatched mark on its fingerprint, so the same subject can be acted on after the release. The queued run gives back its try. The try of the stopped run stays counted, so a kind whose budget that try used up escalates instead of dispatching again.
+
+A held reaction does not start at the release. It starts on the first poll tick at or after its next check, the `next_poll_at` of its row: at most five minutes away for `ci_failure`, whose checks back off, and at most `poll_interval_ms` away for the other three. A [check reaction now request](/reference/http-api/#post-apiv1reactionsidentifierkindcheck-check-a-pending-reaction-now) brings it forward.
+
+Pending reactions are held in memory. A restart during the park brings a fix reaction back only as [startup recovery](/reference/state-machine/#recovery-at-startup) rebuilds any other: for an issue in `tracker.handoff_state` at startup whose latest successful run, and the push recorded for it, fall within the last 30 days. The cleared fingerprint mark is stored and survives. The try counters do not.
 
 ### Cross-kind isolation
 
@@ -376,7 +390,7 @@ Polls CI status for Sortie-created branches and dispatches a continuation turn w
 | Field              | Type    | Default      | Description                                                       |
 | ------------------ | ------- | ------------ | ----------------------------------------------------------------- |
 | `max_log_lines`     | integer | `50`         | Maximum number of log lines in the CI failure excerpt injected into the prompt. The `[sortie]` lines described under the excerpt format below are not counted, so the excerpt holds at most this value plus three lines. `0` disables log injection. |
-| `watch_window_ms`   | integer | `86400000`   | Milliseconds the watch keeps following a pull request since its last recorded head change (twenty-four hours by default). Must be non-negative and must not exceed `9223372036854` (about 292 years). `0` removes the bound. A standing escalation is never aged out. |
+| `watch_window_ms`   | integer | `86400000`   | Milliseconds the watch keeps following a pull request counted from the last recorded head change or a later [token limit park](#retry-budgets) wait (twenty-four hours by default). Must be non-negative and must not exceed `9223372036854` (about 292 years). `0` removes the bound. A standing escalation is never aged out. |
 
 **Activation:** active when `provider` names a registered CI status provider and an SCM adapter is also configured. `provider` must match the provider named by every other active SCM reaction; a mismatch fails startup and is reported by `sortie validate` under the `reactions.scm_provider_conflict` check.
 
@@ -433,7 +447,7 @@ Bot-authored comments are excluded when the forge marks their author as a bot ac
 | `poll_interval_ms`       | integer | `120000` | Minimum interval between review API polls per issue. Minimum: `30000`.                     |
 | `debounce_ms`            | integer | `60000`  | Wait after the newest detected comment before dispatching. Must be non-negative.           |
 | `max_continuation_turns` | integer | `3`      | Hard cap on review-triggered continuations per PR. Must be positive.                       |
-| `watch_window_ms`        | integer | `1800000` | Milliseconds a pending entry is kept (thirty minutes by default), measured from the last time the entry waited for the issue's retry slot, or from its creation when it never has. Must be non-negative and must not exceed `9223372036854` (about 292 years). `0` removes the bound. A standing escalation is never aged out, and neither is an entry [waiting on a required approval](#waiting-on-a-required-approval). |
+| `watch_window_ms`        | integer | `1800000` | Milliseconds a pending entry is kept (thirty minutes by default), measured from the entry's latest [watch restart](#retry-budgets), or from its creation when it has had none. Must be non-negative and must not exceed `9223372036854` (about 292 years). `0` removes the bound. A standing escalation is never aged out, and neither is an entry [waiting on a required approval](#waiting-on-a-required-approval). |
 
 **Activation:** active when `provider` names a registered SCM adapter. Pull requests are watched for review comments only while this block is present; another reaction kind alone does not start review polling. The agent or an `after_run` hook must write `pr_number` (positive integer), `owner`, and `repo` to `.sortie/scm.json` in the workspace. When any field is missing or zero, review polling is skipped for that workspace with no error.
 
@@ -496,7 +510,7 @@ Polls comments authored by automated review tools (linters, static analyzers, se
 | `poll_interval_ms`       | integer         | `60000`   | Minimum interval between bot-comment polls per issue. Minimum: `30000`. Tighter than `review_comments` (`120000`) because bot comments arrive in bulk right after a push rather than at reviewer pace. |
 | `max_continuation_turns` | integer         | `5`       | Hard cap on bot-review continuations per PR. Must be positive. Higher than `review_comments` (`3`) because bot fixes are mechanical.                          |
 | `bot_usernames`          | list of strings | _(empty)_ | Allowlist of bot logins, matched case-insensitively. Extends classification to review tools that comment under a regular user account. Empty by default, so only accounts the forge marks as bots match, and on `gitea` nothing matches. |
-| `watch_window_ms`        | integer         | `1800000` | Milliseconds a pending entry is kept (thirty minutes by default), measured from the last time the entry waited for the issue's retry slot, or from its creation when it never has. Must be non-negative and must not exceed `9223372036854` (about 292 years). `0` removes the bound. A standing escalation is never aged out. |
+| `watch_window_ms`        | integer         | `1800000` | Milliseconds a pending entry is kept (thirty minutes by default), measured from the entry's latest [watch restart](#retry-budgets), or from its creation when it has had none. Must be non-negative and must not exceed `9223372036854` (about 292 years). `0` removes the bound. A standing escalation is never aged out. |
 
 **Activation:** active when `provider` names a registered SCM adapter, on its own, with no other `reactions` block required. The agent or an `after_run` hook must write `pr_number` (positive integer), `owner`, `repo`, and `branch` (all non-empty) to `.sortie/scm.json` in the workspace. When any field is missing or zero, bot-review polling is skipped for that workspace with no error.
 
@@ -548,7 +562,7 @@ The WORKFLOW.md key is `merge_conflicts` (plural); the runtime and persisted kin
 | Field              | Type    | Default | Description                                                                |
 | ------------------ | ------- | ------- | -------------------------------------------------------------------------- |
 | `poll_interval_ms` | integer | `60000` | Minimum interval between mergeability checks per issue. Minimum: `30000`.   |
-| `watch_window_ms`  | integer | `1800000` | Milliseconds a pending entry is kept (thirty minutes by default), measured from the last time the entry waited for the issue's retry slot, or from its creation when it never has. Must be non-negative and must not exceed `9223372036854` (about 292 years). `0` removes the bound. A standing escalation is never aged out. |
+| `watch_window_ms`  | integer | `1800000` | Milliseconds a pending entry is kept (thirty minutes by default), measured from the entry's latest [watch restart](#retry-budgets), or from its creation when it has had none. Must be non-negative and must not exceed `9223372036854` (about 292 years). `0` removes the bound. A standing escalation is never aged out. |
 
 Two common fields take kind-specific defaults here. `max_retries` defaults to `1`, not the common `2`, because a conflict that survives one rebase is unlikely to clear on a retry. `max_retries: 0` does not disable the kind; it escalates on the first detected conflict with no rebase attempt. To disable merge-conflict handling, omit the `merge_conflicts` block.
 

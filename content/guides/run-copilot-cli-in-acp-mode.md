@@ -154,7 +154,7 @@ level=INFO msg="turn started" issue_identifier=PROJ-42 turn_number=1 max_turns=1
 
 Then check these:
 
-- **The model.** Compare the model the run reports, on the dashboard or in the log, with the one you set. An id Copilot CLI does not know can run the account default without an error.
+- **The model.** Compare the model the run reports, on the dashboard or in the log, with the one you set. Current releases fail the session start on an id the account does not offer, but an earlier release ran the account default without an error.
 - **Warnings from the session.** A `config_options` entry, an `effort`, or a `model` the session does not apply draws a warning, and the run goes on with the current value.
 - **Your tool policy.** A tool you denied does not run. A tool your switches approve does.
 - **Sortie's tools.** Ask a first issue to call one of them, and confirm the call appears in the turn.

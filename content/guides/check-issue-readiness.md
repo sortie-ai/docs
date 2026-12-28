@@ -77,7 +77,7 @@ Title: {{ .issue.title }}
 
 An issue is ready when a person who has never seen it could tell from the text alone what behavior to change or add, where in the product it happens, and how to tell the work is done. Read the repository to check that what the issue names exists. Do not create, edit or delete any file other than .sortie/status.
 {{ if .park }}
-You stopped on this issue earlier and a person has since released it: {{ .park.statement }}
+A person released this issue after it was parked.{{ if .park.statement }} You stopped on it earlier: {{ .park.statement }}{{ end }}
 Check it again against the description above and any new comments.
 {{ end }}
 When you have decided, write the verdict to .sortie/status and stop.

@@ -146,7 +146,7 @@ A refusal by the agent provider's usage limit that reports its reset time is the
 
 ### Wait for a provider usage limit
 
-When a provider refuses work because the account's usage limit is reached, backing off every few minutes only starts sessions that fail at once. Claude Code and Codex report the refusal together with the time the limit resets, and Sortie waits for that time instead. Other agent kinds do not report it, so a refusal from them retries on the exponential backoff above.
+When a provider refuses work because the account's usage limit is reached, backing off every few minutes only starts sessions that fail at once. Claude Code, Codex, and the `agent-client-protocol` runtimes whose refusal Sortie recognizes can report when the limit resets, and Sortie waits for that time instead. A refusal with no reset time retries on the exponential backoff above. A conversation that outgrew the model is a [different limit](/guides/troubleshoot-common-failures/#an-issue-is-parked-at-a-model-token-limit).
 
 Nothing needs configuring. When the reported reset is in the future, Sortie:
 
@@ -156,7 +156,7 @@ Nothing needs configuring. When the reported reset is in the future, Sortie:
 
 The wait is capped at 7 days past the moment of the refusal. A refusal that reports no reset time, or one that is already past, takes the ordinary backoff and holds nothing.
 
-A refused run does not use up `agent.max_sessions` when it produced no output tokens. A refused run with output tokens, or with no token report, counts like any failed session. Its history status reads `usage_limited`.
+A refused run does not use up `agent.max_sessions` when Sortie knows it did no work, and its history status then reads `usage_limited`. Any other refused run counts like a failed session. In particular, a refused Copilot CLI, Gemini CLI, or Kiro CLI run with no token figure counts, because those runtimes can spend without showing it. The [`agent.max_sessions` reference](/reference/workflow-config/#agent) lists the exact conditions.
 
 The hold and the retry survive a restart. The hold lifts early when a run of the same agent kind that started after the hold began ends normally.
 
@@ -175,7 +175,7 @@ Some failures indicate a configuration problem that retrying won't fix. Sortie r
 |-------|---------|
 | `agent_not_found` | Agent binary missing from PATH |
 | `invalid_workspace_cwd` | Workspace directory doesn't exist or isn't accessible |
-| `turn_cancelled` | Turn was killed (e.g., stall detection) |
+| `turn_cancelled` | Sortie cancelled the turn itself, for example because the issue reached a final state or left the active states, a token or money budget was reached, or Sortie is shutting down. A [stalled session](#stall-detection) is cancelled too, but it does get a retry. |
 | `turn_input_required` | Agent asked for human input |
 | Tracker auth errors | 401/403 from your tracker |
 | `tracker_not_found` | 404: issue or resource doesn't exist |
@@ -188,6 +188,8 @@ level=ERROR msg="worker run failed, non-retryable, releasing claim" error="agent
 ```
 
 For the full error catalog with every error kind and its retry classification, see the [error reference](/reference/errors/).
+
+An issue still in an active state can be picked up again at the next poll tick. `turn_token_limit` is not retried either, but a new run at every poll would pay for the same overflow, so Sortie parks the issue instead. See [an issue is parked at a model token limit](/guides/troubleshoot-common-failures/#an-issue-is-parked-at-a-model-token-limit).
 
 ## Catch stalled sessions
 

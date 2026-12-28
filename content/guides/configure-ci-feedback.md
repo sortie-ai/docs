@@ -35,7 +35,7 @@ Once activated, Sortie hooks into the worker exit path. After each normal worker
 - **Pending.** Checks are still running. Sortie re-checks on the next tick.
 - **Failing.** At least one check failed. Sortie dispatches a continuation run with failure context injected into the prompt.
 
-The watch is bounded by `watch_window_ms` (default twenty-four hours), measured from the pull request's last recorded commit rather than from when the watch started. Reaching that age drops the entry with a log warning and no escalation; a value of `0` removes the bound. An entry with a standing escalation is never dropped by the window.
+The watch is bounded by `watch_window_ms` (default twenty-four hours), measured from the pull request's last recorded commit rather than from when the watch started (a [token limit park](/reference/reactions/#token-limit-parks-hold-fix-reactions) can move that start later). Reaching that age drops the entry with a log warning and no escalation; a value of `0` removes the bound. An entry with a standing escalation is never dropped by the window.
 
 If you don't see CI feedback triggering, check that your `after_run` hook writes `.sortie/scm.json` with `pr_number`, `owner`, `repo`, and `branch` all present. A workspace whose metadata carries a branch but no pull request identity logs `ci watch not seeded: workspace metadata missing pull request identity` at debug level; grep your logs for it to confirm this is the cause.
 

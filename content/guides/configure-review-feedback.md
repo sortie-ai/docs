@@ -394,7 +394,7 @@ All `reactions.review_comments` fields in one place:
 | `poll_interval_ms` | integer | `120000` | Minimum ms between review polls per issue. Min: `30000`. |
 | `debounce_ms` | integer | `60000` | Ms to wait after newest comment before dispatching. |
 | `max_continuation_turns` | integer | `3` | Hard cap on review-triggered continuation turns before escalation. |
-| `watch_window_ms` | integer | `1800000` | Ms a pending entry is kept, from the last time it waited for the issue's retry slot, or from its creation when it never has. Non-negative, not above `9223372036854`; `0` removes the bound. A standing escalation is never aged out. |
+| `watch_window_ms` | integer | `1800000` | Ms a pending entry is kept, from its latest [watch restart](/reference/reactions/#retry-budgets), or from its creation when it has had none. Non-negative, not above `9223372036854`; `0` removes the bound. A standing escalation is never aged out. |
 
 `max_retries` is also accepted, for schema consistency with the other reaction kinds, but `review_comments` does not consume it; the retry budget above is `max_continuation_turns`.
 

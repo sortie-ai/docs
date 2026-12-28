@@ -73,6 +73,8 @@ Continuation retry uses a fixed 1-second delay: it's not really backing off, it'
 
 Some errors stop retries immediately: agent binary not found, invalid workspace path, tracker authentication failure. These are non-retryable because they require operator intervention. No amount of waiting will make a missing binary appear.
 
+A token limit of the model also ends the retries, for another reason. A new run starts with an empty conversation, so it might fit, but Sortie cannot tell in advance. And releasing the claim would not stop anything: an issue still in an active state would be picked up at the next poll, with no backoff, and could overflow again each time. So Sortie [parks the issue](/reference/state-machine/#token-limit-parks), holds its pull request fixes, and leaves the choice to a person. A provider usage limit sounds similar and is a different problem. The account's allowance is used up, the conversation is fine, and time fixes it, so Sortie waits for the reset and asks nobody.
+
 A run that stopped because the agent asked for a decision only a person could give is in the same class for a different reason: a retry would re-enter the same request, so the claim is released and the run is recorded as needing a person rather than as a failure.
 
 **The handoff problem.** Without a feedback channel, continuation retry creates a loop: agent finishes → issue still active → retry → agent finds no work → exits normally → retry again, indefinitely. Sortie solves this with `tracker.handoff_state`: on normal exit, if the issue is still active, the orchestrator transitions it to a non-active state like "Human Review." The issue leaves the active set, and the continuation loop breaks.
