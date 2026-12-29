@@ -94,7 +94,7 @@ workspace:
 
 hooks:
   after_create: |
-    git clone --depth 1 git@github.com:yourorg/yourrepo.git .
+    git clone --depth 1 --no-single-branch git@github.com:yourorg/yourrepo.git .
   before_run: |
     git fetch origin main
     git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main

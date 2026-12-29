@@ -94,7 +94,7 @@ workspace:
 
 hooks:
   after_create: |
-    git clone --depth 1 git@github.com:yourorg/yourrepo.git .
+    git clone --depth 1 --no-single-branch git@github.com:yourorg/yourrepo.git .
   before_run: |
     git fetch origin main
     git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
@@ -175,7 +175,7 @@ This is a lot of configuration in one file. Let's walk through the pieces, start
 
 Three hooks automate git operations at different lifecycle points:
 
-**`after_create`** runs once, when the workspace directory is first created. We clone the repository into it. The `.` at the end of `git clone` tells git to clone into the current directory, which is the workspace. `--depth 1` fetches only the latest commit for speed.
+**`after_create`** runs once, when the workspace directory is first created. We clone the repository into it. The `.` at the end of `git clone` tells git to clone into the current directory, which is the workspace. `--depth 1` fetches only the latest commit of each branch for speed. `--no-single-branch` makes git track every branch, not only `main`. Without it, git rejects the second push from the same workspace.
 
 **`before_run`** runs before every agent attempt. It fetches the latest code from `main` and creates (or resets) a branch named `sortie/PROJ-55`. On the first run, this creates the branch. On a retry, it resets the branch to a clean state.
 

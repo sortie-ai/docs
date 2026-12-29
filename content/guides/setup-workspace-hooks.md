@@ -53,17 +53,17 @@ The most common `after_create` hook clones your project into the fresh workspace
 ```yaml
 hooks:
   after_create: |
-    git clone --depth 1 git@github.com:acme/backend.git .
+    git clone --depth 1 --no-single-branch git@github.com:acme/backend.git .
 ```
 
-The trailing `.` clones into the current directory (which is the workspace). `--depth 1` keeps clones fast by fetching only the latest commit.
+The trailing `.` clones into the current directory (which is the workspace). `--depth 1` keeps clones fast by fetching only the latest commit of each branch. Keep `--no-single-branch` if a later hook pushes with `--force-with-lease`. Without it, git tracks only the default branch and rejects the second push from the same workspace.
 
 If the project needs dependencies after cloning, chain the commands:
 
 ```yaml
 hooks:
   after_create: |
-    git clone --depth 1 git@github.com:acme/backend.git .
+    git clone --depth 1 --no-single-branch git@github.com:acme/backend.git .
     go mod download
 ```
 
@@ -244,7 +244,7 @@ Here is a complete hooks configuration for a Go project tracked in Jira:
 ```yaml {hl_lines=[2,5,8,12]}
 hooks:
   after_create: |
-    git clone --depth 1 $SORTIE_REPO_URL .
+    git clone --depth 1 --no-single-branch $SORTIE_REPO_URL .
     go mod download
   before_run: |
     git fetch origin main
