@@ -48,7 +48,7 @@ jobs:
           echo "$PWD" >> "$GITHUB_PATH"
 
       - name: Install lychee
-        uses: sortie-ai/shared-workflows/.github/actions/setup-lychee@12099056fde09c3b1ef701128316e9fb883eba90 # v1.1.0
+        uses: sortie-ai/shared-workflows/.github/actions/setup-lychee@5bacbcfc473e44b27fd0a308337688701b17eb69 # v1.2.1
 
       - name: Build site
         run: npm run build
