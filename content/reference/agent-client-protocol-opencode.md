@@ -6,7 +6,7 @@ date: 2026-11-04
 weight: 149
 url: /reference/agent-client-protocol-opencode/
 ---
-[OpenCode](https://opencode.ai/docs/) runs under Sortie in ACP mode: the generic [`agent-client-protocol`](/reference/adapter-agent-client-protocol/) kind, where `agent.command` is `opencode acp`, the subcommand that puts OpenCode into protocol mode. A workflow that names `opencode` as its agent kind loads [converted onto this kind](/reference/workflow-config/#converted-agent-kinds), and [how to run OpenCode in ACP mode](/guides/run-opencode-in-acp-mode/) shows what to write instead.
+[OpenCode](https://opencode.ai/docs/) runs under Sortie in ACP mode: the generic [`agent-client-protocol`](/reference/adapter-agent-client-protocol/) kind, where `agent.command` is `opencode acp`, the subcommand that puts OpenCode into protocol mode. [How to run OpenCode in ACP mode](/guides/run-opencode-in-acp-mode/) gives the workflow.
 
 Sample workflow: [`examples/WORKFLOW.agent-client-protocol.opencode.md`](https://github.com/sortie-ai/sortie/blob/main/examples/WORKFLOW.agent-client-protocol.opencode.md).
 
@@ -163,7 +163,7 @@ OpenCode's handshake reports the name `OpenCode`, advertises session loading, an
 ## Related pages
 
 - [Agent Client Protocol adapter reference](/reference/adapter-agent-client-protocol/): the runtime-neutral transport this page assumes
-- [How to run OpenCode in ACP mode](/guides/run-opencode-in-acp-mode/): what to write in a workflow that names `opencode` as its agent kind
+- [How to run OpenCode in ACP mode](/guides/run-opencode-in-acp-mode/): write the workflow, set tool permissions, and reach remote workers
 - [Copilot CLI on the Agent Client Protocol](/reference/agent-client-protocol-copilot/): a second runtime on the same route
 - [WORKFLOW.md configuration reference](/reference/workflow-config/): the full `agent` and `agent-client-protocol` schema
 - [How Sortie measures spend](/concepts/spend-measurement/) and [how to control costs](/guides/control-costs/)

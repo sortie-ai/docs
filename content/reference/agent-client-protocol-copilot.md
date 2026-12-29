@@ -7,7 +7,7 @@ date: 2026-11-04
 weight: 148
 url: /reference/agent-client-protocol-copilot/
 ---
-[GitHub Copilot CLI](https://docs.github.com/en/copilot/concepts/agents/about-copilot-cli) runs under Sortie in ACP mode: the generic [`agent-client-protocol`](/reference/adapter-agent-client-protocol/) kind, where `agent.command` names the `copilot` binary together with `--acp`, the flag that puts it into protocol mode. The runtime stays running for the whole session, and Sortie talks to it over the protocol. A workflow that names `copilot-cli` as its agent kind loads [converted onto this kind](/reference/workflow-config/#converted-agent-kinds), and [how to run Copilot CLI in ACP mode](/guides/run-copilot-cli-in-acp-mode/) shows what to write instead.
+[GitHub Copilot CLI](https://docs.github.com/en/copilot/concepts/agents/about-copilot-cli) runs under Sortie in ACP mode: the generic [`agent-client-protocol`](/reference/adapter-agent-client-protocol/) kind, where `agent.command` names the `copilot` binary together with `--acp`, the flag that puts it into protocol mode. The runtime stays running for the whole session, and Sortie talks to it over the protocol. [How to run Copilot CLI in ACP mode](/guides/run-copilot-cli-in-acp-mode/) gives the workflow.
 
 Sample workflow: [`examples/WORKFLOW.agent-client-protocol.copilot.md`](https://github.com/sortie-ai/sortie/blob/main/examples/WORKFLOW.agent-client-protocol.copilot.md).
 
@@ -242,7 +242,7 @@ Cancellation passes on this route: the turn ends as cancelled after Sortie cance
 ## Related pages
 
 - [Agent Client Protocol adapter reference](/reference/adapter-agent-client-protocol/): the runtime-neutral transport this page assumes
-- [How to run Copilot CLI in ACP mode](/guides/run-copilot-cli-in-acp-mode/): what to write in a workflow that names `copilot-cli` as its agent kind
+- [How to run Copilot CLI in ACP mode](/guides/run-copilot-cli-in-acp-mode/): write the workflow, set tool permissions, and reach remote workers
 - [OpenCode on the Agent Client Protocol](/reference/agent-client-protocol-opencode/), [Gemini CLI on the Agent Client Protocol](/reference/agent-client-protocol-gemini/) and [Kiro CLI on the Agent Client Protocol](/reference/agent-client-protocol-kiro/): the other runtimes on the same route
 - [WORKFLOW.md configuration reference](/reference/workflow-config/#agent-client-protocol): the `agent-client-protocol` block
 - [How Sortie measures spend](/concepts/spend-measurement/) and [how to control costs](/guides/control-costs/)

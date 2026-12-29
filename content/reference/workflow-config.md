@@ -579,7 +579,7 @@ Coding agent adapter, concurrency, timeouts, and retry behavior. These fields co
 
 | Field                            | Type    | Default         | Description                                                                           |
 | -------------------------------- | ------- | --------------- | ------------------------------------------------------------------------------------- |
-| `kind`                           | string  | `claude-code`   | Agent adapter identifier. Built-in adapters: `claude-code`, `codex`, `agent-client-protocol` (a generic kind driving any runtime that speaks the [Agent Client Protocol](/reference/adapter-agent-client-protocol/), named by `command`), and `mock`, which simulates a session for local testing and launches no process. A workflow that names `copilot-cli` or `opencode` is not refused as an unknown kind. It loads converted onto `agent-client-protocol`; see [Converted agent kinds](#converted-agent-kinds). |
+| `kind`                           | string  | `claude-code`   | Agent adapter identifier. Built-in adapters: `claude-code`, `codex`, `agent-client-protocol` (a generic kind driving any runtime that speaks the [Agent Client Protocol](/reference/adapter-agent-client-protocol/), named by `command`), and `mock`, which simulates a session for local testing and launches no process. Any other name fails the load. |
 | `command`                        | string or list of strings | the kind's default command | Command that launches the agent, read for the default kind only: `dispatch.default.agent` when set, otherwise `agent.kind`. It applies to kinds that run a local subprocess (`claude-code`, `codex`, `agent-client-protocol`). Every one of them except `agent-client-protocol` has a default command (`claude`, `codex app-server`), so `command` can be left out; `agent-client-protocol` has none and requires it, and it also carries the flag or subcommand that puts the named binary into protocol mode. A kind that a [`dispatch` rule](#dispatch) selects, and that is not the default kind, never reads this field and launches its own default command. Adapters that do not start a local process ignore this field. Written as a string, the value is split on whitespace into an argument vector on a local launch and run without a shell, so shell syntax is not interpreted and `~` and `$VAR` are not expanded. When [`worker.ssh_hosts`](#worker) sends the agent to a remote host, the string reaches the remote shell unsplit, so shell syntax in it is interpreted there. Sortie waits for the agent it starts and talks to it, so a string ending in `&` detaches the agent and the session cannot work. Written as a list, element zero is the program and each later element is one argument, passed exactly as written: a local launch neither splits nor expands it, and over SSH each element reaches the remote shell as one word. Use the list form when the program path or an argument contains a space. A list must not be empty, and every element must be a non-empty string. [`SORTIE_AGENT_COMMAND`](/reference/environment/#agent-variables) sets the string form and replaces a list written in the file. |
 | `max_turns`                      | integer | `20`            | Maximum turns per worker session. The worker re-checks tracker state after each turn. |
 | `max_sessions`                   | integer | `0` (unlimited) | Maximum completed sessions per issue before the orchestrator stops retrying. Must be non-negative. The separate `max_consecutive_absences` governs the consecutive-absence ceiling below. A run that a provider usage limit refused is not counted when the provider reported a future reset time, the run produced no output tokens, no turn made a model request that no token figure covers, and either the run has a token figure or the runtime is known to show every model request it makes. OpenCode is such a runtime while Sortie has its [session titles off](/reference/adapter-agent-client-protocol/#token-accounting). Every other refused run counts. Reaching this ceiling also posts one comment on the issue naming the session budget and `agent.max_sessions` as the setting that raises it. |
@@ -606,56 +606,9 @@ All other fields apply to future dispatches only, except where the per-field Dyn
 
 ### Converted agent kinds
 
-Sortie has no `copilot-cli` or `opencode` agent kind. A workflow that names one of them in `agent.kind`, `dispatch.default.agent`, or a `dispatch.rules[i].agent` loads converted onto `agent-client-protocol`, the kind that runs Copilot CLI as `copilot --acp` and OpenCode as `opencode acp`. Sortie reports one warning per converted kind, the [`agent.kind.retired` check](/reference/cli/#advisory-warnings), from `sortie validate` and in the run log.
+A retired agent kind has no adapter, but Sortie converts it onto a replacement kind at load instead of refusing it. The list of retired kinds is empty: every unregistered name fails the load.
 
-The conversion happens in memory each time the configuration loads. Sortie never rewrites `WORKFLOW.md`, so the warning stays until no field names the converted kind. The conversion is temporary, and the warning says a later release ends it. Converted runs are recorded under `agent-client-protocol` in run history and `sortie stats`.
-
-A key the workflow's own `agent-client-protocol` block already sets keeps its value whole: a block that sets `args`, for example, receives none of the switches a `copilot-cli` conversion writes. The conversion creates the block when the file has none, and the warning lists each setting it wrote.
-
-A dispatch rule's own `copilot-cli` or `opencode` block converts into that rule's `agent-client-protocol` block, after the rule's block is laid over the kind's top-level block. The warning names a rule's setting as `dispatch.rules[<i>].agent-client-protocol.<key>` where it differs from the top-level one.
-
-When `agent-client-protocol` is already the default kind, the conversion writes nothing. The sessions keep `agent.command` and the `agent-client-protocol` settings as written, every setting of the converted kind is dropped, and a remote launch carries no credential variable on the converted kind's account. The warning says so.
-
-A value the conversion cannot carry stops the load with a configuration error, and so does a workflow that names both kinds while `agent-client-protocol` is not its default kind, because the two conversions launch different commands; see [conversion errors](/reference/errors/#startup-and-configuration-errors).
-
-#### `copilot-cli`
-
-A `copilot-cli` conversion puts every switch it derives from the settings in `agent-client-protocol.args`, never in the command. While the conversion governs the sessions, a remote launch carries `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, and `GITHUB_TOKEN` from Sortie's environment, as listed under [variables carried to a remote agent](/reference/environment/#variables-carried-to-a-remote-agent), with no `worker.ssh_pass_env` entry.
-
-| What the workflow sets | What the conversion writes |
-|---|---|
-| `agent.command`, while `copilot-cli` is the default kind | A launch of that command followed by `--acp`. Without a command, or while another kind is the default, the launch is `copilot --acp`. |
-| `copilot-cli.model` | `--model <value>` in `args`, and `agent-client-protocol.model`. |
-| `copilot-cli.effort` | `--reasoning-effort <value>` in `args`, and `agent-client-protocol.effort`. |
-| `copilot-cli.agent` | `agent-client-protocol.config_options` with `agent` set to the value. |
-| `copilot-cli.allowed_tools` | `--allow-tool <value>` in `args`. `--allow-all` goes in `args` whenever this key is absent or holds only whitespace. |
-| `copilot-cli.denied_tools`, `copilot-cli.available_tools`, `copilot-cli.excluded_tools` | `--deny-tool`, `--available-tools`, and `--excluded-tools` with the value, in `args` beside `--allow-all`. |
-| `copilot-cli.disable_builtin_mcps: true`, `copilot-cli.experimental: true` | `--disable-builtin-mcps` and `--experimental` in `args`. |
-| `copilot-cli.disable_builtin_mcps: false`, `copilot-cli.experimental: false`, `copilot-cli.no_custom_instructions: false`, an empty `copilot-cli.mcp_config` | Nothing. |
-| `copilot-cli.no_custom_instructions: true`, a non-empty `copilot-cli.mcp_config`, `copilot-cli.max_autopilot_continues`, any other `copilot-cli` key | Nothing. The warning lists each one after `not carried:`, with `(use agent.max_turns)` after `max_autopilot_continues`. |
-
-[How to run Copilot CLI in ACP mode](/guides/run-copilot-cli-in-acp-mode/) gives the steps that end the conversion.
-
-#### `opencode`
-
-Every `opencode` conversion sets `OPENCODE_DISABLE_AUTOUPDATE` to `"true"` in `agent-client-protocol.env` and writes OpenCode's configuration document beside it as `OPENCODE_CONFIG_CONTENT`. The document always carries `share` set to `disabled` and the switch that turns off OpenCode's session titles. What else the conversion writes depends on the workflow:
-
-| What the workflow sets | What the conversion writes |
-|---|---|
-| `agent.command`, while `opencode` is the default kind | A launch of that command followed by `acp`. Without a command, or while another kind is the default, the launch is `opencode acp`. |
-| `opencode.model` | The document's `model` member and `agent-client-protocol.model`, both without a `#` suffix. |
-| `opencode.effort`, `opencode.variant`, or a `#` suffix on `opencode.model` | `agent-client-protocol.effort`. `effort` or `variant` takes precedence over the suffix. |
-| `opencode.agent` | The document's `default_agent` member. |
-| `opencode.allowed_tools`, `opencode.denied_tools` | The document's `permission` member. A non-empty `allowed_tools` sets each listed key to `allow` and every other tool key the conversion knows to `deny`. `denied_tools` sets each listed key to `deny`. |
-| `opencode.dangerously_skip_permissions` | Absent or `true` sets `agent-client-protocol.permissions` to `approve-all`. `false` sets no `permissions` value and adds a `"*": "deny"` rule to the document's `permission` member, unless a tool list already names `*`. |
-| `opencode.disable_autocompact` | Absent or `true` adds `compaction` with `auto` set to `false` to the document. `false` adds nothing. |
-| `opencode.mcp_config` | `agent-client-protocol.mcp_config`, when the value is a string. |
-| `opencode.thinking`, `opencode.pure: false` | Nothing. |
-| `opencode.pure: true`, an `opencode.mcp_config` that is not a string, any other `opencode` key | Nothing. The warning lists each one after `not carried:`. |
-
-A block that sets `env` receives neither of those variables from the conversion.
-
-[How to run OpenCode in ACP mode](/guides/run-opencode-in-acp-mode/) gives the steps that end the conversion.
+When a kind is retired, the conversion covers `agent.kind`, `dispatch.default.agent`, each `dispatch.rules[i].agent`, and the kind's settings blocks. It happens in memory, and Sortie never rewrites `WORKFLOW.md`. Sortie reports one [`agent.kind.retired`](/reference/cli/#advisory-warnings) warning per converted kind, and a setting the conversion cannot carry fails the load. The conversion is temporary: a later release removes it, and the name then fails like any other unknown kind.
 
 ### Credential verification
 
@@ -771,7 +724,7 @@ Each entry in `rules` accepts:
 | `stage`    | string | _(absent)_   | Stage label that selects the rule. An issue that carries the label runs on this rule wherever it sits in the list. Compared case-insensitively with the issue's labels, taken literally: no glob characters, no `$VAR` resolution, and surrounding white space is part of the label. A rule with `stage` cannot carry `match` and must have a `name`. See [Stage chains](#stage-chains). |
 | `next`     | string | _(absent)_   | `name` of the rule a successful run advances the issue to. The named rule must exist, must not be this rule, and must carry `stage`. The rule that carries `next` must have a `name`, may be any rule, with or without `stage`, and requires `tracker.handoff_state`. See [Stage chains](#stage-chains). |
 | `match`    | map    | _(absent)_   | Predicate block. On a rule without `stage`, an absent or empty `match` matches every issue (catch-all).        |
-| `agent`    | string | _(fallback)_ | Agent kind for matching issues. Must name a registered adapter; `copilot-cli` and `opencode` are converted instead, see [Converted agent kinds](#converted-agent-kinds). Falls through to `default.agent`, then `agent.kind`. |
+| `agent`    | string | _(fallback)_ | Agent kind for matching issues. Must name a registered adapter. Falls through to `default.agent`, then `agent.kind`. |
 | `template` | string | _(fallback)_ | Prompt template path, relative to the WORKFLOW.md directory. Falls through to `default.template`, then the body template. |
 | `<kind>`   | map    | _(absent)_   | Settings block for the agent kind the rule runs, written under that kind's name, for example `claude-code:`. Holds the keys the kind's top-level block accepts. See [Rule settings blocks](#rule-settings-blocks). |
 
@@ -930,7 +883,7 @@ Errors fail the load, so `sortie validate` exits non-zero and Sortie does not st
 - `dispatch.default` carries a key other than `agent` or `template`, `stage` and `next` included.
 - A rule `name` does not match `^[a-z][a-z0-9_-]*$`, or two rules share a `name`.
 - A catch-all rule (no `stage` and an absent or empty `match`) precedes a rule without `stage`, reported as `unreachable_rules`. Only rules with `stage` may follow a catch-all.
-- A `rule.agent` or `default.agent` names an unregistered adapter kind. `copilot-cli` and `opencode` are not refused this way. Each converts, and draws the [`agent.kind.retired`](/reference/cli/#advisory-warnings) warning.
+- A `rule.agent` or `default.agent` names an unregistered adapter kind.
 - A `match` key is not one of `labels`, `issue_type`, `priority`, `identifier`, `assignee`, or `title`.
 - A `labels` or `identifier` glob is malformed.
 - A `priority` predicate carries no operator or more than one.
