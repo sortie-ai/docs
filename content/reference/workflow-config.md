@@ -2161,7 +2161,7 @@ Set on every turn of a CI-fix run. `nil` on normal dispatches and non-CI retries
 
 Set on every turn of a review-fix run, and on the first turn of a new run of an issue whose pull request holds review comments no earlier run was given, under the conditions in [comments already given](/reference/reactions/#comments-already-given). `nil` on every other turn.
 
-A list of maps, one per actionable review comment. Outdated comments (referring to code modified by a subsequent push) are excluded.
+A list of maps, one per actionable review comment. The list can include [outdated comments](/reference/reactions/#outdated-comments).
 
 | Field              | Type    | Description                                                                                     |
 | ------------------ | ------- | ----------------------------------------------------------------------------------------------- |
@@ -2171,13 +2171,14 @@ A list of maps, one per actionable review comment. Outdated comments (referring 
 | `.end_line`        | integer | Last line of the commented range. `0` for single-line or non-inline comments.                   |
 | `.reviewer`        | string  | Username of the comment author.                                                                 |
 | `.body`            | string  | Comment text.                                                                                   |
+| `.outdated`        | boolean | `true` when the platform marks the comment's thread outdated. The line numbers then refer to an earlier version of the file. Always `false` on Gitea. |
 
 ```
 {{ if .review_comments }}
 ## Review Comments to Address
 
 {{ range .review_comments }}
-### {{ .reviewer }} on {{ .file }}{{ if .start_line }} (line {{ .start_line }}{{ if .end_line }}-{{ .end_line }}{{ end }}){{ end }}
+### {{ .reviewer }} on {{ .file }}{{ if .start_line }} (line {{ .start_line }}{{ if .end_line }}-{{ .end_line }}{{ end }}{{ if .outdated }} of an earlier version{{ end }}){{ end }}
 
 {{ .body }}
 
@@ -2189,7 +2190,7 @@ A list of maps, one per actionable review comment. Outdated comments (referring 
 
 Set on every turn of a bot-review-fix run, triggered by [`reactions.bot_review`](/reference/reactions/#reactionsbot_review), and on the first turn of a new run of an issue whose pull request holds bot comments no earlier run was given, under the same conditions as `.review_comments`. `nil` on every other turn.
 
-Same per-element shape as [`.review_comments`](#review_comments): a list of maps with `.id`, `.file`, `.start_line`, `.end_line`, `.reviewer` (the bot's login), and `.body`.
+Same per-element shape as [`.review_comments`](#review_comments): a list of maps with `.id`, `.file`, `.start_line`, `.end_line`, `.reviewer` (the bot's login), `.body`, and `.outdated`.
 
 ### `.merge_conflict`
 

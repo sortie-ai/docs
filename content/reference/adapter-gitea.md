@@ -368,7 +368,7 @@ The decision is the first of these that holds:
 
 A requested reviewer on a branch with no unmet rule is review-requested, not review-required. [Waiting on a required approval](/reference/reactions/#waiting-on-a-required-approval) describes what Sortie does with each decision.
 
-Review comments are single-line: the comment object carries `position` but no end-line field. A comment whose anchor a later push removed reports `position: 0`; its line falls back to `original_position` and the comment is marked outdated. A retained review's own body is returned as a PR-level comment alongside its inline comments.
+Review comments are single-line: the comment object carries `position` but no end-line field. A comment whose anchor a later push removed reports `position: 0`; its line falls back to `original_position`. Sortie marks no Gitea comment outdated, because the response carries no reliable signal for it, so such a comment stays actionable. A retained review's own body is returned as a PR-level comment alongside its inline comments.
 
 ### Bot classification
 

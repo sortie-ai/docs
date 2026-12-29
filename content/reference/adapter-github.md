@@ -45,7 +45,7 @@ A GitHub personal access token (classic or fine-grained). This field is **not** 
 
 Minimum required scopes for classic tokens: `repo` (reads issues, posts comments, manages labels).
 
-Minimum required permissions for fine-grained tokens: **Issues** (read and write), **Metadata** (read).
+Minimum required permissions for fine-grained tokens: **Issues** (read and write), **Metadata** (read). Review reactions also use **Contents** (read) to [date outdated comments](#review-comment-times).
 
 Accepts [`$VAR` indirection](/reference/environment/#var-indirection-in-workflowmd) in its full form: variable references are expanded anywhere in the string.
 
@@ -442,6 +442,14 @@ The already-merged marker is never read from GitHub's rejection text: the adapte
 Deleting a branch calls `DELETE /repos/{owner}/{repo}/git/refs/heads/{branch}`. An already-gone branch (HTTP 404) is a no-op.
 
 Removing a label from a pull request takes the same path as the tracker's [label removal](#label-writes): a read of the pull request's labels, one `DELETE /repos/{owner}/{repo}/issues/{number}/labels/{label}` per case variant, and a check of the result. A blank label, a label the pull request does not carry, and a pull request that no longer exists are no-ops; any other failure surfaces as an error.
+
+### Review comment times
+
+An inline comment counts as written when its review is submitted, not when its draft was saved. The `review_comments` debounce window and the [outdated comment rule](/reference/reactions/#outdated-comments) both read that time.
+
+To date the change that outdated a thread, Sortie reads the activity log of the pull request's head repository (`GET /repos/{owner}/{repo}/activity`), which is the fork for a pull request from a fork. The token needs read access to that repository's contents: **Contents** (read) on a fine-grained token or GitHub App. A classic `repo` token covers it.
+
+Without that access, review feedback keeps working and Sortie logs no warning, but it cannot date any change. An outdated reply then reaches a run even if a person's push had already settled it, and the first comment of an outdated thread reaches none. The same happens when the log shows no push that moved the branch off the commented commit, as after a base branch change.
 
 ### Token scope for auto-merge
 

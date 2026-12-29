@@ -108,7 +108,7 @@ Debounce prevents premature dispatch while a reviewer is still commenting. A rev
 2. On normal worker exit, the orchestrator reads this metadata and creates a pending review reaction. Polling begins on the next reconcile tick.
 3. A reviewer requests changes and leaves inline comments. Each forge spells that state differently, and each adapter selects against its own spelling. Comment-only and approving reviews do not trigger the loop.
 4. Sortie detects the comments on its next poll after the debounce window expires.
-5. Outdated comments (on lines the agent already changed) are filtered out, as are comments whose author the forge marks as a bot account. Gitea carries no bot marker, so nothing is excluded there; see the [Gitea adapter reference](/reference/adapter-gitea/#bot-classification).
+5. [Outdated comments](/reference/reactions/#outdated-comments) are dropped unless they can still need an answer, such as a reply written after the code changed. Comments whose author the forge marks as a bot account are dropped too. Gitea carries no bot marker, so nothing is excluded there; see the [Gitea adapter reference](/reference/adapter-gitea/#bot-classification).
 6. Sortie builds a fingerprint from the remaining comment IDs. If this fingerprint was already dispatched, it skips (deduplication).
 7. Sortie checks whether the set holds a comment that no earlier run of the issue was given. If every comment was given before, for example because a fix made some of them outdated, no turn starts and no budget is spent.
 8. Otherwise Sortie dispatches a continuation turn with all remaining review comments as structured prompt context.
@@ -127,7 +127,7 @@ The agent receives review comments through the `review_comments` template variab
 The following review comments were left on your PR. Address each one:
 
 {{ range .review_comments }}
-### {{ .reviewer }} on {{ .file }}{{ if .start_line }} (line {{ .start_line }}{{ if .end_line }}-{{ .end_line }}{{ end }}){{ end }}
+### {{ .reviewer }} on {{ .file }}{{ if .start_line }} (line {{ .start_line }}{{ if .end_line }}-{{ .end_line }}{{ end }}{{ if .outdated }} of an earlier version{{ end }}){{ end }}
 
 {{ .body }}
 
@@ -147,6 +147,7 @@ Each comment exposes:
 | `end_line` | int | Last line of the range. `0` for single-line or PR-level comments. |
 | `reviewer` | string | Username of the comment author. |
 | `body` | string | The comment text. |
+| `outdated` | bool | `true` when the line numbers refer to an earlier version of the file. |
 
 For template syntax details, see [Write a prompt template](/guides/write-prompt-template/).
 
@@ -302,7 +303,7 @@ Diagnose the CI failure and fix the code. Do not modify CI workflow files.
 A human reviewer left feedback on your PR. Address each comment:
 
 {{ range .review_comments }}
-### {{ .reviewer }} on {{ .file }}{{ if .start_line }} (line {{ .start_line }}{{ if .end_line }}-{{ .end_line }}{{ end }}){{ end }}
+### {{ .reviewer }} on {{ .file }}{{ if .start_line }} (line {{ .start_line }}{{ if .end_line }}-{{ .end_line }}{{ end }}{{ if .outdated }} of an earlier version{{ end }}){{ end }}
 
 {{ .body }}
 
@@ -329,6 +330,9 @@ Search for key messages that trace the review feedback lifecycle:
 ```bash
 # Review comments detected and dispatch scheduled
 grep "review comments detected" sortie.log
+
+# Outdated comments judged to need no run (debug level)
+grep "outdated comments reach no run" sortie.log
 
 # Debounce active: comments within the window
 grep "review comments within debounce window" sortie.log
@@ -381,6 +385,21 @@ sqlite3 sortie.db "SELECT comment_id FROM reaction_handoffs WHERE kind='review' 
 ```
 
 Rows are never deleted, and the table starts empty after an upgrade, so a comment given before the upgrade can be given once more.
+
+## Troubleshooting
+
+### A reply did not reach the agent
+
+For a reply on a line that has since changed, check these:
+
+- On GitHub, submit the reply as part of a review that requests changes. A plain reply does not reach `review_comments`.
+- On GitLab, the reply must come from a reviewer whose state on the merge request is still "requested changes". A reply from anyone else does not reach `review_comments`.
+- A reply written before a person's push, while no run of the issue was live, is [dropped on purpose](/reference/reactions/#outdated-comments). Reply again.
+- A reply published before you upgraded to a Sortie release that delivers outdated comments, or before Sortie first ran with its current database, is not delivered. Reply again.
+
+### The agent keeps reacting to its own replies
+
+Give the agent its own account, one that is not a bot account, is not in `reactions.bot_review.bot_usernames`, and is not a reviewer requesting changes. See [outdated comments](/reference/reactions/#outdated-comments) for the loop this breaks.
 
 ## Configuration reference
 
