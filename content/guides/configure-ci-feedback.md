@@ -283,12 +283,23 @@ hooks:
     git diff --cached --quiet || {
       git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
       git push origin "sortie/${SORTIE_ISSUE_IDENTIFIER}" --force-with-lease
-      SHA=$(git rev-parse HEAD)
-      PUSHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-      mkdir -p .sortie
 
-      printf '{"branch":"sortie/%s","sha":"%s","pushed_at":"%s"}' \
-        "${SORTIE_ISSUE_IDENTIFIER}" "${SHA}" "${PUSHED_AT}" > .sortie/scm.json
+      export GH_TOKEN="${SORTIE_GITHUB_TOKEN}"
+      SHA=$(git rev-parse HEAD)
+      PR_URL=$(gh pr create \
+        --repo myorg/myrepo \
+        --head "sortie/${SORTIE_ISSUE_IDENTIFIER}" \
+        --base main \
+        --title "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes" \
+        --body "Automated PR for ${SORTIE_ISSUE_IDENTIFIER}" \
+        2>/dev/null || gh pr view "sortie/${SORTIE_ISSUE_IDENTIFIER}" \
+        --repo myorg/myrepo --json url -q .url 2>/dev/null)
+      PR_NUMBER=$(echo "$PR_URL" | grep -oP '\d+$')
+      PUSHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+      mkdir -p .sortie
+      printf '{"branch":"sortie/%s","sha":"%s","pushed_at":"%s","pr_number":%s,"owner":"myorg","repo":"myrepo"}' \
+        "${SORTIE_ISSUE_IDENTIFIER}" "${SHA}" "${PUSHED_AT}" "${PR_NUMBER:-0}" > .sortie/scm.json
     }
   timeout_ms: 120000
 
