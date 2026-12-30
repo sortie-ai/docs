@@ -246,16 +246,18 @@ docker run --rm --init \
     sortie-claude /home/sortie/WORKFLOW.md
 ```
 
-Or point the database to a specific path with `--db`:
+Or keep the database in a host directory of its own and set its path with `SORTIE_DB_PATH`. The directory must be writable by UID 1000:
 
 ```sh
+mkdir -p data
 docker run --rm --init \
     -e ANTHROPIC_API_KEY \
-    -v sortie-db:/data \
+    -e SORTIE_DB_PATH=/data/sortie.db \
+    -v "$(pwd)/data:/data" \
     -v "$(pwd)/workspaces:/home/sortie/workspaces" \
     -v "$(pwd)/WORKFLOW.md:/home/sortie/WORKFLOW.md:ro" \
     -p 7678:7678 \
-    sortie-claude --db /data/sortie.db /home/sortie/WORKFLOW.md
+    sortie-claude /home/sortie/WORKFLOW.md
 ```
 
 ## Handle process reaping
@@ -392,7 +394,7 @@ docker inspect --format='{{.State.Health.Status}}' <container-id>
 
 **Workspace files have wrong permissions:** The host directory mounted at `/home/sortie/workspaces` must be writable by UID 1000. Run `chown -R 1000:1000 workspaces/` on the host, or use `docker run --user $(id -u):$(id -g)` if your host UID differs.
 
-**SQLite database locked:** Two containers are sharing the same database file. Each Sortie instance needs its own `.sortie.db`. Use separate named volumes or `--db` paths for each container.
+**SQLite database locked:** Two containers are sharing the same database file. Each Sortie instance needs its own `.sortie.db`. Give each container its own volume, or its own `SORTIE_DB_PATH`.
 
 **Kiro CLI fails with authentication errors:** Kiro CLI reads `KIRO_API_KEY` or a stored login. A fresh container holds no stored login, so forward the key with `-e KIRO_API_KEY`. With no credential at all, the session fails at start with `You are not logged in, please log in with kiro-cli login` on standard error.
 
