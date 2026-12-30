@@ -490,11 +490,21 @@ initContainers:
       runAsUser: 0
 ```
 
-**SQLite database locked after crash:** This can happen if the pod was killed without a graceful shutdown and the WAL file was not checkpointed. The next startup recovers automatically. SQLite replays the WAL on open. If the pod still fails, delete the `-wal` and `-shm` files from the data volume (Sortie recreates them):
+**`database is locked` at startup:** Another process has the database open, usually a second pod on the same volume. A crash does not cause this error: the lock ends with its process, and the next start recovers the committed changes from the `-wal` file by itself. The `Used By` line shows which pods mount the volume:
 
 ```sh
-kubectl exec -it deploy/sortie -- rm -f /home/sortie/data/.sortie.db-wal /home/sortie/data/.sortie.db-shm
+kubectl describe pvc sortie-data
 ```
+
+Remove any pod other than Sortie's own, then stop Sortie, wait for its pod to go, and start it again:
+
+```sh
+kubectl scale deploy/sortie --replicas=0
+kubectl wait --for=delete pod -l app.kubernetes.io/name=sortie --timeout=180s
+kubectl scale deploy/sortie --replicas=1
+```
+
+Do not delete the `-wal` file. After a crash it can hold committed changes that are not in the main database file yet, and deleting it loses them or [corrupts the database](https://www.sqlite.org/howtocorrupt.html#_deleting_a_hot_journal).
 
 ## Reference manifests
 
