@@ -6,10 +6,58 @@ date: 2026-03-26
 weight: 60
 url: /reference/prometheus-metrics/
 ---
-Sortie exposes a `/metrics` endpoint in Prometheus text exposition format on the same port as the JSON API and web dashboard. The HTTP server starts by default on port `7678`. See [CLI reference](/reference/cli/#--port) for port and host configuration.
+Sortie exposes a `/metrics` endpoint in Prometheus text exposition format on the same port as the JSON API and web dashboard. The HTTP server starts by default on port `7678`. See [CLI reference](/reference/cli/#--port) for port and host configuration. Whether a scrape needs an API token depends on the state of the installation, as [Who can read the metrics](#who-can-read-the-metrics) describes.
 
 > [!NOTE]
 > When the HTTP server is disabled (`--port 0`), the orchestrator uses a no-op metrics implementation. Metrics are not collected internally: they are discarded, not buffered.
+
+## Who can read the metrics
+
+Anyone who can read `/metrics` learns token use, the names of models, agent tools, dispatch rules, and SSH worker hosts, the version of Sortie, and the first 64 characters of each self-review verification command.
+
+The table shows how Sortie answers a scrape that carries no API token. An accepted `Host` is `localhost`, an IP address, a name in [`server.allowed_hosts`](/reference/workflow-config/#server), or the host name of `server.public_url`. See [Host names](/reference/authentication/#host-names) for the full rule.
+
+| State of the installation | Served under | Answer otherwise |
+|---|---|---|
+| New, sign-in off, set up or not | An accepted `Host` | `403` `host_not_allowed` |
+| Upgraded from a version without sign-in, sign-in off, `server.allowed_hosts` not set | Any `Host` | - |
+| Upgraded from a version without sign-in, sign-in off, `server.allowed_hosts` set | An accepted `Host` | `403` `host_not_allowed` |
+| `server.trust_network: true`, sign-in off | The same as without the key | The same as without the key |
+| Sign-in on | Not served without a token | `401` `authentication_required` under any `Host` |
+| Sign-in on, `server.metrics_anonymous: true` | An accepted `Host` | `403` `host_not_allowed` |
+
+With sign-in on, `server.trust_network` has no effect on `/metrics` either. While sign-in is off, the rows for that state also hold with `server.metrics_anonymous: true`.
+
+### Scrapes with an API token
+
+This applies to every state in the table, except where [`server.metrics_anonymous` serves the scrape](#scrapes-that-servermetrics_anonymous-serves).
+
+- **Role.** `viewer` is enough. `operator` and `admin` include it. See [Roles](/reference/authentication/#roles).
+- **Host.** A valid token is served under any `Host`, listed or not.
+- **Invalid token.** A token that is wrong, revoked, or expired, or whose service account is disabled, gets `401` `authentication_required`. This holds with sign-in off too, where the same scrape without a token can be served.
+- **Plain HTTP.** Sortie refuses a token over plain HTTP with `403` `insecure_transport`, whether the token is valid or not and whether sign-in is on or off. It accepts one over plain HTTP when the `Host` is `localhost` or a loopback address such as `127.0.0.1` and no listed proxy reports another scheme, when a proxy listed in `server.trusted_proxies` reports that the client used HTTPS, or when `server.allow_insecure_transport` is `true`. See [Credentials and HTTPS](/reference/authentication/#credentials-and-https).
+
+A value in the `Authorization` header that does not start with `Bearer sortie_sa_`, such as the password of a proxy, is ignored. The scrape is then answered like one without a token. For the format, see [API tokens](/reference/authentication/#api-tokens).
+
+The browser session of a signed-in user also opens `/metrics`.
+
+### Scrapes that `server.metrics_anonymous` serves
+
+While `server.metrics_anonymous` is `true` and the `Host` is accepted, Sortie serves the scrape without reading a token in it, with sign-in on or off. A wrong, revoked, or expired token therefore goes unnoticed, plain HTTP is not refused, and the scrape does not change the last use that `sortie admin token list` shows. A valid token sent this way over plain HTTP can be read on the network path, and it still works on the API.
+
+Under a `Host` that is not accepted, Sortie reads the token and applies the rules for [scrapes with an API token](#scrapes-with-an-api-token). A valid token is served, an invalid one gets `401`, and any token over refused plain HTTP gets `403` `insecure_transport`.
+
+### While the database cannot be read
+
+| Scrape | Answer |
+|---|---|
+| `server.metrics_anonymous` is `true` and the `Host` is accepted | The metrics |
+| No token, sign-in was off when Sortie started, and nobody has tried to turn it on since | The same as with a readable database |
+| Any other scrape, with a token or without one | `503` `authentication_unavailable` |
+
+A malformed token that starts with `sortie_sa_` still gets `401`, and a token over refused plain HTTP still gets `403`, because Sortie refuses both without the database.
+
+See [HTTP API errors](/reference/errors/#http-api-errors) for the remedy of each code, and [Monitor with Prometheus](/guides/monitor-with-prometheus/) for the scrape configuration of each case.
 
 ## Gauges
 
@@ -40,7 +88,7 @@ Monotonically increasing. Apply `rate()` or `increase()` to extract per-second o
 | `sortie_reconciliation_actions_total` | `action` | Reconciliation outcomes per issue checked. `action` is `stop` (issue state no longer active), `cleanup` (terminal state, workspace removed), `keep` (still active, no action), `sweep_cleanup` (terminal state, workspace removed by the periodic sweep), or `sweep_expired` (workspace removed by the sweep's age-based retention bound). | Coordination |
 | `sortie_poll_cycles_total` | `result` | Poll tick outcomes. `result` is `success` (fetched and dispatched), `error` (tracker fetch failed), or `skipped` (preflight validation failed, dispatch skipped). | Coordination |
 | `sortie_tracker_requests_total` | `operation`, `result` | Tracker adapter API calls. Each adapter method increments this independently. The orchestrator never touches it. `operation` includes `fetch_candidates`, `fetch_issue`, `fetch_comments`, `fetch_blockers` (the per-candidate blocker read on GitHub and Gitea), `transition`, `comment`, `add_label`, and `remove_label`. `result` is `success` or `error`. | Integration |
-| `sortie_handoff_transitions_total` | `result` | Handoff state transition outcomes. `result` is `success` (issue transitioned), `error` (transition API failed, retry scheduled as fallback), `skipped` (a handoff state is configured but no transition was performed, for one of three reasons this label does not distinguish: the issue had already reached a terminal state, it had left the active set, or the run's evidence verdict withheld the handoff and the verification read taken before recording that outcome reported the issue terminal), or `withheld` (the evidence verdict withheld the handoff and that verification read did not report a terminal state, so the run is recorded as failed). Never recorded when `handoff_state` is unset. | Coordination |
+| `sortie_handoff_transitions_total` | `result` | Handoff state transition outcomes. `result` is `success` (issue transitioned), `error` (transition API failed, retry scheduled as fallback), `skipped` (a handoff state is configured but no transition was performed, for one of these reasons, which this label does not distinguish: the issue had already reached a terminal state, it had left the active set, or the run's evidence verdict withheld the handoff and the verification read taken before recording that outcome reported the issue terminal), or `withheld` (the evidence verdict withheld the handoff and that verification read did not report a terminal state, so the run is recorded as failed). Never recorded when `handoff_state` is unset. | Coordination |
 | `sortie_issue_parks_total` | `reason` | Issue park events. `reason` is `handoff_absence` (the consecutive handoff-absence ceiling was reached), `agent_blocked` (the agent reported itself blocked), or `turn_token_limit` (a run stopped at a token limit of the model). | Coordination |
 | `sortie_budget_exhaustions_total` | `reason` | Issues entering the per-issue budget-exhausted set. `reason` is `session_budget`, `token_budget`, or `money_budget`. Incremented once per hold, by whichever lane (the poll-tick rebuild or the retry timer) discovers it. | Coordination |
 | `sortie_runs_stopped_by_budget_total` | `reason` | Runs recorded `budget_stopped` are runs a token or money ceiling's cancellation ended, not runs it merely decided to stop. `reason` is `token_budget` or `money_budget`, the only values produced: a session is counted whole, so the session ceiling cannot be crossed part-way through one. Incremented once per run, at that run's exit rather than at the ceiling's decision. See [how to control agent costs](/guides/control-costs/#cap-tokens-per-issue). | Coordination |
@@ -77,7 +125,7 @@ Whatever the counts leave unclaimed, and every sample from an agent that reports
 
 Tokens count as usage arrives, so tokens recorded before a run's first model report stay under the configured model (or `<none>`) and do not move when the report comes. A run whose agent switches model splits its tokens between the models. Runtime and exit samples are recorded when the session ends, so they carry the model that `sortie stats` groups the run under: reported, else configured, else `<none>`. They are not split per model.
 
-**Existing panels and alerts.** Every sample of the three metrics now carries `model`, so a query that plots or compares them without aggregating over `model` returns one series per model instead of one series. A threshold alert on such a query is evaluated for each model separately. A query that sums over `model`, or groups only by `type` or `exit_type`, returns the totals these metrics reported before the label existed. The series recorded before the label existed have no `model` label and stop receiving samples when Sortie starts with this version.
+**Existing panels and alerts.** Every sample of the three metrics carries `model`, so a query that plots or compares them without aggregating over `model` returns one series per model instead of one series. A threshold alert on such a query is evaluated for each model separately. A query that sums over `model`, or groups only by `type` or `exit_type`, returns the totals these metrics reported before the label existed. Sortie before 1.29.0 recorded these metrics without the `model` label. Those series stop receiving samples when a later version starts.
 
 **Series that report `0`.** After every start, the three metrics report `0` for each model your workflow configures and each model an earlier run reported or spent tokens on. A reload of the workflow adds the models it newly configures. A query filtered to any other model returns no data until a run reports or spends tokens on that model, so an alert on such a model needs `or vector(0)`. A configured model name that the agent reports under a different, resolved name keeps its own series, usually a flat `0`, beside the series of the reported name. The same holds for a model only earlier runs used.
 
@@ -275,7 +323,7 @@ Candidates held per second, broken down by reason. A sustained `blocked_by` rate
 
 A reference Grafana dashboard JSON is available for import at [`grafana-dashboard.json`](/downloads/grafana-dashboard.json). It is tested against Grafana 10+ and uses the `sortie_` metrics documented on this page.
 
-The dashboard organizes panels into nine collapsible rows. Each panel maps to one or more metrics from the tables above.
+The dashboard organizes panels into collapsible rows. Each panel maps to one or more metrics from the tables above.
 
 | Row | Panel | Metric(s) | Visualization |
 |---|---|---|---|

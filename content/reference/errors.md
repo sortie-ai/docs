@@ -1,12 +1,12 @@
 ---
 title: "Errors"
-description: "Reference for all Sortie error kinds: tracker errors, agent errors, workspace failures, worker exit types, retry behavior, and operator actions."
+description: "Reference for all Sortie errors: startup, tracker, agent, and workspace errors, worker exit types, HTTP API error codes with sign-in and API tokens, retry behavior, and operator actions."
 author: Sortie AI
 date: 2026-03-26
 weight: 80
 url: /reference/errors/
 ---
-Every error Sortie produces falls into one of six categories: startup failures, tracker errors, agent errors, workspace errors, worker exit outcomes, and HTTP API errors. This page documents each: what it means, whether Sortie retries it, and what you should do.
+Every error Sortie produces falls into one of these categories: startup failures, tracker errors, agent errors, workspace errors, worker exit outcomes, and HTTP API errors. This page documents each: what it means, whether Sortie retries it, and what you should do.
 
 Error kind strings appear in logs exactly as shown below. Search this page for the string you see in your output. For step-by-step diagnosis of the most common failures, see [How to troubleshoot common failures](/guides/troubleshoot-common-failures/).
 
@@ -14,7 +14,7 @@ Error kind strings appear in logs exactly as shown below. Search this page for t
 
 ## Startup and configuration errors
 
-These errors prevent Sortie from starting. They appear immediately on launch and cause exit code `1`. None are retryable. Sortie exits. Fix the configuration and restart.
+Except where an entry says otherwise, these errors prevent Sortie from starting. They appear on launch and cause exit code `1`. None are retryable. Sortie exits. Fix the cause and restart.
 
 | Check | Log output | Action |
 |---|---|---|
@@ -100,7 +100,63 @@ These errors prevent Sortie from starting. They appear immediately on launch and
 
 Preflight validation reports all failures at once in a single `dispatch preflight failed: ...` line.
 
-The [`sortie validate`](/reference/cli/#validate) subcommand runs these same checks without starting the orchestrator, and additionally emits [advisory warnings](/reference/cli/#advisory-warnings) for front matter issues (unknown keys, sub-keys, type mismatches), template problems (dot-context misuse in `{{ range }}`/`{{ with }}`, unknown variables, unknown sub-fields), and a configuration value that cannot reach the agent it is written for. Use it in CI pipelines or pre-commit hooks to catch configuration errors, typos, and template mistakes before deployment.
+The [`sortie validate`](/reference/cli/#validate) subcommand runs the checks named in the first column without starting the orchestrator, and additionally emits [advisory warnings](/reference/cli/#advisory-warnings) for front matter issues (unknown keys, sub-keys, type mismatches), template problems (dot-context misuse in `{{ range }}`/`{{ with }}`, unknown variables, unknown sub-fields), and a configuration value that cannot reach the agent it is written for. Use it in CI pipelines or pre-commit hooks to catch configuration errors, typos, and template mistakes before deployment.
+
+### Server settings
+
+Accepted values of each key are in [`server`](/reference/workflow-config/#server). A reload that fails a check named here keeps the previous configuration and logs `workflow reload rejected by validation`.
+
+| Check | Log output | Action |
+|---|---|---|
+| `config.server.trust_network`, `config.server.allow_insecure_transport`, `config.server.metrics_anonymous` | `config: server.<key>: expected boolean, got <type>` | Write `true` or `false` without quotes, or remove the key. |
+| `config.server.allowed_hosts` | `config: server.allowed_hosts: expected list, got <type>` | Write the names as a list, such as `allowed_hosts: [sortie.internal]`. |
+| `config.server.allowed_hosts[<i>]` | `config: server.allowed_hosts[<i>]: expected a host name without scheme, port, or path` | Reduce entry `<i>` to the host name, `sortie.internal` rather than `https://sortie.internal:7678/`. |
+| `config.server.public_url` | `config: server.public_url: expected an absolute http or https URL with a host` | Write the whole address, scheme included, such as `https://sortie.example.com`. |
+| `config.server.trusted_proxies` | `config: server.trusted_proxies: expected list, got <type>` | Write the addresses as a list, such as `trusted_proxies: ["10.0.0.0/8"]`. |
+| `config.server.trusted_proxies[<i>]` | `config: server.trusted_proxies[<i>]: expected an IP address or a CIDR range without a zone` | Replace entry `<i>` with an IP address or a range. A host name is not accepted, nor is an IPv6 address with a `%` zone. |
+| `config.server.tls` | `config: server.tls: expected map, got <type>` | Write `tls` as a map with `cert_file` and `key_file`. |
+| `config.server.tls.cert_file`, `config.server.tls.key_file` | `config: server.tls.cert_file: must be set together with server.tls.key_file` / `config: server.tls.key_file: must be set together with server.tls.cert_file` | Add the key that the message names first, or remove both. |
+| `config.server.tls.cert_file`, `config.server.tls.key_file` | `config: server.tls.<key>: expected string, got <type>` / `config: server.tls.<key>: expected a file path, got an empty string` | Write the path as a string. An unset environment variable in the value also reads as an empty string. |
+| none (`sortie validate` reports nothing) | `server port configuration error` with `error="invalid server.port value <n>: must be between 0 and 65535"`, `error="invalid server.port value: unsupported type <type>, must be an integer"`, or `error="invalid --port value <n>: must be between 0 and 65535"` | Set the port to an integer from `0` to `65535`, without quotes. `0` turns the HTTP server off. |
+| none (`sortie validate` reports nothing) | `server host configuration error` with `error="invalid server.host value \"<value>\": not a valid IP address"`, `error="invalid server.host value: unsupported type <type>, must be a string"`, or `error="invalid --host value \"<value>\": not a valid IP address"` | Set the address to an IP address such as `127.0.0.1` or `0.0.0.0`. A name is refused, `localhost` included. |
+| none (`sortie validate` reports nothing) | `http server listen failed` with `addr` and `error`, for example `error="listen tcp 127.0.0.1:7678: bind: address already in use"` | Free the port or set another with `server.port` or `--port`. This stops the start when the port is set explicitly. On the default port, Sortie logs `http server listen failed; running without HTTP server` and runs without the dashboard and the API. |
+
+### TLS certificate files
+
+`failed to load the TLS certificate` does not stop a start. Sortie runs, but every HTTPS connection fails until both files load. Sortie reads the files again every minute, so the fix needs no restart. When a certificate was loaded before (`serving_previous=true`), Sortie keeps serving that one. The `error` attribute holds the reason:
+
+| `error` | Action |
+|---|---|
+| `server.tls.cert_file: no such file or directory` / `server.tls.key_file: no such file or directory` | Correct the path. A relative path starts at the directory of the workflow file. |
+| `server.tls.cert_file: permission denied` / `server.tls.key_file: permission denied` | Let the account that runs Sortie read the file. |
+| `tls: private key does not match public key` | Set `key_file` to the key that belongs to the certificate. |
+| `tls: failed to find any PEM data in certificate input` | Provide the certificate in PEM format. Any other message without a key name also means that the content of a file is not usable. |
+
+### Database already in use
+
+One running Sortie uses a [database](/reference/state-machine/#one-sortie-per-database) at a time. A second one waits up to 5 seconds, then prints the refusal to stderr and exits. With JSON logs, the refusal is one `ERROR` record whose `msg` holds the same sentences. `sortie validate` does not check this.
+
+| Message | Meaning | Action |
+|---|---|---|
+| `Another project is using this database, so this one did not start.` | The running Sortie has another tracker kind or `tracker.project`, or neither workflow sets `tracker.project` and the workflow files differ. The lines `Used by:` and `This one:` name both workflow files, and the process and machine of the running one. | Give this project its own database with [`db_path`](/reference/workflow-config/#db_path), or with [`SORTIE_DB_PATH`](/reference/environment/) if that variable is set. The message suggests a file name. |
+| `This project is already running, so this second Sortie did not start.` | The running Sortie works on the same project, from the same workflow file or another one. | To replace the running one, stop it and wait until it has ended, which can take about two minutes. If both select different issues, give this one its own database as the message describes. |
+| `Another Sortie is using this database, so this one did not start. It is probably a sortie admin command.` | The process that holds the database left no description of itself, as a [`sortie admin`](/reference/cli/#admin) command does while it works on a stopped Sortie. | Start again when the other process has finished. |
+| `Sortie did not start, because it could not lock <path>.lock: <reason>.` followed by `Sortie needs a real directory there that its account can write to, on a disk that supports file locks.` | Sortie could not find out whether the database is in use. `<reason>` is, for example, `permission denied`, `is a symbolic link`, `is not a directory`, or `is not a plain file`. | Make `.sortie` beside the database an ordinary directory that the account running Sortie can write to, and give that account the lock file. If the disk does not support file locks, move the database to one that does. |
+
+See [a second Sortie won't start](/guides/troubleshoot-common-failures/#a-second-sortie-wont-start) for the usual causes.
+
+### Database, setup, and authentication state
+
+`sortie validate` reports none of these.
+
+| Log output | Meaning | Action |
+|---|---|---|
+| `failed to open database` with `error` | The database file cannot be created or opened. The error ends with the reason, such as `no such file or directory`, `permission denied`, or `file is not a database (26)`. | Create the missing directory, give the account that runs Sortie access to it, or point `db_path` at a Sortie database. |
+| `failed to migrate database` with `error="database has migration <n>, but this binary only knows up to <m>` and `refusing to run against a newer schema` | A newer release of Sortie has opened this database, and this older one cannot use it. | Start the newer release, or restore the copy from before the upgrade as in [go back to the previous version](/guides/turn-on-sign-in/#go-back-to-the-previous-version). |
+| `failed to migrate database` with any other `error` | The database could not be brought to the format of this release. | Fix the cause in `error`, such as a full disk or a file the account that runs Sortie cannot write to, then start again. |
+| `failed to prepare setup` with `error="SORTIE_SETUP_TOKEN needs 32 to 256 characters from A-Z, a-z, 0-9, and -._+/="` | The variable holds a malformed setup token. The check runs on a new installation that serves an HTTP port and has no administrator. | Set [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables) to a value of that form, for example the output of `openssl rand -hex 32`, or unset it. |
+| `failed to prepare setup` with an `error` that starts with `start setup:` | The setup token could not be saved in the database. | Fix the cause in `error`, such as a full disk or another program that holds the database, then start again. |
+| `failed to read authentication state` or `failed to open database for authentication`, with `error` | Sortie cannot tell whether sign-in is on, so it does not start. | Fix the cause in `error`. If the file is damaged, restore a copy of the database. |
 
 ---
 
@@ -287,22 +343,103 @@ The JSON API returns errors in a standard envelope:
 }
 ```
 
-| Code | HTTP status | Meaning |
+Some errors carry another member beside `code` and `message`:
+
+| Member | Present on | Value |
 |---|---|---|
-| `issue_not_found` | `404` | Neither the current runtime state nor run history holds the issue identifier. |
-| `retry_not_found` | `404` | `POST /api/v1/retries/{identifier}/run` found no scheduled retry for the identifier. |
-| `reaction_not_found` | `404` | `POST /api/v1/reactions/{identifier}/{kind}/check` found no pending reaction of that kind for the identifier. |
-| `attention_item_not_found` | `404` | `POST /api/v1/attention/{id}/acknowledge` found no current attention item with the `id`. |
-| `run_events_not_retained` | `404` | `GET /api/v1/runs/{dispatch_id}/events` has no events for the run: no run carries the dispatch ID, or its events were never kept, pruned, or lost. |
-| `invalid_parameter` | `400` | `GET /api/v1/runs`, `GET /api/v1/runs/issues`, `GET /api/v1/stats`, `GET /api/v1/stats/span`, or `GET /api/v1/events` rejected a query parameter: unknown, repeated, malformed, out of range, or a misordered pair of bounds. The message names the parameter and the rule. |
-| `history_unavailable` | `503` | Run history or the issue outcomes could not be read. Retry after a short delay. |
-| `cross_origin_request_rejected` | `403` | A browser sent a state-changing request from a page on another origin, or one Sortie could not confirm came from its own origin. Nothing changed. Which requests are refused, and what a reverse proxy must pass on, is in [cross-origin requests](/reference/http-api/#cross-origin-requests). |
-| `method_not_allowed` | `405` | Wrong HTTP method for the endpoint (e.g., `POST` to a `GET`-only route). The `Allow` header indicates the correct method. |
-| `acknowledgement_not_saved` | `500` | `POST /api/v1/attention/{id}/acknowledge` could not save the acknowledgement. Nothing changed. |
-| `retry_now_unavailable` | `503` | `POST /api/v1/retries/{identifier}/run` was not taken. Nothing changed. |
-| `acknowledge_unavailable` | `503` | `POST /api/v1/attention/{id}/acknowledge` was not taken. Nothing changed. |
-| `check_now_unavailable` | `503` | `POST /api/v1/reactions/{identifier}/{kind}/check` was not taken. Nothing changed. |
-| `internal_error` | `500` | Server-side JSON encoding failure or unexpected error. |
+| `setup` | `authentication_required`, while a new installation waits for its first administrator | How to get the setup link. `command` means `sortie admin setup-link` on the machine that runs Sortie. `file` means that the command cannot reach this Sortie, as on Windows, so the token is in the [setup file](/reference/authentication/#files-beside-the-database). |
+| `user_name` | `invalid_password_length`, for an invite or reset link | Name of the user the link belongs to. |
+
+These answers carry no `error` object:
+
+- `404` with the text `404 page not found`, for a path that is no route.
+- `400` with `Client sent an HTTP request to an HTTPS server.`, for an `http://` address while Sortie serves HTTPS itself. Use `https://`.
+- `409` from the refresh, retry, check, and acknowledge requests while Sortie shuts down. Nothing changed.
+
+### Access
+
+These answers concern the caller and are not tied to one route. The order of the checks is in [how a request is checked](/reference/http-api/#how-a-request-is-checked), and step-by-step diagnosis is in [Sortie answers 401, 403, or 503](/guides/troubleshoot-common-failures/#sortie-answers-401-403-or-503).
+
+| Code | HTTP status | Meaning | Operator action |
+|---|---|---|---|
+| `authentication_required` | `401` | The caller has no valid credential. The message tells the cases apart, as listed below. | See the messages below. |
+| `insufficient_role` | `403` | The credential is valid, but the role of the user, service account, or token is too low. The message names the role, as in `This action needs the operator role.` A [caller served without a credential](/reference/authentication/#callers-without-a-credential) gets it on the routes that need the `admin` role. | Have an administrator raise the [role](/reference/authentication/#roles), or issue a token without the lower role limit. For `This action is open only to sortie admin on the host that runs Sortie.`, use [`sortie admin`](/reference/cli/#admin). |
+| `host_not_allowed` | `403` | A request without a credential used a [host name](/reference/authentication/#host-names) that Sortie does not serve. The log names it in `request host is outside the allowlist`. | Add the name to `server.allowed_hosts` and restart, or send a credential. |
+| `insecure_transport` | `403` | The request carried a password, link, API token, or session cookie, and Sortie could not tell that it was sent over HTTPS. Sortie did not use it. | Use an `https://` address, or `localhost` on the machine that runs Sortie. Behind a proxy, list its address range in `server.trusted_proxies` and have it send `X-Forwarded-Proto: https`. The `remedy` in the log record `credential refused over insecure transport` says which applies. See [credentials and HTTPS](/reference/authentication/#credentials-and-https). |
+| `origin_required` | `403` | A state-changing request carried a session cookie but neither an `Origin` nor a `Sec-Fetch-Site` header. Nothing changed. | In a script, send an API token instead of the cookie. In a browser, find the proxy or extension that removes the header. |
+| `cross_origin_request_rejected` | `403` | A browser sent a state-changing request from a page on another origin, or one Sortie could not confirm came from its own origin. Nothing changed. | Make a reverse proxy pass on the `Host` header the browser sent, port included. The rules are in [cross-origin requests](/reference/http-api/#cross-origin-requests). |
+| `authentication_unavailable` | `503` | Sortie could not read or write users, sessions, or tokens in its database. With `Sortie could not read its authentication state, so it did not serve the request.`, nothing changed. With `The request may or may not have taken effect.`, a change may have been saved. | Read `error` in the log record `failed to read authentication state` or `failed to serve identity request`. Check the disk and whether another program holds the database, then try again. After the second message, check first whether the change took effect. |
+
+Messages of `authentication_required`:
+
+| The message contains | Meaning | Operator action |
+|---|---|---|
+| `until setup is complete` | A new installation has no administrator yet. | [Set up sign-in](/guides/set-up-sign-in/), or set `server.trust_network: true` and restart. A container that shows this after every restart has no volume for its database. |
+| `This request needs a valid credential. Sign in on the dashboard` | The request has no credential, or its session has ended. | Sign in, or send an API token as `Authorization: Bearer <token>`. |
+| `because this store does not serve callers without one` | Sign-in is off, and the installation does not serve [callers without a credential](/reference/authentication/#callers-without-a-credential). | Send a credential, or set `server.trust_network: true` and restart. |
+| `This API token is not known here, was revoked, or has expired, or its service account is disabled.` | The token is not valid on this Sortie. A request that carries more than one API token gets this too. | Get a new token from an administrator. See [how to create API tokens](/guides/create-api-tokens/). |
+
+### Request form
+
+| Code | HTTP status | Meaning | Operator action |
+|---|---|---|---|
+| `method_not_allowed` | `405` | Wrong HTTP method for the endpoint (e.g., `POST` to a `GET`-only route). | Use a method from the `Allow` header. |
+| `invalid_parameter` | `400` | `GET /api/v1/runs`, `GET /api/v1/runs/issues`, `GET /api/v1/stats`, `GET /api/v1/stats/span`, or `GET /api/v1/events` rejected a query parameter: unknown, repeated, malformed, out of range, or a misordered pair of bounds. | Fix the parameter. The message names it and the rule. |
+| `unsupported_media_type` | `415` | The route reads a request body, and `Content-Type` is not `application/json`. | Send `Content-Type: application/json`. |
+| `body_too_large` | `413` | The request body is larger than 8 KiB. | Send only the members the route takes. |
+| `invalid_body` | `400` | The request body is not one JSON object in UTF-8, has a member the route does not take, or has a value that is not a string, `null` included. An invite or reset link answers this when the body has a `name`. | Compare the body with the route in the [HTTP API reference](/reference/http-api/). Leave out optional members instead of sending `null`. |
+| `internal_error` | `500` | Sortie could not encode the answer as JSON. | Read `failed to marshal JSON response` in the log, and report it as a bug. |
+
+### Issues, runs, and dashboard actions
+
+| Code | HTTP status | Meaning | Operator action |
+|---|---|---|---|
+| `issue_not_found` | `404` | Neither the current runtime state nor run history holds the issue identifier. | Check the identifier. |
+| `run_events_not_retained` | `404` | `GET /api/v1/runs/{dispatch_id}/events` has no events for the run: no run carries the dispatch ID, or its events were never kept, pruned, or lost. | None for a run whose events are gone. Otherwise check the dispatch ID. |
+| `history_unavailable` | `503` | Run history, statistics, or issue outcomes could not be read from the database. | Read `error` in the log record `run history request failed`. Retry after a short delay. |
+| `retry_not_found` | `404` | `POST /api/v1/retries/{identifier}/run` found no scheduled retry for the identifier. | Read the current state. The retry may have started already. |
+| `reaction_not_found` | `404` | `POST /api/v1/reactions/{identifier}/{kind}/check` found no pending reaction of that kind for the identifier. | Read the current state. The reaction may have ended. |
+| `attention_item_not_found` | `404` | `POST /api/v1/attention/{id}/acknowledge` found no current attention item with the `id`. | Read the current state. The item may have cleared. |
+| `retry_not_saved` | `500` | **Retry now**, or `POST /api/v1/retries/{identifier}/run`, could not record the request in the database. The message is `Sortie could not save the request; nothing changed`, and the retry keeps its schedule. | Read `error` in the log record `failed to record retry request`. Close a program that holds the database, or fix the disk space or file permissions, then try again. |
+| `check_not_saved` | `500` | **Check now**, or `POST /api/v1/reactions/{identifier}/{kind}/check`, could not record the request in the database. The message is the same, and the check keeps its schedule. | As for `retry_not_saved`. The log record is `failed to record reaction check request`. |
+| `acknowledgement_not_saved` | `500` | `POST /api/v1/attention/{id}/acknowledge` could not save the acknowledgement. Nothing changed. | As for `retry_not_saved`. The log record is `failed to persist attention acknowledgement`. |
+| `retry_now_unavailable` | `503` | `POST /api/v1/retries/{identifier}/run` was not taken. Nothing changed. | Send the request again. |
+| `check_now_unavailable` | `503` | `POST /api/v1/reactions/{identifier}/{kind}/check` was not taken. Nothing changed. | Send the request again. |
+| `acknowledge_unavailable` | `503` | `POST /api/v1/attention/{id}/acknowledge` was not taken. Nothing changed. | Send the request again. |
+
+### Sign-in and links
+
+| Code | HTTP status | Meaning | Operator action |
+|---|---|---|---|
+| `sign_in_refused` | `401` | The name or the password is wrong, the user is disabled or has no password yet, or Sortie is making the user wait after [failed sign-ins](/reference/authentication/#names-and-passwords). The answer does not say which. | Wait 5 minutes and try once more, or have an administrator issue a [reset link](/guides/manage-users/#reset-a-password). |
+| `sign_in_busy` | `503` | Too many passwords were being checked or set at once, so this request waited 5 seconds without a turn. The `Retry-After` header is `5`. A link stays usable. | Try again after a few seconds. |
+| `link_not_valid` | `401` | The [setup, invite, or reset link](/reference/authentication/#setup-invite-and-reset-links) was used, was replaced by a newer one, or has expired. | Get a new link from an administrator. Without an administrator, run `sortie admin setup-link` or read the setup file. |
+| `invalid_password_length` | `400` | The new password is shorter than 15 or longer than 256 characters. The link still works. | Choose a password of 15 to 256 characters. |
+| `session_not_started` | `500` | The password is set and the link is used up, but Sortie could not start a session. | Sign in with the new password. If that fails too, read `failed to serve identity request` in the log. |
+
+### Users, service accounts, and tokens
+
+| Code | HTTP status | Meaning | Operator action |
+|---|---|---|---|
+| `invalid_user_name`, `invalid_service_account_name`, `invalid_token_name` | `400` | The name breaks the [name rule](/reference/authentication/#names-and-passwords) or is reserved. A token without a name gets the last code. | Choose a name that the message allows. |
+| `user_name_taken`, `service_account_name_taken` | `409` | An account of the same type has this name. Letter case does not matter, and a disabled account keeps its name. | Choose another name. |
+| `invalid_role` | `400` | The role is not `viewer`, `operator`, or `admin`. | Write one of these in lower case. |
+| `invalid_expiry` | `400` | `expires_at` of a token is not an RFC 3339 time, or is not in the future. | Send a time such as `2027-06-30T00:00:00Z`, or leave the member out. |
+| `user_not_found`, `service_account_not_found` | `404` | No account of this type has the ID in the path. A name in place of the ID gets this too. | Take the `id` from `GET /api/v1/users` or `GET /api/v1/service-accounts`. |
+| `token_not_found` | `404` | The service account has no token with this ID. | Take the `id` from `GET /api/v1/service-accounts/{id}/tokens`. |
+| `user_disabled`, `service_account_disabled` | `409` | The account is disabled, so its role cannot change and it gets no link or token. | Create another account under a new name. |
+| `last_administrator` | `409` | The request would disable the only administrator or lower its role. | Give another user or service account the `admin` role first. |
+
+### Setup and the sign-in switch
+
+`sortie admin` meets these conditions and prints the message without the code. Its other messages are in the [CLI reference](/reference/cli/#admin).
+
+| Code | HTTP status | Meaning | Operator action |
+|---|---|---|---|
+| `setup_required` | `409` | `No administrator exists.` Sign-in cannot be turned on, and no account can be given the `admin` role, before setup. | Open the link that `sortie admin setup-link` prints. |
+| `setup_complete` | `409` | `An administrator exists.` A setup link is no longer available. | Run `sortie admin user reset NAME` for a person who cannot sign in. When only a service account is an administrator, see [how to recover access](/guides/recover-access/#only-a-service-account-is-an-administrator). |
+| `invalid_setup_token` | `400` | `SORTIE_SETUP_TOKEN` in the environment of the command is malformed. | Set 32 to 256 characters from `A-Z`, `a-z`, `0-9`, and `-._+/=`, or unset the variable. |
+| `no_link_address` | `409` | `Sortie serves no HTTP port, so nobody could open the link.` | Start Sortie on a free port with `server.port` or `--port`, then run the command again. |
 
 For full endpoint documentation, request/response shapes, and curl examples, see [HTTP API reference](/reference/http-api/).
 

@@ -21,7 +21,7 @@ Sortie supports `SORTIE_*` environment variable overrides for most configuration
 
 ## Configuration overrides
 
-Each `SORTIE_*` environment variable below overrides one [WORKFLOW.md](/reference/workflow-config/) configuration field. Set them in the parent shell, in a `.env` file, or both.
+Each `SORTIE_*` environment variable below overrides one [WORKFLOW.md](/reference/workflow-config/) configuration field, except the [setup](#setup-variables) and [control](#control-variables) variables. Set the overrides in the parent shell, in a `.env` file, or both.
 
 ### Precedence
 
@@ -32,7 +32,7 @@ Four sources feed configuration, highest priority first:
 3. **WORKFLOW.md front matter** YAML
 4. **Built-in defaults**
 
-A real env var always beats a `.env` value for the same key. Both beat whatever the YAML says.
+A non-empty real env var beats a `.env` value for the same key. Both beat whatever the YAML says. An empty value counts as unset, so the next source in the list applies.
 
 ### Tracker variables
 
@@ -103,6 +103,42 @@ The three `SORTIE_TRACKER_COMMENTS_*` variables are deprecated with the keys the
 |---|---|---|
 | `SORTIE_DB_PATH` | [`db_path`](/reference/workflow-config/#db_path) | string (path, `~` expanded) |
 
+> [!WARNING]
+> An exported `SORTIE_DB_PATH` applies to every project started from that shell, and to every service that reads the same environment file. It overrides `db_path` in each workflow file, so all of them name one database. While one Sortie runs on it, a second one waits about five seconds, reports which project holds the database, and exits with status `1`. Projects that run one after the other share run history, users, and API tokens.
+
+A relative path resolves against the directory of the workflow file. See [one Sortie per database](/reference/state-machine/#one-sortie-per-database) for the lock and [give each Sortie its own database](/guides/turn-on-sign-in/#give-each-sortie-its-own-database) for the fix.
+
+[`sortie admin`](/reference/cli/#admin) and `sortie stats` find the database from their own environment and the file named by `SORTIE_ENV_FILE`, not from the environment of the running Sortie, and `sortie admin` also takes `--env-file`.
+
+The MCP server receives a variable of the same name that Sortie sets itself. See [environment composition](#environment-composition).
+
+### Setup variables
+
+These are not config field overrides. They apply to the creation of the first administrator.
+
+| Env var | Purpose | Type |
+|---|---|---|
+| `SORTIE_SETUP_TOKEN` | Sets the token of the [setup link](/reference/authentication/#setup-invite-and-reset-links), so that a script can create the first administrator | string (secret), 32 to 256 characters from `A-Z`, `a-z`, `0-9`, and `-._+/=` |
+
+Sortie reads the variable from its process environment. A value in a `.env` file has no effect, whether `SORTIE_ENV_FILE` or `--env-file` names the file. An empty value counts as unset.
+
+At start, Sortie removes the variable from the environment it passes on. Hooks, reaction triage commands, agents on the local machine and on SSH hosts, and the MCP server do not receive it. Naming it in `worker.ssh_pass_env` does not send it either.
+
+What a start does with the value depends on the port and the database. Without an HTTP port, the first row applies to every database. The other rows are for a start that serves an HTTP port.
+
+| Condition | Result |
+|---|---|
+| Sortie serves no HTTP port | No effect. Sortie logs `SORTIE_SETUP_TOKEN has no effect here, because Sortie serves no HTTP port` at `WARN`. |
+| An administrator exists | No effect, and no log record. |
+| Database from a release without sign-in, no administrator | No effect. Sortie logs `SORTIE_SETUP_TOKEN has no effect here, because the store predates authentication` at `WARN`. Where `sortie admin` can reach the running Sortie, the message goes on to name `sortie admin setup-link`. |
+| New database, no administrator, valid value that was not used before | The value becomes the setup token. A later start with the same value keeps the link valid until it is used. |
+| New database, no administrator, value that breaks the format | Sortie exits with status `1` and logs `failed to prepare setup` with `SORTIE_SETUP_TOKEN needs 32 to 256 characters from A-Z, a-z, 0-9, and -._+/=`. |
+| New database, no administrator, value that was used before in this database | Sortie generates another token and logs `SORTIE_SETUP_TOKEN was used before; generated another setup token` at `WARN`. |
+
+[`sortie admin setup-link`](/reference/cli/#admin) reads the variable from its own environment and issues a link with that token, also on a database from a release without sign-in. It refuses a value that breaks the format. For a value that was used before, it prints a link with another token and a warning.
+
+For the procedure, see [set up without a browser](/guides/set-up-sign-in/#set-up-without-a-browser).
+
 ### Control variables
 
 These are not config field overrides. They control how overrides are loaded.
@@ -121,7 +157,7 @@ When [`--env-file`](/reference/cli/#--env-file) is provided, the CLI resolves th
 | int | Parsed as an integer, with leading and trailing whitespace trimmed first. | Startup error: `config: polling.interval_ms: invalid integer value: abc (from SORTIE_POLLING_INTERVAL_MS)` |
 | number | Parsed as a decimal number, with leading and trailing whitespace trimmed first. | Startup error: `config: agent.max_cost_usd: invalid number value: abc (from SORTIE_AGENT_MAX_COST_USD)` |
 | bool | Accepts `true`, `false`, `1`, `0` (case-insensitive) | Startup error naming the env var and rejected value |
-| csv | Comma-separated. Items trimmed. Empty items discarded. Empty string produces an empty list. | - |
+| csv | Comma-separated. Items trimmed. Empty items discarded. A value without items, such as `,`, produces an empty list. | - |
 
 A numeral outside the range an integer setting accepts is itself a parse failure, reported the same way as the `int` row above: `config: agent.max_turns: value is outside the range an integer setting accepts, -9223372036854775808 to 9223372036854775807 (from SORTIE_AGENT_MAX_TURNS)`. See the [errors reference](/reference/errors/#startup-and-configuration-errors) for the general form.
 
@@ -140,7 +176,8 @@ A value that parses successfully can still be rejected by configuration validati
 | `reactions.*` (including `reactions.label_commands`) | No override variables exist; reaction configuration must come from WORKFLOW.md |
 | `dispatch.*` | No override variables exist; rule definitions and template paths must come from WORKFLOW.md |
 | `notifications` | No override variables exist; backend configuration must come from WORKFLOW.md, though `$VAR` references inside an entry still resolve |
-| Extension sections (`server`, `worker`, `claude-code`, etc.) | Plugin-owned configuration; overrides belong to the adapter |
+| `server.*` (including `server.tls.*`) | No override variables exist. The [`--port`](/reference/cli/#--port) and [`--host`](/reference/cli/#--host) flags override `server.port` and `server.host`. Every other [`server` key](/reference/workflow-config/#server) must come from WORKFLOW.md, where [some keys accept `$VAR` references](#fields-with-var-support). |
+| Extension sections (`worker`, `claude-code`, etc.) | Plugin-owned configuration; overrides belong to the adapter |
 | `logging.level` | Controlled by the [`--log-level`](/reference/cli/#--log-level) CLI flag |
 | `logging.format` | Controlled by the [`--log-format`](/reference/cli/#--log-format) CLI flag |
 
@@ -149,7 +186,7 @@ A value that parses successfully can still be rejected by configuration validati
 Loading a `.env` file is opt-in.
 
 > [!WARNING]
-> Sortie does not auto-discover `.env` files in the working directory. Its working directory is the WORKFLOW.md location, and a `.env` file placed there could silently alter behavior for any operator who runs `sortie` from that directory. Always load `.env` explicitly via `SORTIE_ENV_FILE` or `--env-file`.
+> Sortie does not auto-discover `.env` files, neither in the working directory nor beside WORKFLOW.md. A file found there could silently alter behavior for any operator who runs `sortie` from that directory. Always load `.env` explicitly via `SORTIE_ENV_FILE` or `--env-file`.
 
 Enable `.env` loading with either:
 
@@ -230,8 +267,10 @@ Rules:
 - `#` lines and blank lines are ignored.
 - Optional single or double quotes around values. Outer quotes are stripped, with no escape processing.
 - Only keys starting with `SORTIE_` are loaded. All other keys are silently ignored.
+- A loaded key takes effect only if it is one of the config field overrides above. `SORTIE_SETUP_TOKEN` and `SORTIE_ENV_FILE` have no effect in the file.
+- Values from the file do not enter the process environment. A `$VAR` reference in WORKFLOW.md does not see them, and hooks and agents do not inherit them.
 - No variable interpolation within values. `$HOME` in a `.env` value is the literal string `$HOME`.
-- Real environment variables always take precedence over `.env` values.
+- Non-empty real environment variables take precedence over `.env` values.
 - The `.env` file is re-read on every WORKFLOW.md reload (file change detection). Real env vars require a process restart to change.
 - `tracker.kind`, `tracker.endpoint`, `tracker.api_key`, `tracker.project`, `tracker.query_filter` and `tracker.api_version` are read once, when the tracker adapter is built at startup. A changed value for one of them, also one set through `.env`, takes effect at the next restart. The [dynamic reload table](/reference/workflow-config/#dynamic-reload-1) lists when every other field takes effect.
 
@@ -244,7 +283,7 @@ SORTIE_TRACKER_ACTIVE_STATES="To Do,In Progress"
 SORTIE_TRACKER_TERMINAL_STATES="Done,Won't Do"
 ```
 
-Each item is trimmed of surrounding whitespace. Empty items (from trailing commas or double commas) are discarded. An empty string produces an empty list.
+Each item is trimmed of surrounding whitespace. Empty items (from trailing commas or double commas) are discarded. A value without items, such as a single comma, produces an empty list. An empty value counts as unset and leaves the list from WORKFLOW.md in place.
 
 ### Interaction with `$VAR` indirection
 
@@ -258,7 +297,7 @@ Path fields (`workspace.root`, `db_path`) still receive `~` expansion even when 
 
 ## Agent runtime variables
 
-Agent adapters spawn subprocesses that inherit the parent process environment, less the few variables an adapter manages itself, which its reference page names. Sortie validates none of these variables: they pass straight through, and if one is missing, the agent subprocess fails, not Sortie. Sortie reads four of them for itself, to locate the files a runtime writes under its home: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, and `GEMINI_CLI_HOME`. On a remote launch the remote shell resolves each one on the worker host.
+Agent adapters spawn subprocesses that inherit the parent process environment, less [`SORTIE_SETUP_TOKEN`](#setup-variables) and the few variables an adapter manages itself, which its reference page names. Sortie validates none of these variables: they pass straight through, and if one is missing, the agent subprocess fails, not Sortie. Sortie reads four of them for itself, to locate the files a runtime writes under its home: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, and `GEMINI_CLI_HOME`. On a remote launch the remote shell resolves each one on the worker host.
 
 That inheritance belongs to a local launch. An agent Sortie starts on a remote host through [`worker.ssh_hosts`](/reference/workflow-config/#worker) gets the remote host's environment, plus the bounded set described under [variables carried to a remote agent](#variables-carried-to-a-remote-agent).
 
@@ -314,7 +353,7 @@ Every agent kind declares the environment variables its runtime reads as the cre
 
 A variable carried this way overrides the value or login the remote host already holds. If Sortie's own environment sets one of these names for an unrelated purpose, such as an `ANTHROPIC_API_KEY` for another tool while the hosts of a `claude-code` workflow sign in on their own, name it under [`worker.ssh_disallow_pass_env`](/reference/workflow-config/#environment-variables-carried-to-a-remote-agent) to keep the host's login in effect.
 
-Anything else a remote agent needs from Sortie's environment, a provider key for OpenCode, a registry token a hook cannot supply, goes in [`worker.ssh_pass_env`](/reference/workflow-config/#environment-variables-carried-to-a-remote-agent) by name. Both fields take names and never values, and neither affects a local launch. For the precedence rules, the skipped-value warnings, and the remote host's `dd` requirement, see that section.
+Anything else a remote agent needs from Sortie's environment, a provider key for OpenCode, a registry token a hook cannot supply, goes in [`worker.ssh_pass_env`](/reference/workflow-config/#environment-variables-carried-to-a-remote-agent) by name. [`SORTIE_SETUP_TOKEN`](#setup-variables) is not available there: Sortie skips it with the warning for an unset variable. Both fields take names and never values, and neither affects a local launch. For the precedence rules, the skipped-value warnings, and the remote host's `dd` requirement, see that section.
 
 ---
 
@@ -348,10 +387,17 @@ Three expansion modes exist. The mode depends on the field.
 | `tracker.api_version` | Reference only | `$SORTIE_JIRA_API_VERSION` | `2` |
 | `workspace.root` | Path | `~/workspace/sortie` | `/home/deploy/workspace/sortie` |
 | `db_path` | Path | `$SORTIE_DB_DIR/sortie.db` | `/var/lib/sortie/sortie.db` |
+| `server.host` | Anywhere in string | `$SORTIE_BIND_ADDRESS` | `127.0.0.1` |
+| `server.public_url` | Anywhere in string | `https://$SORTIE_PUBLIC_HOST` | `https://sortie.example.com` |
+| `server.allowed_hosts` (each entry) | Anywhere in string | `$SORTIE_PUBLIC_HOST` | `sortie.example.com` |
+| `server.trusted_proxies` (each entry) | Anywhere in string | `$SORTIE_PROXY_ADDRESS` | `10.0.0.5` |
+| `server.tls.cert_file`, `server.tls.key_file` | Anywhere in string, then `~` at the start | `$SORTIE_TLS_DIR/tls.crt` | `/etc/sortie/tls/tls.crt` |
+
+The other `server` keys refuse a reference, because an expanded value is a string. `server.port` needs an integer, and `server.trust_network`, `server.allow_insecure_transport`, and `server.metrics_anonymous` need a boolean. `server.allowed_hosts` and `server.trusted_proxies` need a list, so one reference cannot stand for the whole list. A reference in any of these places is a startup error, such as `config: server.trust_network: expected boolean, got string`.
 
 Fields in the core schema outside this table (`agent.kind`, `agent.max_turns`, hook scripts, `self_review`, `reactions`, and `dispatch`) are treated as literal strings with no expansion.
 
-[Adapter pass-through blocks](/reference/workflow-config/#adapter-pass-through-configuration) (`claude-code`, `worker`, `github`, and similar top-level blocks named after a `kind`) and each [`notifications`](/reference/workflow-config/#notifications) entry are the exception: every string leaf in those blocks is resolved with the same anywhere-in-string semantics, independently of the table above.
+[Adapter pass-through blocks](/reference/workflow-config/#adapter-pass-through-configuration) (`claude-code`, `worker`, `github`, and similar top-level blocks named after a `kind`) and each [`notifications`](/reference/workflow-config/#notifications) entry are the exception: string leaves in those blocks are resolved with the same anywhere-in-string semantics, independently of the table above. [`agent-client-protocol.env`](/reference/adapter-agent-client-protocol/#env) and `agent-client-protocol.args` are taken as written, with no expansion.
 
 The variable names in the table are user-defined conventions, not Sortie-internal identifiers. For the GitHub adapter, common conventions are `$SORTIE_GITHUB_TOKEN` or `$GITHUB_TOKEN` for `tracker.api_key` (a plain personal access token, **not** `email:token` format) and `$SORTIE_GITHUB_PROJECT` for `tracker.project` (an `owner/repo` string). See the [GitHub adapter reference](/reference/adapter-github/#configuration) for per-field semantics.
 
@@ -370,6 +416,7 @@ For the GitLab adapter, the conventions are `$SORTIE_GITLAB_TOKEN` for `tracker.
 | `tracker.handoff_state` resolves to empty | Startup error: `config: tracker.handoff_state: resolved to empty (check environment variable)`. |
 | `tracker.no_change_state` resolves to empty | Startup error: `config: tracker.no_change_state: resolved to empty (check environment variable)`. |
 | `db_path` resolves to empty | Startup error: `config: db_path: resolved to empty (check environment variable)`. |
+| A `server` key that accepts a reference, or an entry of its list, resolves to empty | Startup error that names the key, such as `config: server.tls.cert_file: expected a file path, got an empty string`. |
 
 ### What this is not
 
@@ -433,7 +480,7 @@ Beyond the injected variables above, hooks inherit two categories from the paren
 
 `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` locate the invoking user's systemd user manager and D-Bus session bus. Both carry no secret; a hook or reaction [triage command](#reaction-triage-command-variables) that starts a systemd user service needs them to reach it. See [start a service that outlives a hook](/guides/setup-workspace-hooks/#start-a-service-that-outlives-a-hook).
 
-**`SORTIE_*` prefix**: All parent environment variables whose names start with `SORTIE_` are inherited. This includes any `SORTIE_*` variables set via [configuration overrides](#configuration-overrides). This is the intended mechanism for passing additional values (API tokens, repository URLs, custom flags) into hooks without exposing the full process environment.
+**`SORTIE_*` prefix**: Parent environment variables whose names start with `SORTIE_` are inherited, except [`SORTIE_SETUP_TOKEN`](#setup-variables). This includes [configuration overrides](#configuration-overrides) set in the parent environment, but not values from a [`.env` file](#env-file-support). This is the intended mechanism for passing additional values (API tokens, repository URLs, custom flags) into hooks without exposing the full process environment.
 
 ### Stripped variables
 
@@ -478,11 +525,11 @@ When the same variable name exists in both the parent environment (via `SORTIE_*
 
 ## MCP server environment
 
-The MCP tool server (`sortie mcp-server`) runs wherever its starter runs. In stdio mode it is a child process of the agent runtime, and the runtime builds its environment from the names in the `env` field of `.sortie/mcp.json`: a variable not listed in that block does not reach the server. In HTTP mode, used on an SSH launch and for a local `agent-client-protocol` runtime that accepts HTTP MCP servers, it is a child of the Sortie orchestrator and starts with Sortie's own environment overlaid with that block. Either way the `env` block values win.
+The MCP tool server (`sortie mcp-server`) runs wherever its starter runs. In stdio mode it is a child process of the agent runtime, and the runtime builds its environment from the names in the `env` field of `.sortie/mcp.json`: a variable not listed in that block does not reach the server. In HTTP mode, used on an SSH launch and for a local `agent-client-protocol` runtime that accepts HTTP MCP servers, it is a child of the Sortie orchestrator and starts with Sortie's own environment, less [`SORTIE_SETUP_TOKEN`](#setup-variables), overlaid with that block. Either way the `env` block values win.
 
 Where the adapter re-expresses the file rather than handing over its path, a listed name can be delivered as a name alone, its value resolved from the agent runtime's own process environment: see [translated delivery](#translated-delivery-and-the-env-block).
 
-The worker writes per-session context variables and all `SORTIE_*`-prefixed process environment variables into this block before launching the agent. It writes the file for every agent kind, but the chain runs end to end only where the adapter delivers those servers to its runtime.
+The worker writes per-session context variables and the `SORTIE_*`-prefixed process environment variables, except `SORTIE_SETUP_TOKEN`, into this block before launching the agent. It writes the file for every agent kind, but the chain runs end to end only where the adapter delivers those servers to its runtime.
 
 Where it delivers nothing, no server starts and the `env` block reaches nobody; see [delivery by agent kind](/reference/agent-extensions/#delivery-by-agent-kind). On an SSH launch the block never leaves the orchestrator host.
 
@@ -490,7 +537,7 @@ Where it delivers nothing, no server starts and the `env` block reaches nobody; 
 
 The `env` block is built in two layers:
 
-1. **`SORTIE_*` process variables** (lower precedence). The worker scans the orchestrator's process environment and collects every variable whose name starts with `SORTIE_`. This captures credential variables (e.g., `SORTIE_TRACKER_API_KEY`), configuration overrides (e.g., `SORTIE_POLLING_INTERVAL_MS`), and any operator-defined `SORTIE_*` values.
+1. **`SORTIE_*` process variables** (lower precedence). The worker scans the orchestrator's process environment and collects every variable whose name starts with `SORTIE_`, except [`SORTIE_SETUP_TOKEN`](#setup-variables), which Sortie removes from that environment at start. This captures credential variables (e.g., `SORTIE_TRACKER_API_KEY`), configuration overrides (e.g., `SORTIE_POLLING_INTERVAL_MS`), and any operator-defined `SORTIE_*` values.
 
 2. **Per-session variables** (higher precedence). The worker writes the following variables, overriding any same-named key from layer 1:
 
@@ -499,7 +546,7 @@ The `env` block is built in two layers:
 | `SORTIE_ISSUE_ID` | string | Tracker-internal issue ID. Scopes tool operations to the current issue. |
 | `SORTIE_ISSUE_IDENTIFIER` | string | Human-readable ticket key (e.g., `PROJ-123`). Used by `tracker_api` for project-level scoping. |
 | `SORTIE_WORKSPACE` | string | Absolute path to the per-issue workspace directory. |
-| `SORTIE_DB_PATH` | string | Absolute path to the Sortie SQLite database. The MCP server opens this in read-only mode for Tier 1 tools that query run history (e.g., `workspace_history`). This is the same resolved path that the orchestrator uses. If you set `SORTIE_DB_PATH` as a [configuration override](#configuration-overrides), the MCP server receives that same value. |
+| `SORTIE_DB_PATH` | string | Absolute path to the Sortie SQLite database. The MCP server opens this in read-only mode for Tier 1 tools that query run history (e.g., `workspace_history`). This is the same resolved path that the orchestrator uses. Sortie sets it whether or not you set the [configuration override](#top-level-variables) of the same name. With the override, the MCP server receives the absolute path it resolves to. |
 | `SORTIE_DISPATCH_ID` | string | Opaque identifier for the current dispatch, minted fresh for every dispatch, including a retry or a continuation of a resumed session. Used by `cost_budget` to match the running session's recorded spend in `session_metadata`, and by `notify_operator` to read the matching session id (see below) and to scope its notification cap to this dispatch. |
 | `SORTIE_SESSION_AGENT_KIND` | string | Dispatch-frozen agent kind for the session (e.g., `claude-code`). Written unconditionally; may be empty when no agent kind is resolved. Consumed by the `notify_operator` envelope to record the agent that ran the session. |
 | `SORTIE_ATTEMPT` | string | Current retry attempt number as a decimal integer. Written when the orchestrator has attempt information (retries and continuations). Absent on the very first dispatch. Starts at `1` for the first retry and increments on subsequent retries. |
@@ -514,7 +561,7 @@ Tier 2 tools (like `tracker_api`) need tracker API credentials. These reach the 
 
 When the operator uses [`--env-file`](/reference/cli/#--env-file), the CLI exports the resolved absolute path as `SORTIE_ENV_FILE` in the process environment. The prefix scan captures this variable, so the MCP server receives the `.env` file path and applies the overrides in it through the same loader.
 
-The `.sortie/mcp.json` file is written with `0o600` permissions (owner read/write only) and resides within the per-issue workspace directory. The credential is already available to the agent subprocess, which inherits the full process environment: writing it to the config file does not expand the agent's access.
+The `.sortie/mcp.json` file is written with `0o600` permissions (owner read/write only) and resides within the per-issue workspace directory. The credential is already available to the agent subprocess, which inherits the same `SORTIE_*` variables: writing it to the config file does not expand the agent's access.
 
 ### Controlled environment
 
@@ -543,7 +590,7 @@ The `agent-client-protocol` kind sets neither variable on the runtime, because t
 
 ### Relationship to hook variables
 
-Four per-session variables (`SORTIE_ISSUE_ID`, `SORTIE_ISSUE_IDENTIFIER`, `SORTIE_WORKSPACE`, `SORTIE_ATTEMPT`) are shared with the [hook subprocess environment](#hook-subprocess-environment). `SORTIE_DB_PATH`, `SORTIE_DISPATCH_ID`, and `SORTIE_SESSION_AGENT_KIND` are specific to the MCP execution channel: hooks don't receive them.
+Four per-session variables (`SORTIE_ISSUE_ID`, `SORTIE_ISSUE_IDENTIFIER`, `SORTIE_WORKSPACE`, `SORTIE_ATTEMPT`) are shared with the [hook subprocess environment](#hook-subprocess-environment). `SORTIE_DB_PATH`, `SORTIE_DISPATCH_ID`, and `SORTIE_SESSION_AGENT_KIND` are specific to the MCP execution channel, and Sortie does not set them for hooks. A hook sees `SORTIE_DB_PATH` when the parent environment exports the override, with the value as exported.
 
 In hooks, `SORTIE_ATTEMPT` is always present (defaulting to `0` on the first dispatch). In the MCP env block, `SORTIE_ATTEMPT` is written only when the orchestrator has attempt information (retries and continuations); on the very first dispatch it is absent from the per-session set, though it may still appear if the operator's process environment contains a `SORTIE_ATTEMPT` variable captured by the `SORTIE_*` prefix scan.
 

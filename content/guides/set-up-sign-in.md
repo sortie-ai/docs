@@ -122,7 +122,7 @@ sortie admin setup-link --base-url https://sortie.example.com
 
 ## Create the administrator
 
-Open the link in a browser. Enter a name and a password of 15 to 256 characters, then select **Create administrator**. The [rules for names and passwords](/guides/manage-users/#what-people-run-into) list the rest.
+Open the link in a browser. Enter a name and a password of 15 to 256 characters, then select **Create administrator**. The [rules for names and passwords](/reference/authentication/#names-and-passwords) list the rest.
 
 It worked when the dashboard opens and the **Account** menu at the top shows your name. From now on, the dashboard and the API ask every caller to sign in or to send a token.
 
@@ -144,7 +144,7 @@ For a lost link after an upgrade, or a forgotten password, see [how to recover a
 
 ## Use the setup file
 
-A start on a new installation also writes the token of the link to a file beside the database. The file is `.sortie/<database file name>.setup-token`, and only its owner can read it. Use it if you cannot run `sortie admin`, or on Windows.
+A start on a new installation also writes the token of the link to a file beside the database. The file is `.sortie/<database file name>.setup-token`. On Linux and macOS, only its owner can read it. For who can read it on Windows, see [files beside the database](/reference/authentication/#files-beside-the-database). Use the file if you cannot run `sortie admin`, or on Windows.
 
 The log names the file and the page:
 
@@ -163,7 +163,7 @@ export SORTIE_SETUP_TOKEN="$(openssl rand -hex 32)"
 sortie WORKFLOW.md
 ```
 
-Sortie reads this variable from the process environment only. A `.env` file or `--env-file` does not supply it. An `EnvironmentFile` of a systemd unit does, because systemd puts its values into the environment. Hooks and agents do not receive it.
+Sortie reads this variable from the process environment only. A file passed with `--env-file` or `SORTIE_ENV_FILE` does not supply it. A file that the service loads into its environment does, such as the `EnvironmentFile` of a systemd unit or the env file in the [launchctl guide](/guides/run-as-launchctl-service/). Hooks and agents do not receive it.
 
 Once Sortie serves its port, create the administrator with one request, from a shell that holds the same token:
 
@@ -177,7 +177,7 @@ EOF
 
 Set `ADMIN_PASSWORD` to 15 to 256 characters first. Success is `204 No Content`. Send the request to `localhost` on the machine that runs Sortie, or to its HTTPS address.
 
-Until an administrator exists, a start with the same value keeps the same token. If the value was used before, Sortie generates another token and logs a warning.
+Until an administrator exists, a start with the same value keeps the same token. If the value was used before, Sortie generates another token and logs a warning. For a start without an HTTP port or on an upgraded database, see [setup variables](/reference/environment/#setup-variables).
 
 ## Skip setup on a machine only you use
 

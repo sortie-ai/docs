@@ -1,6 +1,6 @@
 ---
 title: "Dashboard"
-description: "Reference for the web dashboard of Sortie, an orchestrator for autonomous coding agents: its screens, issue peek, attention items, retry and acknowledge actions, live updates, keyboard shortcuts, and how token and cost figures are worded."
+description: "Reference for the web dashboard of Sortie, an orchestrator for autonomous coding agents: sign-in and setup screens, actions by role, issue peek, attention items, live updates, keyboard shortcuts, and how token and cost figures are worded."
 author: Sortie AI
 date: 2026-04-26
 weight: 50
@@ -10,7 +10,7 @@ The dashboard shows what Sortie is doing now and what it did before: which issue
 
 ## Opening the dashboard
 
-Sortie serves the dashboard whenever its HTTP server runs. The default address is `http://127.0.0.1:7678/`. Sortie answers `/` with a temporary redirect (`302 Found`) to `/ui/`, so either address opens the dashboard.
+Sortie serves the dashboard whenever its HTTP server runs. The default address is `http://127.0.0.1:7678/`. Sortie answers `/` with a temporary redirect (`302 Found`) to `/ui/`, so either address opens the dashboard. With a certificate in [`server.tls`](/reference/workflow-config/#server), the port serves HTTPS only, and the address starts with `https://`.
 
 | Setting | Effect | Default |
 |---|---|---|
@@ -32,18 +32,143 @@ Every screen has its own address, so a link to an issue or to a filtered view ca
 | Health | `/ui/health` | |
 | Workflow | `/ui/workflow` | |
 | Prices | `/ui/prices` | The sort of the **Models** table (`sort`) |
+| [Setup](#setup-invite-and-reset-screens) | `/ui/setup#<token>` | The token of the setup link |
+| [Invite](#setup-invite-and-reset-screens) | `/ui/invite#<token>` | The token of the invite link |
+| [Reset](#setup-invite-and-reset-screens) | `/ui/reset#<token>` | The token of the reset link |
+
+The [sign-in screen](#sign-in-screen), the [first screen of a new installation](#first-screen-of-a-new-installation), and the [screen for an address that is not allowed](#address-that-is-not-allowed) have no address of their own. Each appears at the dashboard address that was opened.
 
 An address under `/ui/` that names no screen shows the title "This page does not exist", a line that names the address, and an **Open Overview** button.
 
+## Sign-in and setup
+
+Sortie decides who the visitor is before the dashboard shows any data. Until it lets the visitor in, one of these screens takes the place of the dashboard. They have no side rail, no top bar, and no command palette.
+
+| Title on the screen | Address | Appears when |
+|---|---|---|
+| **Sortie is not set up yet** | Any dashboard address | The installation is new, no administrator exists, and `server.trust_network` is not `true`. |
+| **Create the first administrator** | `/ui/setup#<token>` | A setup link that works is opened. |
+| **Set your password** | `/ui/invite#<token>` | An invite link that works is opened. |
+| **Set a new password** | `/ui/reset#<token>` | A reset link that works is opened. |
+| **Sign in** | Any dashboard address | Sortie asks this visitor to sign in. [Security](#security) lists when. |
+| **This setup link no longer works**, **This link no longer works** | The address of the link | The link was used, was replaced by a newer one, or has expired. |
+| **This address is not allowed yet** | Any dashboard address | Sortie serves visitors without an account, but not under the host name in the address. |
+
+A block of text to copy, such as a command, has a **Copy** button. Where the browser gives the page no access to the clipboard, as over plain HTTP from another machine, the button selects the text instead.
+
+### First screen of a new installation
+
+**Sortie is not set up yet** describes two ways to go on. Both need access to the server.
+
+| Part | Offers |
+|---|---|
+| **With sign-in** | The command `sortie admin setup-link`, which prints the link that creates the first administrator. When `sortie admin` cannot reach the running Sortie, as on Windows, the screen names the `.setup-token` file in the `.sortie` folder next to the database instead, with the address that the token from the file completes. |
+| **Without sign-in** | The configuration lines that set `server.trust_network: true`. |
+
+Over plain HTTP from another machine, the address for the token names `localhost`, because Sortie takes the token there. See [how to set up sign-in](/guides/set-up-sign-in/).
+
+### Setup, invite, and reset screens
+
+| Screen | Fields | Button |
+|---|---|---|
+| **Create the first administrator** | **Name** and **Password** | **Create administrator** |
+| **Set your password** | **Name**, filled in and read-only, and **Password** | **Set password and sign in** |
+| **Set a new password** | **Name**, filled in and read-only, and **New password** | **Set password and sign in** |
+
+**Show** and **Hide** in the password field switch between readable and hidden text. A name or password that breaks a rule is reported under its field, and the link stays usable. The rules are under [names and passwords](/reference/authentication/#names-and-passwords). After the button, the person is signed in and **Overview** opens. If Sortie saved the password but could not start the session, the screen reads **Your password is set** and has a **Sign in** button.
+
+Opening a link does not use it up. The token leaves the address bar once Sortie has checked it, so reloading the page after that does not bring the form back, and opening the link again does. When the check fails because Sortie does not answer, the screen reads "Sortie did not answer, so the link could not be checked." When Sortie cannot read its database, it reads "Sortie could not read its accounts. Try again. If this goes on, look in the Sortie log." Both have a **Try again** button.
+
+The addresses without a token, such as `/ui/setup`, lead to **Overview**, or to the screen that stands in for it.
+
+### Links that no longer work
+
+**This setup link no longer works** links to the sign-in screen for an installation that already has an administrator. For one that has none, it shows the command `sortie admin setup-link`, with a note to stop Sortie first where that is needed, or the setup file and its address.
+
+**This link no longer works**, for an invite or reset link, links to the sign-in screen and says to ask an administrator for a new link. How long each link lasts is under [setup, invite, and reset links](/reference/authentication/#setup-invite-and-reset-links).
+
+### Sign-in screen
+
+The screen has the fields **Name** and **Password** and a **Sign in** button. After sign-in, the dashboard opens at the address that was asked for, filters included. A message above the fields says why the screen appeared or why a try failed.
+
+| Message | Means |
+|---|---|
+| "Your session ended." | The person was signed in, and the [session is over](#end-of-a-session). |
+| "Check the name and the password. After several failures Sortie refuses every try for up to 5 minutes. An administrator can issue a reset link." | The name or the password is wrong, the user is disabled, or the user has to wait after [failed sign-ins](/reference/authentication/#failed-sign-ins). The message is the same for each. |
+| "Too many sign-ins at once. Try again in a few seconds." | Sortie is busy checking other passwords. |
+| "Sortie accepts a password only over a secure connection. Open it at an address that starts with https://, or at localhost on the server." | See [connection without HTTPS](#connection-without-https). |
+| "Sortie could not read its accounts. Try again. If this goes on, look in the Sortie log." | Sortie cannot read or write its database. |
+| "Sortie did not answer. Try again." | The request got no answer from Sortie. |
+
+### Address that is not allowed
+
+**This address is not allowed yet** names the host name in the address and shows the `server.allowed_hosts` lines that add it to the configuration. The new lines need a restart. It concerns visitors without an account while Sortie serves them. With sign-in on, the sign-in screen appears under any host name. [Host names](/reference/authentication/#host-names) lists the names that are accepted.
+
+### Connection without HTTPS
+
+At a plain HTTP address of another machine, such as `http://192.168.1.5:7678`, the sign-in screen appears, but **Sign in** answers "Sortie accepts a password only over a secure connection." and the password is not sent. A setup, invite, or reset link shows the same message in place of its fields, and the link stays usable at an HTTPS address or at `localhost`. The same message appears behind an HTTPS proxy that Sortie [does not trust](/reference/authentication/#credentials-and-https). With `server.allow_insecure_transport: true`, the screens work over plain HTTP. See [how to open Sortie to other machines](/guides/open-sortie-to-other-machines/).
+
+### Signing out
+
+A signed-in person has an **Account** button at the right end of the top bar. Its menu shows the user name, the role (**Administrator**, **Operator**, or **Viewer**), and **Sign out**. The [command palette](#command-palette) has **Sign out** too, which is the way to it on [narrow screens](#narrow-screens). It has no keyboard shortcut. A visitor without an account sees neither.
+
+**Sign out** ends the session in this browser and opens the sign-in screen. Other tabs of the browser show the sign-in screen too, with "Your session ended." Where Sortie also serves visitors without an account, reloading the page opens the dashboard without signing in. When the sign-out fails, a message says so, such as "Sortie did not answer. You may still be signed in.", and the dashboard stays open.
+
+### End of a session
+
+A session ends after a time without activity, at a fixed age, and on events such as a sign-out or a new password. [Sessions](/reference/authentication/#sessions) lists the limits and events. Then:
+
+- The sign-in screen with "Your session ended." replaces the open screen in every tab of the browser, within about 15 seconds while live updates are connected. The data on the screen is gone from the page.
+- The address stays. After sign-in the same screen opens, with the filters and the peek that the address carries. The other tabs follow without another sign-in.
+- When a different user signs in, a tab that still shows the dashboard of the first one reloads.
+
+A dashboard that is open but not used keeps updating, and these updates do not extend the session. A request extends it when the page sends it on loading or within 5 seconds after a key press, a click, a touch, or the browser's Back or Forward button. Moving the pointer and scrolling do not count.
+
+A change of role ends no session. Buttons appear or disappear with the next update of the page.
+
 ## Security
 
-{{< callout type="warning" >}}
-**The HTTP server has no authentication.** Anyone who can reach the port can open the dashboard and read every issue Sortie handles, its tracker and pull request links, its run history, the agent events of every retained run, and the workflow configuration in effect. The same visitor can acknowledge attention items, run a scheduled retry now, ask for a pull request check, and queue a tracker poll.
+Who can open the dashboard depends on the installation. The page itself loads for every visitor, without data.
 
-Sortie binds to `127.0.0.1` by default, so only the machine it runs on reaches it. Any deployment that others can reach, including one started with `--host 0.0.0.0`, must put the port behind a reverse proxy that authenticates or behind a VPN.
+| Installation | A visitor without an account |
+|---|---|
+| Sign-in is on | Sees the [sign-in screen](#sign-in-screen). |
+| New, with no administrator and without `server.trust_network` | Sees [the first screen](#first-screen-of-a-new-installation), which offers setup. |
+| New, with sign-in off and `server.trust_network: true` | Opens the dashboard as an `operator`, at an IP address, at `localhost`, or under a listed host name. |
+| New, with an administrator and sign-in turned off, without `server.trust_network` | Sees the sign-in screen. |
+| Upgraded from a release without sign-in, while sign-in is off | Opens the dashboard as an `operator`. Every host name works until `server.allowed_hosts` is set. |
+
+{{< callout type="warning" >}}
+**A visitor served as an `operator` can read and act.** That visitor sees every issue Sortie handles, its tracker and pull request links, its run history, the agent events of every retained run, and the workflow configuration in effect, and can use every [action](#actions). Managing users and API tokens needs an administrator.
 {{< /callout >}}
 
+A signed-in person has the role of their account, also where visitors without one are served. See [roles](/reference/authentication/#roles) and [callers without a credential](/reference/authentication/#callers-without-a-credential).
+
+Sortie binds to `127.0.0.1` by default, so only the machine it runs on reaches it. [Open Sortie to other machines](/guides/open-sortie-to-other-machines/) describes the ways to give others access over HTTPS.
+
 The server refuses a dashboard action that a browser sends from a page on another origin, so a web page you have open cannot press these buttons for you. A reverse proxy must pass on the browser's `Host` header unchanged, port included; see [cross-origin requests](/reference/http-api/#cross-origin-requests).
+
+## Exposure banner
+
+While people on other machines may be able to use Sortie without signing in, a banner under the top bar of every dashboard screen reads "Anyone who can reach this address can use Sortie without signing in." It stands above the [health banner](#health-banner).
+
+It appears while sign-in is off, Sortie serves visitors without an account, and at least one of these is true:
+
+- Sortie listens on an address other than a loopback one, such as `0.0.0.0`.
+- `server.public_url` or `server.allowed_hosts` contains a host name other than `localhost`. An IP address there does not count.
+- Since its start, Sortie has served a visitor without an account under a host name that is not listed, which happens on an upgraded installation before `server.allowed_hosts` is set.
+
+**How to fix** opens the banner, and **Hide** closes it. The open banner shows how to turn sign-in on.
+
+| Installation | `sortie admin` reaches the running Sortie | It does not, as on Windows |
+|---|---|---|
+| No administrator, new | Run `sortie admin setup-link` and open the link. | Take the token from the setup file and open the setup address with it. |
+| No administrator, upgraded | Run `sortie admin setup-link` and open the link. | Stop Sortie, run `sortie admin setup-link`, start Sortie, and open the link. |
+| An administrator exists | Run `sortie admin auth on`. | Stop Sortie, run `sortie admin auth on`, and start Sortie. |
+
+When Sortie has served unlisted host names, a second part lists them as `server.allowed_hosts` lines to copy. Adding them stops Sortie from answering visitors without an account under any other host name.
+
+Every visitor and every role sees the banner and can close it with **Dismiss**. The dismissal applies to this browser at this address and has no time limit. The banner comes back when Sortie serves a visitor under an unlisted host name that was not in the banner when it was dismissed, and after the browser's stored data is cleared. A browser that refuses to store the dismissal shows the banner again when the page reloads. The banner goes away for everyone once sign-in is on.
 
 ## Layout
 
@@ -74,7 +199,7 @@ While a health check fails, a banner under the top bar names each failing check,
 
 ### Top bar
 
-On screens 768 px wide and up, the top bar holds a **Search or run a command** button that opens the [command palette](#command-palette). At its right it shows how many agents run against the concurrency limit, as "Agents 2/4" (from 1024 px wide), the [live indicator](#live-updates), a **Shortcuts** button that opens the shortcut sheet, and the **Theme** button that opens the [theme menu](#themes).
+On screens 768 px wide and up, the top bar holds a **Search or run a command** button that opens the [command palette](#command-palette). At its right it shows how many agents run against the concurrency limit, as "Agents 2/4" (from 1024 px wide), the [live indicator](#live-updates), a **Shortcuts** button that opens the shortcut sheet, the **Theme** button that opens the [theme menu](#themes), and, for a signed-in person, the **Account** button that opens the [account menu](#signing-out).
 
 ### Screen header
 
@@ -86,19 +211,19 @@ Every screen opens with a header: the screen's title, a standfirst under it that
 
 ### Browser tab
 
-The tab title and icon carry the same condition as the status card. The title reads the condition ("All clear", "Waiting on a person" for **N acknowledged**, "Needs attention", or "Degraded"), a hyphen, the tracked project and another hyphen while the workflow sets one, and "Sortie", with the attention count in parentheses in front of it while any item needs attention. A tab can read "(2) Needs attention - sortie-ai/sortie - Sortie". Before the first answer the title is "Sortie". The icon is the Sortie mark, with a yellow dot for **Needs attention** and a red dot for **Degraded**. **All clear** and **N acknowledged** carry no dot. While live updates are paused, the title and icon stay as they were.
+The tab title and icon carry the same condition as the status card. The title reads the condition ("All clear", "Waiting on a person" for **N acknowledged**, "Needs attention", or "Degraded"), a hyphen, the tracked project and another hyphen while the workflow sets one, and "Sortie", with the attention count in parentheses in front of it while any item needs attention. A tab can read "(2) Needs attention - sortie-ai/sortie - Sortie". Before the first answer the title is "Sortie". The [sign-in and setup screens](#sign-in-and-setup) have the titles "Sign in - Sortie", "Set up Sortie", and "Set your password - Sortie", and their icon carries no dot. The icon is the Sortie mark, with a yellow dot for **Needs attention** and a red dot for **Degraded**. **All clear** and **N acknowledged** carry no dot. While live updates are paused, the title and icon stay as they were.
 
 ### Narrow screens
 
-Below 768 px the rail gives way to a bar at the top of the page with the Sortie logo, the condition ("All clear", "N acknowledged", "N items need attention", or "Degraded"), and a **Menu** button that opens the command palette, which reaches every screen. The bar does not name the project. The top bar, with its search button, agent count, live indicator, and theme button, is hidden, and so are the breadcrumb and the station header of **Pipeline**. The peek takes the full width. Keyboard shortcuts stay available, including `P` to pause.
+Below 768 px the rail gives way to a bar at the top of the page with the Sortie logo, the condition ("All clear", "N acknowledged", "N items need attention", or "Degraded"), and a **Menu** button that opens the command palette, which reaches every screen. The bar does not name the project. The top bar, with its search button, agent count, live indicator, theme button, and account button, is hidden, and so are the breadcrumb and the station header of **Pipeline**. The peek takes the full width. Keyboard shortcuts stay available, including `P` to pause.
 
 ### Themes
 
-The theme is **System** (follows the operating system), **Light**, or **Dark**. The **Theme** menu at the right of the top bar shows the current choice as an icon and sets it, the `T` key moves to the next choice in that order, and the palette has one command per choice. The choice is stored in the browser.
+The theme is **System** (follows the operating system), **Light**, or **Dark**. The **Theme** menu in the top bar shows the current choice as an icon and sets it, the `T` key moves to the next choice in that order, and the palette has one command per choice. The choice is stored in the browser.
 
 ### Loading and failure states
 
-Before the first answer the page body reads "Loading". When Sortie does not answer, it reads "Sortie is not answering. The dashboard keeps trying." A screen that fails to load, which happens in a tab opened before an upgrade, shows the title "This screen could not be shown", the advice to reload the page, and **Reload** and **Open Overview** buttons.
+The page is empty until Sortie has said whether it serves the visitor, and then reads "Loading" until the data arrives. When Sortie does not answer, or cannot read its database to check the visitor, it reads "Sortie is not answering. The dashboard keeps trying." A screen that already shows data keeps it, and the [live indicator](#live-updates) says that it is not up to date. A screen that fails to load, which happens in a tab opened before an upgrade, shows the title "This screen could not be shown", the advice to reload the page, and **Reload** and **Open Overview** buttons.
 
 ### Code in messages
 
@@ -120,7 +245,7 @@ Sortie's own sentences show text between backticks as code. A code block of more
 
 The lede after the headline says what else Sortie is doing. It counts running agents, pull requests watched for a reaction, scheduled retries, issues between stages, and acknowledged items, in that order. Under "N items need attention." and under the degraded headline it opens with "Handled:", as in "Handled: 2 agents running, 1 pull request watched.". Under "Nothing needs attention." it has no lead, as in "2 agents running, 1 retry scheduled.". With nothing to count it reads "Handled: no agents running." or "No agents running.". While Sortie is degraded the lede leaves out the issues between stages and the acknowledged items, and under "N acknowledged items wait on a person." it leaves out the acknowledged items, because the headline already counts them.
 
-**Needs attention** lists the unacknowledged [attention items](#attention-items), critical first and then oldest. Each item shows its reason in bold, the issue title, which links to the [issue page](#issue-page), the key, why the item exists, what clears it, how long it has existed, and its buttons. A click outside the buttons opens the [peek](#issue-peek) of the item's issue.
+**Needs attention** lists the unacknowledged [attention items](#attention-items), critical first and then oldest. Each item shows its reason in bold, the issue title, which links to the [issue page](#issue-page), the key, why the item exists, what clears it, how long it has existed, and its buttons, of which a viewer sees no **Acknowledge**. A click outside the buttons opens the [peek](#issue-peek) of the item's issue.
 
 While nothing needs attention, a calm line and a row of tiles take the place of the list, unless a health check fails or the first run is still to come. The calm line reads "Nothing is parked, escalated, stopped or waiting on a person, and Sortie is healthy." It shows only when no acknowledged item stands either; under "N acknowledged items wait on a person." the tiles show without it. Each tile links to the screen that explains its figure.
 
@@ -133,9 +258,9 @@ While nothing needs attention, a calm line and a row of tiles take the place of 
 
 **Usage** appears while a daily, weekly, or monthly spend ceiling is set or an agent kind has reported a usage limit that has not reset, below **Needs attention** and above **Active**. Each part shows only when it has data, and the section is absent when neither does. It holds one card for the budget and one card for each agent kind that reported a limit.
 
-The **Budget** card appears while a spend ceiling is set. It has one meter for each window that is set, **Daily spend**, **Weekly spend**, and **Monthly spend**, in that order. Each meter reads, for example, "$41.27 of $100.00". While the spend is a [lower bound](#lower-bounds-and-hints), the amount is cut and underlined, and its hover reads "Some runs could not be fully priced or measured, so the real cost is higher." The bar changes color once the spend reaches the ceiling. A line under the meter reads "Resets Friday 27 March, 00:00 UTC", or "Holding dispatch, resets Friday 27 March, 00:00 UTC" while the window holds dispatch. The windows are UTC days, UTC weeks, which start on Monday at 00:00 UTC, and UTC months, so the reset time is written in UTC, while **Ended today** and **Runs finished today** count the day in your browser's time zone. While several windows have reached their ceiling, dispatch stays held until every one of them clears. When an agent card is also shown, the card carries the note "Estimated at API prices", because the figures are Sortie's estimate and not the plan the agent bills against. See [how to control agent costs](/guides/control-costs/#cap-what-the-whole-instance-spends).
+The **Budget** card appears while a spend ceiling is set. It has one meter for each window that is set, **Daily spend**, **Weekly spend**, and **Monthly spend**, in that order. Each meter reads, for example, "$41.27 of $100.00". While the spend is a [lower bound](#lower-bounds-and-hints), the amount is cut and underlined, and its hover reads "Some runs could not be fully priced or measured, so the real cost is higher." The bar turns the warning color once the spend reaches the ceiling, and not before. A line under the meter reads "Resets Friday 27 March, 00:00 UTC", or "Holding dispatch, resets Friday 27 March, 00:00 UTC" while the window holds dispatch. The windows are UTC days, UTC weeks, which start on Monday at 00:00 UTC, and UTC months, so the reset time is written in UTC, while **Ended today** and **Runs finished today** count the day in your browser's time zone. While several windows have reached their ceiling, dispatch stays held until every one of them clears. When an agent card is also shown, the card carries the note "Estimated at API prices", because the figures are Sortie's estimate and not the plan the agent bills against. See [how to control agent costs](/guides/control-costs/#cap-what-the-whole-instance-spends).
 
-An agent card is titled with the agent kind and appears for each kind the workflow can dispatch to, in alphabetical order, once that kind has reported a usage limit. It holds one entry per limit the agent reported, for example "5-hour limit" or "Weekly limit". An entry reads as a meter when the agent reported an amount, as "7.08 of 1,000 credits", or a share, as the percentage used, and as the label with a status word, "Under the limit", "Near the limit", or "Usage limit reached", when it reported neither ("Status not reported" when it reported no status either). A line under the entry reads "Resets" with the time in UTC, or "Reset time not reported". A near or reached limit that has a meter also puts its status word at the end of that line. A meter changes color once it is full, or while the agent reports the limit as near. A limit stops showing once its reset time has passed, and a card whose limits have all reset is hidden. A card shows "Reported" with a time while its newest report is an hour old or older, and so does a single entry whose report is that old and differs from the card's. The limits are the `rate_limits` member of [`GET /api/v1/state`](/reference/http-api/#get-apiv1state-system-state). Sortie holds them in memory, so none shows after a restart until the agent reports again.
+An agent card is titled with the agent kind and appears for each kind the workflow can dispatch to, in alphabetical order, once that kind has reported a usage limit. It holds one entry per limit the agent reported, for example "5-hour limit" or "Weekly limit". An entry reads as a meter when the agent reported an amount, as "7.08 of 1,000 credits", or a share, as the percentage used, and as the label with a status word, "Under the limit", "Near the limit", or "Usage limit reached", when it reported neither ("Status not reported" when it reported no status either). A line under the entry reads "Resets" with the time in UTC, or "Reset time not reported". A near or reached limit that has a meter also puts its status word at the end of that line. A meter turns the warning color once it is full, or while the agent reports the limit as near. A limit stops showing once its reset time has passed, and a card whose limits have all reset is hidden. A card shows "Reported" with a time while its newest report is an hour old or older, and so does a single entry whose report is that old and differs from the card's. The limits are the `rate_limits` member of [`GET /api/v1/state`](/reference/http-api/#get-apiv1state-system-state). Sortie holds them in memory, so none shows after a restart until the agent reports again.
 
 **Active** lists every issue Sortie is working on or waiting for, in the order Sortie picked the issues up. Beside the heading it shows the issue count, until the lifecycle chips take over the counting, and the **Rule** menu stands at the end of the title line. `L` moves between this block and the [**Pipeline** screen](#pipeline) with the filters kept. Lifecycle chips filter the list, and the **Rule** menu filters by dispatch rule or stage.
 
@@ -236,7 +361,7 @@ The peek is a drawer that shows one issue over **Overview** or **Pipeline** with
 |---|---|
 | Head | The issue key and its tracker state, **Open page**, and **Close**. |
 | Summary | The issue title, Sortie's sentence about it, and its lane. |
-| Buttons | **Acknowledge** for each open attention item, **Open live session** or **Last session**, **Issue** (the tracker page), and **PR** (the pull request). |
+| Buttons | **Acknowledge** for each open attention item (not for a viewer), **Open live session** or **Last session**, **Issue** (the tracker page), and **PR** (the pull request). |
 | **Details** | **Route** (the rule or stage and its place in the chain), **Agent** (kind and model), **This session** while one runs (turn, tokens, and estimated cost), **Sessions**, **Tokens** or **Spent**, and **Pull request** with its branch. **Spent** reads the cost and the tokens, such as "$12.40 estimated, 1.2M tokens", and the cost against the money limit, such as "$12.40 of $25.00 estimated, 1.2M tokens", while `agent.max_cost_usd` is set. A cost or token figure that is a lower bound is cut and underlined, as in [How figures are written](#how-figures-are-written). |
 | **What happens next** | What Sortie will do under each condition, such as "When retry 7 comes due". Absent when no condition applies. |
 | **What happened so far** | The last runs of the issue with their [outcome words](#run-outcome-words), and a closing line with the issue's current sentence, timed at the moment the issue ended once it has ended. |
@@ -259,7 +384,7 @@ The story is the issue's history, newest at the bottom, grouped into chapters.
 - Each run is a card with its number, its [outcome word](#run-outcome-words), what started it ("CI fix", "Retry after an error", "Continuation", and so on), its time span and duration, its error when it failed, the sentence its agent wrote with a declared outcome, its turns when it completed any, its tokens, its estimated cost when a rate source is available, and a **Session timeline** link to the [session view](#session-view). The tokens and cost of a finished run read as in the **Tokens** and **Est. cost** columns of [**History**](#history), hovers included. The tokens of a running session read "not measured" until its agent reports usage, and its cost is left out until then. A CI failure that Sortie recorded is not a run card, since no agent ran: it is one line in the story, "CI checks failed", with its time.
 - The current chapter closes on Sortie's sentence about the issue, timed at the moment the issue ended once it has, and at the current time while it is active. When older runs are not loaded, a line says how many are not listed, and **Show older runs** loads them.
 
-The margin holds these panels, each only when it applies.
+The margin holds these panels, each only when it applies. A viewer sees the panels without **Acknowledge**, **Retry now**, and **Check now**, as described under [actions by role](#actions-by-role).
 
 | Panel | Contents |
 |---|---|
@@ -434,7 +559,7 @@ A run that used two models counts in both **By model** rows, so the rows' runs c
 | **Tracker poll** | The result of the last poll, in Sortie's sentence. |
 | GitHub, GitLab, or Gitea | Whether the provider is reachable. Shown when Sortie has a source control provider configured. |
 
-A failing row reads, for example, "3 ticks in a row failed since 14:02; last success at 13:58." A check that has not run yet reads "Not run yet." Beside the checks, **Poll loop** gives the **Interval**, **Last poll**, **Last good poll**, **Next poll**, and **Failures in a row**, and **Process** gives the **Version**, when Sortie **Started**, how many **Agents** run, and when the **Config loaded**. A Sortie that serves no health data reads "Sortie serves no health checks."
+A failing row reads, for example, "3 ticks in a row failed since 14:02; last success at 13:58." A check that has not run yet reads "Not run yet." Beside the checks, **Poll loop** gives the **Interval**, **Last poll**, **Last good poll**, **Next poll**, and **Failures in a row**, and **Process** gives the **Version**, when Sortie **Started**, how many **Agents** run, and when the **Config loaded**. A Sortie that serves no health data reads "Sortie serves no health checks." The TLS certificate has no row here. A certificate that ends soon or does not load is an [attention item](#attention-items).
 
 ## Workflow
 
@@ -507,8 +632,10 @@ An attention item is one thing that needs a person. Sortie derives the items fro
 | "CI escalated on #N", "Review comments escalated on #N", "Bot review escalated on #N", "Merge conflict escalated on #N", "Auto-merge escalated on #N", "Merge completion escalated on #N" | A pull request reaction escalated. | Warning | **Acknowledge**, **PR** (**Issue** for merge completion) | The cause of the escalation is resolved, the pull request merges or closes, or the issue reaches a terminal state. The item's text states the rest for its reaction. |
 | "<file> failed to load" | An edit of WORKFLOW.md did not load, so poll ticks dispatch nothing and the configuration that last loaded stays in effect. | Critical | **Acknowledge** | The file loads again. |
 | "Dispatch preflight failed" | The preflight failed, so poll ticks dispatch nothing. | Critical | **Acknowledge** | A poll tick passes preflight. |
+| "TLS certificate expires soon" or "TLS certificate has expired" | The certificate in `server.tls` is in the last 30 days of its life, or in the last fifth of it when that is shorter, or it has ended. Once it has ended, browsers and scripts refuse to connect. The item also gives the error when the files that should replace it do not load. | Warning | **Acknowledge** | Sortie loads a renewed certificate, which it looks for every minute. |
+| "TLS certificate cannot be loaded" | The files in `server.tls` do not load. Sortie goes on serving the certificate it loaded before. If it has none, every HTTPS connection fails. | Warning | **Acknowledge** | Both files load, which Sortie tries every minute. |
 
-An item that has a tracker or pull request address gets a button that opens it in a new tab. Items without an issue, the two failing-check items at the end of the table, are not clickable and open no peek. Critical items sort first. Both critical causes are failing health checks, so the status card reads **Degraded** while the check keeps failing.
+An item that has a tracker or pull request address gets a button that opens it in a new tab. Items without an issue, which are the spend ceilings, a file that failed to load, a failed preflight, and the TLS certificate, are not clickable and open no peek. Critical items sort first. A file that failed to load and a failed preflight are failing health checks, so the status card reads **Degraded** while the check keeps failing. A spend ceiling and the certificate are not health checks, so the card counts them as items that need attention. The **Acknowledge** button is there for [operators and administrators](#actions-by-role).
 
 **Acknowledge** tells Sortie that a person has seen the item. The item leaves **Needs attention** and the count in the rail, the status card, the browser tab, and the headline. An acknowledged item does not disappear from view: the issue stays in **Active**, read as **Held** with its [mark](#status-word-and-mark), and the issue page shows the item with the time it was acknowledged. Sortie stores the acknowledgement, so it survives a restart, and it ends together with its cause. An item that appears for a new cause, such as a second park of the same issue, is a new item and shows as unacknowledged.
 
@@ -518,7 +645,7 @@ The title of each **Ended today** row that has not been read is bold. Attention 
 
 ## Actions
 
-These actions change what Sortie does. Each answers with a short message at the bottom of the screen that states the answer Sortie gave, such as "Retry 7 of sortie-ai/sortie#1363 is due now." When Sortie does not answer, the message reads "Sortie did not answer. Nothing changed." During shutdown it reads that nothing was queued or acknowledged. The [HTTP API](/reference/http-api/) documents the routes behind them.
+These actions change what Sortie does. Each answers with a short message at the bottom of the screen that states the answer Sortie gave, such as "Retry 7 of sortie-ai/sortie#1363 is due now." When Sortie does not answer, the message reads "Sortie did not answer. Nothing changed." During shutdown it reads that nothing was queued or acknowledged. When Sortie cannot write to its database, **Retry now** and **Check now** read "Sortie could not save the request; nothing changed", and **Acknowledge** reads "Sortie could not save the acknowledgement; nothing changed". The retry, the check, or the item then stays as it was, and the button can be pressed again. The Sortie log has the cause. The [HTTP API](/reference/http-api/) documents the routes behind them.
 
 | Action | Where it is offered | What it changes |
 |---|---|---|
@@ -528,13 +655,31 @@ These actions change what Sortie does. Each answers with a short message at the 
 
 Other commands act on Sortie as a whole: **Refresh now** and **Pause live updates**, described under [live updates](#live-updates). The `A` key, **Run the item's action** on the shortcut sheet, opens the item's tracker or pull request address in a new tab, or acknowledges an item that has no address.
 
+### Actions by role
+
+**Acknowledge**, **Retry now**, **Check now**, and **Refresh now** need the role `operator` or `admin`. A visitor whom Sortie serves [without an account](#security) is an `operator`. The dashboard shows an administrator the same buttons as an operator.
+
+| Action | What a viewer sees in its place |
+|---|---|
+| **Acknowledge** | The item with its reason, its explanation, and its **Issue** or **PR** button, and "Acknowledged" with the time once somebody has acknowledged it. `E` does nothing, and `A` does nothing on an item without an address. |
+| **Retry now** | The **Retry N** panel with the due time, the cause, and the error. |
+| **Check now** | The line of the reaction with its state and the time of its next check. |
+| **Refresh now** | Nothing. The palette does not list the command, and `R` does nothing. |
+
+The shortcut sheet leaves out `R` and `E` for a viewer. Everything else works for every role, including pausing live updates, marking endings as read, and the themes, because these change only this browser. A button that is still on the screen after the person lost the role answers "This action needs the operator role."
+
 ## Live updates
 
 The dashboard holds a connection to Sortie's [change stream](/reference/http-api/#get-apiv1events-change-signals-and-agent-events). When Sortie reports a change, the dashboard rereads what the open screen shows. No timer reloads the page. **History** rereads at most once every 5 seconds and **Analytics** at most once every 30 seconds, however often changes arrive. **Prices** is the exception: it reads its route when it opens and when the browser window regains focus, and a change signal never rereads it, so a reload of WORKFLOW.md or a finished download shows after the screen is reopened or the window is focused again. A session view also receives the events of the session it shows over the same connection.
 
-**Refresh now** (`R`, or the palette) asks Sortie to poll the tracker now, and the message reads "Tracker poll and reconciliation queued." or says that a poll was already queued. **Pause** (`P`, the palette, or the live indicator) holds the screens still, and resuming applies what changed in the meantime. While paused, the title and icon of the tab stay as they were and a session view stops adding events.
+**Refresh now** (`R`, or the palette, for [operators and administrators](#actions-by-role)) asks Sortie to poll the tracker now, and the message reads "Tracker poll and reconciliation queued." or says that a poll was already queued. **Pause** (`P`, the palette, or the live indicator) holds the screens still, and resuming applies what changed in the meantime. While paused, the title and icon of the tab stay as they were and a session view stops adding events.
 
-The live indicator at the right of the top bar says how fresh the screen is. When several rows apply, the first one wins.
+Sortie checks at least every 15 seconds whether each open connection may still receive updates.
+
+- When access has ended, because the session is over or sign-in was turned on, Sortie closes the connection and the [sign-in screen](#sign-in-screen) appears.
+- When Sortie cannot verify access, because it cannot read its database, it closes the connection too. The screen keeps what it last read, the indicator reads **Reconnecting**, and the dashboard tries again until Sortie answers. An action pressed in the meantime reads "Sortie could not read its authentication state, so it did not serve the request."
+
+The live indicator in the top bar says how fresh the screen is. When several rows apply, the first one wins.
 
 | Indicator | Means |
 |---|---|
@@ -619,7 +764,7 @@ A total whose runs all share one reason carries the note only when that reason i
 
 | Keys | Action |
 |---|---|
-| `R` | Refresh now |
+| `R` | Refresh now, for [operators and administrators](#actions-by-role) |
 | `P` | Pause or resume live updates |
 | `Shift` `U` | Mark everything read |
 | `T` | Next theme |
@@ -639,7 +784,7 @@ The go-to sequence is `G` followed by the letter within 1.2 seconds. `Esc` close
 | `Enter` | Open the issue page |
 | `O` | Open the latest session |
 | `A` | Run the item's action |
-| `E` | Acknowledge the item |
+| `E` | Acknowledge the item, for [operators and administrators](#actions-by-role) |
 | `L` | Switch to **Pipeline** |
 
 ### Pipeline shortcuts
@@ -651,7 +796,7 @@ The go-to sequence is `G` followed by the letter within 1.2 seconds. `Esc` close
 | `Enter` | Open the issue page |
 | `O` | Open the latest session |
 | `A` | Run the peeked issue's action |
-| `E` | Acknowledge the peeked issue's item |
+| `E` | Acknowledge the peeked issue's item, for [operators and administrators](#actions-by-role) |
 | `L` | Switch to **Overview** |
 
 ### Issue page shortcuts
@@ -677,16 +822,17 @@ Arrow keys with `Ctrl`, `Alt`, or `Cmd` held stay with the browser.
 
 ### Command palette
 
-`Ctrl` `K` or `Cmd` `K` opens the palette from any screen, and so do the **Search or run a command** button in the top bar and the **Menu** button on narrow screens. It has a search field, with a button that clears it, and lists the commands, each with its key.
+`Ctrl` `K` or `Cmd` `K` opens the palette from any screen, and so do the **Search or run a command** button in the top bar and the **Menu** button on narrow screens. It has a search field, with a button that clears it, and lists the commands, with their keys.
 
 | Command | Key |
 |---|---|
 | **Go to** each screen | `G` and the screen's letter |
-| **Refresh now** | `R` |
+| **Refresh now**, for [operators and administrators](#actions-by-role) | `R` |
 | **Pause live updates** or **Resume live updates** | `P` |
 | **Mark everything read** | `Shift` `U` |
 | **Theme: System**, **Theme: Light**, **Theme: Dark** | `T` |
 | **Keyboard shortcuts** | `?` |
+| **Sign out**, for a signed-in person | None |
 
 **Analytics** adds commands of its own, which have no key: **Zoom in** while a selection is open and zooming would change the chart, and **Zoom out** and **Reset zoom** while the chart is zoomed. Typing narrows the commands and adds the groups below. **Issues** lists active issues whose key or title contains the text (the first 8), then finished issues from run history that match by key or title (up to 5 more), each with its [status word](#status-word-and-mark) under the name. **Sessions** lists the live sessions of matching running issues, named "key live session", and the finished sessions of the issues found, named "key session N" with the route, [outcome word](#run-outcome-words), and start time (up to 8 in all). Choosing an issue opens its page, and choosing a session opens its view. A search with no match reads "Nothing matches" and the text, and a failed history lookup reads "Run history could not be read."
 

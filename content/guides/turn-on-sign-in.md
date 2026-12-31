@@ -23,7 +23,7 @@ A start can log new warnings.
 | `request host is outside the allowlist` with `served=true` | A client used a host name that your configuration does not list, and Sortie served it. Nothing breaks. Turning sign-in on ends access without a password or token under every name. |
 | `database file mode lets other local accounts read it; restrict it with chmod 600 unless another account runs sortie stats` | Run `chmod 600` on each file that the message lists, unless another account runs `sortie stats`. |
 
-The dashboard can also show the banner "Anyone who can reach this address can use Sortie without signing in." It goes away when sign-in is on.
+The dashboard can also show the [exposure banner](/reference/dashboard/#exposure-banner), "Anyone who can reach this address can use Sortie without signing in." It goes away when sign-in is on.
 
 {{< callout type="warning" >}}
 Do not add `server.allowed_hosts` just to silence the host name warning. Once the key is set, Sortie answers `403` to a caller without a password or token under any name that is not listed.
@@ -226,6 +226,8 @@ What a caller without a password or token gets depends on where the database beg
 - An installation that you upgraded serves such callers again.
 - An installation that began with a release that has sign-in keeps answering them `401`. To serve them, set [`server.trust_network: true`](/guides/set-up-sign-in/#skip-setup-on-a-machine-only-you-use) and restart.
 
+For `/metrics` and for a caller with an ended session or an invalid token, see [callers without a credential](/reference/authentication/#callers-without-a-credential).
+
 Users and tokens stay. To turn sign-in on again:
 
 ```bash
@@ -268,5 +270,5 @@ A new database starts empty. Earlier runs stay in the old one, and users and tok
 `sortie validate`, `sortie stats`, and `--dry-run` work beside a running Sortie.
 
 {{< callout type="warning" >}}
-The check cannot see every second process. Do not share one database between Windows and WSL, between hard links to the same file, or with a Sortie 1.33.0 that is still running.
+The check cannot see every second process. Do not share one database between Windows and WSL, between hard links to the same file, or with a Sortie 1.33.0 that is still running. For the other cases, see [one Sortie per database](/reference/state-machine/#one-sortie-per-database).
 {{< /callout >}}

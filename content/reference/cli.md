@@ -1,7 +1,7 @@
 ---
 title: CLI Reference
 linkTitle: "CLI Usage"
-description: "Complete reference for the sortie CLI: subcommands, flags, short aliases, dry-run and run-once modes, run statistics, MCP server, exit codes, signals, and logging format."
+description: "Complete reference for the sortie CLI: subcommands, flags, short aliases, dry-run and run-once modes, run statistics, sortie admin for users and API tokens, MCP server, exit codes, signals, and logging format."
 author: Sortie AI
 date: 2026-04-26
 weight: 10
@@ -18,14 +18,15 @@ sortie --log-format json [flags] [workflow-path]
 sortie --env-file path [flags] [workflow-path]
 sortie validate [--format text|json] [--render EVENT[:CASE]] [workflow-path]
 sortie stats [--format text|json] [--since value] [--until value] [workflow-path]
-sortie mcp-server --workflow <path>
+sortie admin <command> [flags] [workflow-path]
+sortie mcp-server --workflow <path> [--http]
 sortie -h | --help
 sortie -V | --version
 ```
 
-Without a subcommand, Sortie runs as a long-lived process. It loads the [workflow file](/reference/workflow-config/), opens the SQLite database, validates configuration, and enters the poll-dispatch-reconcile loop. The process blocks until terminated by a signal. With [`--once`](#--once) it exits on its own when the work one poll finds is finished.
+Without a subcommand, Sortie runs as a long-lived process. It loads the [workflow file](/reference/workflow-config/), validates configuration, opens the SQLite database, and enters the poll-dispatch-reconcile loop. The process blocks until terminated by a signal. With [`--once`](#--once) it exits on its own when the work one poll finds is finished.
 
-The `validate` subcommand checks the workflow file without starting the orchestrator. The `stats` subcommand summarizes past runs from the local database and exits, reading that database read-only rather than starting the orchestrator. The `mcp-server` subcommand starts an MCP stdio server for agent tool execution. See [Subcommands](#subcommands).
+The `validate` subcommand checks the workflow file without starting the orchestrator. The `stats` subcommand summarizes past runs from the local database and exits, reading that database read-only rather than starting the orchestrator. The `admin` subcommand manages sign-in, users, service accounts, and API tokens on the machine that runs Sortie. The `mcp-server` subcommand starts an MCP stdio server for agent tool execution. See [Subcommands](#subcommands).
 
 ---
 
@@ -69,7 +70,7 @@ The `--dry-run` flag suppresses server startup regardless of port or host settin
 
 `--version` (or `-V`) and `-dumpversion` take precedence over `--dry-run` when both are provided.
 
-The startup sequence through preflight validation is identical to a normal run. The dry-run branch diverges after the tracker adapter is built (see [startup sequence](#startup-sequence) step 8).
+The startup sequence through preflight validation is identical to a normal run. The dry-run branch diverges after step 9 of the [startup sequence](#startup-sequence). It takes no database lock, so it can run beside a Sortie that uses the same database.
 
 #### Dry-run output
 
@@ -117,7 +118,7 @@ level=INFO msg="dry-run: complete" candidates_fetched=5 would_dispatch=3 ineligi
 
 ### `--once`
 
-Polls the tracker once, dispatches the issues that poll returns, waits until that work is finished, and exits with a status that reports the result. Use it to run Sortie as a step of a pipeline or a script instead of as a service. Unlike [`--dry-run`](#--dry-run), it runs agents, opens the database, and writes state, and the HTTP server starts as in a normal run.
+Polls the tracker once, dispatches the issues that poll returns, waits until that work is finished, and exits with a status that reports the result. Use it to run Sortie as a step of a pipeline or a script instead of as a service. Unlike [`--dry-run`](#--dry-run), it runs agents, opens the database, and writes state, and the HTTP server starts as in a normal run. It also needs the database to itself, so it exits with code `1` while another Sortie [uses the same database](/reference/state-machine/#one-sortie-per-database).
 
 ```sh
 sortie --once WORKFLOW.md
@@ -224,13 +225,13 @@ Sets the log output format. Accepted values (case-insensitive): `text`, `json`. 
 When `text` is active (the default), Sortie emits structured `key=value` lines:
 
 ```
-time=2026-04-07T14:30:00.000+00:00 level=INFO msg="sortie starting" version=<version> workflow_path=/opt/sortie/WORKFLOW.md
+time=2026-04-07T14:30:00.000+00:00 level=INFO msg="sortie starting" version=<version> workflow_path=/opt/sortie/WORKFLOW.md server_addr=127.0.0.1:7678
 ```
 
 When `json` is active, each log line is a single JSON object:
 
 ```json
-{"time":"2026-04-07T14:30:00.000Z","level":"INFO","msg":"sortie starting","version":"<version>","workflow_path":"/opt/sortie/WORKFLOW.md"}
+{"time":"2026-04-07T14:30:00.000Z","level":"INFO","msg":"sortie starting","version":"<version>","workflow_path":"/opt/sortie/WORKFLOW.md","server_addr":"127.0.0.1:7678","log_format":"json"}
 ```
 
 JSON format is intended for containerized and cloud-native deployments where log aggregation systems (Loki, Datadog, CloudWatch, ELK) expect newline-delimited JSON on stdout/stderr.
@@ -253,41 +254,28 @@ Loads `SORTIE_*` variables from a file as [configuration overrides](/reference/e
 sortie --env-file /etc/sortie/prod.env WORKFLOW.md
 ```
 
-Takes a file path argument. Only keys prefixed with `SORTIE_` are read from the file; all others are ignored. The file format is `KEY=VALUE` with `#` comments, optional quotes, and no variable interpolation.
+Takes a file path argument. Only the [configuration override](/reference/environment/#configuration-overrides) variables have an effect in the file. The values do not enter the process environment, so a `$VAR` reference in the workflow file does not see them, and [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables) in the file has no effect. The file format is `KEY=VALUE` with `#` comments, optional quotes, and no variable interpolation.
 
-Real environment variables take precedence over `.env` values. When both `--env-file` and the `SORTIE_ENV_FILE` environment variable are set, the flag wins.
+A non-empty real environment variable takes precedence over the `.env` value. An empty one counts as unset, so the `.env` value applies. When both `--env-file` and the `SORTIE_ENV_FILE` environment variable are set, the flag wins.
 
-When `--env-file` is provided, the CLI resolves the path to absolute and exports it as `SORTIE_ENV_FILE` in the process environment. This makes the value available to the MCP server through the [config env block](/reference/environment/#mcp-server-environment), so the MCP server can locate and load the `.env` file to resolve credential `$VAR` indirection. The absolute resolution is necessary because the MCP server's working directory (the per-issue workspace) differs from the orchestrator's.
+When `--env-file` is provided, the CLI resolves the path to absolute and exports it as `SORTIE_ENV_FILE` in the process environment. This makes the value available to the MCP server through the [config env block](/reference/environment/#mcp-server-environment), so the MCP server can locate the `.env` file and apply the same overrides, such as `SORTIE_TRACKER_API_KEY`. The absolute resolution is necessary because the MCP server's working directory (the per-issue workspace) differs from the orchestrator's.
 
 The file is re-read on every WORKFLOW.md reload (file change detection). If the file does not exist, loading continues without it, and Sortie records an `env_file.missing` [advisory warning](#advisory-warnings). The run log prints it once and again only after the file has existed and gone missing again; `sortie validate` reports it fresh on every run.
 
 ### `--port`
 
-Sets the listening port for the embedded HTTP server. The server starts by default on port `7678`. All observability surfaces share this port:
+Sets the listening port for the embedded HTTP server. The server starts by default on port `7678`. These surfaces share the port:
 
-- `/`: redirects to `/ui/`
-- `/ui/`: web dashboard ([dashboard reference](/reference/dashboard/))
-- `/favicon.ico`: dashboard icon
-- `/api/v1/state`: JSON API ([HTTP API reference](/reference/http-api/))
-- `/api/v1/runs`: run history
-- `/api/v1/runs/issues`: run history grouped by issue
-- `/api/v1/runs/<dispatch_id>/events`: agent events of one run
-- `/api/v1/stats`: run statistics
-- `/api/v1/stats/span`: the sessions behind a stretch of the spend series
-- `/api/v1/prices`: rates in force and the state of every price source
-- `/api/v1/events`: change signals and agent events
-- `/api/v1/<identifier>`: per-issue detail and run history
-- `/api/v1/refresh`: trigger an immediate poll cycle
-- `/api/v1/retries/<identifier>/run`: make a scheduled retry due now
-- `/api/v1/attention/<id>/acknowledge`: acknowledge an attention item
-- `/api/v1/reactions/<identifier>/<kind>/check`: make a pending pull request reaction's next check due now
-- `/livez`: liveness probe
-- `/readyz`: readiness probe
+- `/ui/`: web dashboard ([dashboard reference](/reference/dashboard/)). `/` redirects to it.
+- `/api/v1/`: JSON API ([HTTP API reference](/reference/http-api/))
+- `/livez` and `/readyz`: health probes ([HTTP API reference](/reference/http-api/))
 - `/metrics`: Prometheus metrics ([Prometheus metrics reference](/reference/prometheus-metrics/))
 
-Valid range: `1`–`65535`, or `0` to disable. Port `0` disables the server entirely: no TCP listener, no Prometheus metrics. The orchestrator runs with a no-op metrics implementation.
+What a caller may use is described under [roles](/reference/authentication/#roles) and [callers without a credential](/reference/authentication/#callers-without-a-credential). With [`server.tls`](/reference/workflow-config/#server) set, the port speaks HTTPS only.
 
-Overrides `server.port` from the WORKFLOW.md [`server` extension](/reference/workflow-config/). When the default port (`7678`) is already occupied and the operator did not explicitly request a port, Sortie logs a warning and starts without the HTTP server. When the operator explicitly requested a port (via `--port` or `server.port`) and it is already in use, Sortie exits with code `1`.
+Valid range: `1`–`65535`, or `0` to disable. Port `0` disables the server entirely: no TCP listener, no Prometheus metrics. The orchestrator runs with a no-op metrics implementation. On Linux and macOS, [`sortie admin`](#admin) still reaches a Sortie that runs without a port.
+
+Overrides `server.port` from the WORKFLOW.md [`server` extension](/reference/workflow-config/#server). When the default port (`7678`) is already occupied and the operator did not explicitly request a port, Sortie logs a warning and starts without the HTTP server. When the operator explicitly requested a port (via `--port` or `server.port`) and it is already in use, Sortie exits with code `1`.
 
 Invalid values (negative, above 65535) produce an error and exit `1`.
 
@@ -297,7 +285,9 @@ Sets the bind address for the embedded HTTP server. Default: `127.0.0.1` (loopba
 
 Must be a parseable IP address. DNS hostnames are not accepted. Container deployments that need inbound connections from the container network use `0.0.0.0`.
 
-Overrides `server.host` from the WORKFLOW.md [`server` extension](/reference/workflow-config/). Requires a restart to take effect.
+An address beyond loopback lets other machines connect. It does not change who is served without a credential, which depends on the installation and its settings (see [callers without a credential](/reference/authentication/#callers-without-a-credential)). When such callers are served while sign-in is off, Sortie logs `http server serves callers beyond loopback without a credential; complete setup to require one` at every start. Over plain HTTP under an address other than `localhost` or a loopback address, Sortie refuses passwords and API tokens by default (see [credentials and HTTPS](/reference/authentication/#credentials-and-https)). [Open Sortie to other machines](/guides/open-sortie-to-other-machines/) has the procedure.
+
+Overrides `server.host` from the WORKFLOW.md [`server` extension](/reference/workflow-config/#server). Requires a restart to take effect.
 
 ### `-h`, `--help`
 
@@ -313,6 +303,7 @@ Usage:
 Commands:
   validate                  Validate a workflow file without running it
   stats                     Summarize past runs: outcomes, duration, and cost
+  admin                     Manage sign-in, users, service accounts, and API tokens
   mcp-server                Start the MCP stdio server for agent-to-orchestrator communication
 
 Flags:
@@ -348,7 +339,7 @@ Learn more:
   https://docs.sortie-ai.com
 ```
 
-Each subcommand carries its own help text, printed by `sortie validate -h`, `sortie stats -h`, and `sortie mcp-server -h`.
+Each subcommand carries its own help text, printed by `sortie validate -h`, `sortie stats -h`, `sortie admin -h`, and `sortie mcp-server -h`.
 
 ### `-V`, `--version`
 
@@ -396,7 +387,7 @@ The pipeline checks:
 - Front matter is a YAML map (not a scalar, list, or null).
 - Integer-typed fields validated under the `config.<field>` check accept a whole-number float or a numeric string in addition to a literal integer (type coercion). A value outside the range an integer setting accepts (`-9223372036854775808` to `9223372036854775807`) is rejected as a configuration error under that check. Other coercion failures are too, except for [`hooks.timeout_ms`](/reference/workflow-config/#hooks) and [`agent.max_concurrent_agents_by_state`](/reference/workflow-config/#agent). A field inside a block the workflow leaves disabled or unconfigured is not checked this way at all.
 - A reaction's own `poll_interval_ms`, `debounce_ms`, `watch_window_ms`, or `max_continuation_turns` is checked for that same range too, under the `reactions.<kind>` check instead, with a differently worded message; see the [errors reference](/reference/errors/#startup-and-configuration-errors) for both message forms.
-- `server.port` is never checked by `validate`.
+- [`server`](/reference/workflow-config/#server) keys for access and HTTPS: `trust_network`, `allowed_hosts`, `public_url`, `trusted_proxies`, `allow_insecure_transport`, `metrics_anonymous`, and `tls`. A wrong value is an error under `config.server.<key>`. The certificate and key files are not opened. `server.port` and `server.host` are not checked, and a misspelled key under `server` is not reported.
 - `tracker.handoff_state` is a string, is non-empty when present, and does not collide with `active_states` or `terminal_states`.
 - `tracker.no_change_state`, when present, requires `tracker.handoff_state` to be set, and must equal `handoff_state` or name a member of `terminal_states` as written.
 - `tracker.handoff_evidence` is one of `observed`, `strict`, or `off`. The check is a closed-set comparison and runs offline with no network access.
@@ -731,6 +722,14 @@ sortie stats [--format text|json] [--since value] [--until value] [workflow-path
 The workflow file supplies two things: `db_path`, which locates the database, and the [`dispatch`](/reference/workflow-config/#dispatch) section, whose stage chains define the [stage funnels](#stage-funnels). The command reads those, opens the database read-only, writes the report, and exits. It does not start the orchestrator, apply migrations, spawn agents, or write anything. It prices nothing either: it reads the cost Sortie recorded with each run when the run finished, so the [`token_rates`](/reference/workflow-config/#token_rates) the file holds now plays no part in the report.
 
 The command loads the `dispatch` section on every run, whether or not it defines a stage chain. A section that does not load, such as a rule whose prompt template file is missing, stops the command with the error on stderr, in the form `sortie validate` prints it, and exit code `1`. No report is written.
+
+The command does not use sign-in or a role. It reads the database file, so file permissions decide who can run it. On Linux and macOS, Sortie creates a new database file that only its own account can read. It does not change the permissions of an existing file (see [files beside the database](/reference/authentication/#files-beside-the-database)). An account that may not read the file gets this error and exit code `1`:
+
+```
+sortie stats: open database /srv/sortie/.sortie.db: ping sqlite read-only "/srv/sortie/.sortie.db": unable to open database file (14)
+```
+
+Another account needs read access to the `-wal` and `-shm` files beside the database as well. While no process has the database open, those files are absent, and the account also needs write access to the directory. Without it, the error ends with `attempt to write a readonly database (1544)`.
 
 #### Arguments
 
@@ -1548,6 +1547,145 @@ A worked example, expanded for readability and trimmed to one element per breakd
 | `0` | A report was produced. Includes a range that matched no runs and a reduced report on the `base` tier, both of which are successes, and `-h`/`--help`. |
 | `1` | Usage error (invalid `--format`, an unparseable or inverted range bound, too many arguments) or load error (workflow file missing or invalid, `dispatch` section that does not load, database unopenable, `run_history` unreadable). |
 
+### `admin`
+
+Sets up sign-in, manages users, service accounts, and API tokens, and lets an administrator back in. The command works on the machine that runs Sortie and asks for no password or token.
+
+```
+sortie admin <command> [flags] [NAME] [TOKEN-ID] [workflow-path]
+```
+
+The guides have the procedures: [set up sign-in](/guides/set-up-sign-in/), [turn on sign-in](/guides/turn-on-sign-in/), [manage users](/guides/manage-users/), [create API tokens](/guides/create-api-tokens/), and [recover access](/guides/recover-access/).
+
+#### Commands
+
+| Command | Effect | Standard output |
+|---|---|---|
+| `setup-link` | Issues the link that creates the first administrator. Refused once an administrator exists. | The link |
+| `auth on` | Turns sign-in on. Refused while no administrator exists. | `Authentication is on.` |
+| `auth off` | Turns sign-in off. Users and tokens stay. | `Authentication is off.` |
+| `user list` | Lists users, disabled ones included. | Table with `NAME`, `ROLE`, `STATE` |
+| `user create --role ROLE NAME` | Adds a user, who has no password yet. | `NAME has the role ROLE.` |
+| `user set-role --role ROLE NAME` | Changes the role of a user. | `NAME has the role ROLE.` |
+| `user disable NAME` | Disables a user for good. | `NAME is disabled.` |
+| `user invite NAME` | Issues a link with which a user sets a password. | The link |
+| `user reset NAME` | Issues a link with which a user sets a new password. | The link |
+| `service-account list` | Lists service accounts, disabled ones included. | Table with `NAME`, `ROLE`, `STATE`, `LAST USED`, `ID` |
+| `service-account create --role ROLE NAME` | Adds a service account, which has no token yet. | `NAME has the role ROLE.` |
+| `service-account set-role --role ROLE NAME` | Changes the role of a service account. | `NAME has the role ROLE.` |
+| `service-account disable NAME` | Disables a service account and its tokens for good. | `NAME is disabled.` |
+| `token list NAME` | Lists the API tokens of a service account, revoked and expired ones included. | Table with `ID`, `NAME`, `ROLE CAP`, `STATE`, `EXPIRES`, `LAST USED` |
+| `token create --name TOKEN-NAME NAME` | Issues an API token for a service account. | The token, which is not shown again |
+| `token revoke NAME TOKEN-ID` | Revokes an API token for good. | `The token TOKEN-ID is revoked.` |
+
+`STATE` is `enabled` or `disabled` for a user or a service account, and `active`, `expired`, or `revoked` for a token. An empty list prints the header row alone. Times are RFC 3339 in UTC, and `never` stands for no time.
+
+Creating an account with the role `admin`, or giving an account that role, is refused while no administrator exists. Disabling or demoting the last administrator is refused. The [name rules](/reference/authentication/#names-and-passwords), the [lifetime of links](/reference/authentication/#setup-invite-and-reset-links), and the [token format](/reference/authentication/#api-tokens) are in the authentication reference.
+
+#### Arguments
+
+| Argument | Required | Default | Description |
+|---|---|---|---|
+| `NAME` | For the commands that show it | _(none)_ | The user or the service account. For an existing account, letter case does not matter. |
+| `TOKEN-ID` | For `token revoke` | _(none)_ | The `ID` that `token list` shows. The token itself is refused. |
+| `workflow-path` | No | `./WORKFLOW.md` | Path to the workflow file. Resolved identically to the main command. |
+
+#### Flags
+
+| Flag | Commands | Description |
+|---|---|---|
+| `--role` | `user create`, `user set-role`, `service-account create`, `service-account set-role`, `token create` | `viewer`, `operator`, or `admin`. Required, except with `token create`, where it caps what the token may do. |
+| `--name` | `token create` | Name of the token. Required. Tokens of one account can share a name. |
+| `--expires-at` | `token create` | When the token stops working, as an RFC 3339 time in the future, such as `2027-06-30T00:00:00Z`. Without it, the token does not expire. |
+| `--base-url` | `setup-link` | Address to put in the link, as an absolute `http` or `https` URL. A path in it is dropped. |
+| `--env-file` | All | Path to a `.env` file, as for the [main command](#--env-file). |
+| `-h`, `--help` | All | Print the admin help message and exit. |
+
+Flags go after the command and before `NAME`, `TOKEN-ID`, and the workflow path. A flag after `NAME` counts as another argument, and the command fails with `sortie admin: too many arguments`. `token create` refuses an empty `--role` or `--expires-at` instead of ignoring it.
+
+Without `--base-url`, a setup link starts with [`server.public_url`](/reference/workflow-config/#server), or else with the address Sortie listens on. An invite or reset link starts with `server.public_url`, and is a path alone when that key is not set.
+
+`setup-link` uses the token in [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables) when that variable is set in the environment of the command.
+
+#### Output
+
+A link or a token stands alone on standard output, so a script can capture it. Notes and errors go to standard error:
+
+```
+$ sortie admin user invite ana
+/ui/invite#<token>
+The link works until 2027-01-01T02:38:33Z.
+It works once, and only while Sortie serves its HTTP port.
+This is a path alone. Put the address people use to reach Sortie in front of it, or set server.public_url.
+```
+
+```
+$ sortie admin token create --name scrape prometheus
+sortie_sa_<48 hexadecimal digits>
+The token has the ID <token ID>.
+Sortie does not show it again.
+```
+
+`auth off` adds a note that says when callers without a credential are served.
+
+#### Who can run it
+
+| System | Account |
+|---|---|
+| Linux, macOS | The account that runs Sortie, and `root`. |
+| Windows | An account that can open the database and the lock file beside it. |
+
+No role is checked. Whoever can run the command can make themselves an administrator.
+
+#### With Sortie running, stopped, and on Windows
+
+| State | Behavior |
+|---|---|
+| Linux or macOS, Sortie running | The command reaches Sortie through a socket beside the database. Changes need no restart. |
+| Linux or macOS, Sortie stopped | The command takes the database lock and works on the database. `auth off` is refused. |
+| Windows, Sortie running | The command is refused, because Windows has no such socket. |
+| Windows, Sortie stopped | The command takes the database lock and works on the database. `auth off` works too. |
+
+A running Sortie that is still starting answers when its start is complete. After 2 seconds without an answer the command prints a note, and it keeps waiting until it gets an answer or is interrupted.
+
+When another process holds the database lock and no socket answers, the command waits up to 5 seconds and then fails. This also happens on Linux and macOS when the running Sortie logged `host socket is unavailable`:
+
+```
+sortie admin: another Sortie is using this database and does not answer commands, so nothing changed.
+  Database: /srv/sortie/.sortie.db
+  Used by:  file, /srv/sortie/WORKFLOW.md, process 3525473 on build-box
+If it is just starting or stopping, try again. If not, stop it, run this command, and start it again.
+```
+
+A command on a stopped Sortie does not create or upgrade a database. It is refused when the file does not exist, when this release has not started on it yet, and when a newer release has used it.
+
+On a new installation, the next start with an HTTP port replaces a setup link that was issued while Sortie was stopped, unless link and start use the same `SORTIE_SETUP_TOKEN`. On an installation that is older than sign-in, the link outlasts a restart.
+
+#### Database and settings
+
+The command finds the database the way Sortie does, through [`db_path`](/reference/workflow-config/#db_path), [`SORTIE_DB_PATH`](/reference/environment/), and the directory of the workflow file. With other settings than the running Sortie, it can open a different database and report success.
+
+It also reads the `server` section. A wrong value of a key for access or HTTPS fails the command, whether Sortie runs or not. While Sortie is stopped, `server.host`, `server.port`, `server.tls`, and `server.public_url` give the address in a setup link, and a wrong `server.host` or `server.port` fails the command. `setup-link` then adds a note, unless `--base-url` or `server.public_url` gives the address, because `--host` or `--port` at the next start can change it. A running Sortie uses the settings it started with.
+
+#### Repeating a command
+
+| Command | When it runs again |
+|---|---|
+| `auth on`, `auth off`, `set-role`, `disable`, `token revoke` | Exits `0` and leaves the same result. |
+| `user list`, `service-account list`, `token list` | Changes nothing. |
+| `user create`, `service-account create` | Exits `1`, because the name is taken. The account stays as it is. |
+| `setup-link`, `user invite`, `user reset` | Issues a new link, which replaces the unused one. |
+| `token create` | Issues another token. The first one keeps working. |
+
+When the connection breaks or the command is interrupted before Sortie answers, the message says whether a change is possible. After an interrupted `token create`, `token list` shows whether a token was issued.
+
+#### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Done, or there was nothing to change. Also `-h`/`--help`. |
+| `1` | Refused, failed, or interrupted. Includes a missing or unknown command, which prints the help message to stderr, and output that could not be written. |
+
 ### `mcp-server`
 
 Starts an MCP server that exposes registered agent tools. By default it speaks JSON-RPC on stdin/stdout. With `--http` it serves MCP over streamable HTTP on a loopback port instead. Intended to be launched by an MCP-compatible agent runtime via `.sortie/mcp.json`, or by Sortie itself for an HTTP session, *not run manually*.
@@ -1556,7 +1694,7 @@ Starts an MCP server that exposes registered agent tools. By default it speaks J
 sortie mcp-server --workflow <path> [--http]
 ```
 
-The subcommand loads the workflow file, builds the tracker adapter from its configuration, assembles the tools available to the session, and serves MCP requests until stdin closes or the process receives a signal. No agents are spawned. The database is opened read-only, and only when both `SORTIE_DB_PATH` and `SORTIE_ISSUE_ID` are present in the environment; no migration is applied and nothing is written.
+The subcommand loads the workflow file, builds the tracker adapter from its configuration, assembles the tools available to the session, and serves MCP requests until stdin closes or the process receives a signal. No agents are spawned. The database is opened read-only, and only when both `SORTIE_DB_PATH` and `SORTIE_ISSUE_ID` are present in the environment; no migration is applied and nothing is written. The account that runs the subcommand needs [read access to the database files](#stats). The subcommand does not take the database lock, so it works beside a running Sortie, and it needs no user or API token.
 
 The server negotiates MCP protocol versions `2026-07-28`, `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05`. A client that opens with any of them connects without falling back.
 
@@ -1586,7 +1724,7 @@ Failures at steps 1–7 write to stderr and return exit code `1`.
 
 #### Environment variables
 
-When an agent runtime spawns the server, it receives its environment exclusively from the `env` field in `.sortie/mcp.json`. With `--http`, Sortie starts the server and the environment is Sortie's own overlaid with that field. The worker writes all `SORTIE_*`-prefixed variables from the orchestrator's process environment into this block, plus the per-session variables below, which override any same-named process variable. See [MCP server environment](/reference/environment/#mcp-server-environment) for the full composition model.
+When an agent runtime spawns the server, it receives its environment exclusively from the `env` field in `.sortie/mcp.json`. With `--http`, Sortie starts the server and the environment is Sortie's own overlaid with that field. The worker writes all `SORTIE_*`-prefixed variables from the orchestrator's process environment into this block, plus the per-session variables below, which override any same-named process variable. [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables) is not among them, because Sortie removes it from its own environment at startup. See [MCP server environment](/reference/environment/#mcp-server-environment) for the full composition model.
 
 Per-session variables written by the worker. Every row but `SORTIE_ATTEMPT` is written on every dispatch; `SORTIE_ATTEMPT` is written only when the orchestrator has an attempt number:
 
@@ -1645,28 +1783,34 @@ The server answers each request on its own and keeps no session between requests
 
 When no version or help flag is present, Sortie executes these steps in order:
 
-1. **Intercept short flags and parse.** Short aliases (`-h`, `-V`) are intercepted before subcommand dispatch and before flag parsing. If `-h` (or `-help`) is found, help is printed to stdout and the process exits `0`. If `-V` is found, the version banner is printed to stdout and the process exits `0`. Subcommand tokens (`validate`, `stats`, `mcp-server`) and the POSIX `--` terminator stop the scan: `-h` after a subcommand is handled by the subcommand itself. After interception, remaining flags are parsed normally. Unknown flags exit with code `1` and print a one-line error to stderr (the full help text is not printed on errors). `--env-file` path (when provided) is resolved to absolute and exported as `SORTIE_ENV_FILE`.
+1. **Intercept short flags and parse.** Short aliases (`-h`, `-V`) are intercepted before subcommand dispatch and before flag parsing. If `-h` (or `-help`) is found, help is printed to stdout and the process exits `0`. If `-V` is found, the version banner is printed to stdout and the process exits `0`. Subcommand tokens (`validate`, `stats`, `admin`, `mcp-server`) and the POSIX `--` terminator stop the scan: `-h` after a subcommand is handled by the subcommand itself. After interception, remaining flags are parsed normally. Unknown flags exit with code `1` and print a one-line error to stderr (the full help text is not printed on errors). `--env-file` path (when provided) is resolved to absolute and exported as `SORTIE_ENV_FILE`.
 2. **Resolve workflow path.** Relative paths resolve to absolute against the working directory.
 3. **Initialize logging.** Structured output to stderr. Uses `--log-level` and `--log-format` flags when set; otherwise defaults to `INFO` level with `text` format for the duration of startup.
-4. **Load and watch workflow file.** Start a filesystem watcher for dynamic config reload. During config parsing, [`SORTIE_*` overrides](/reference/environment/#configuration-overrides) are applied, including `.env` file loading when enabled.
+4. **Load and watch workflow file.** Start a filesystem watcher for dynamic config reload. During config parsing, [`SORTIE_*` overrides](/reference/environment/#configuration-overrides) are applied, including `.env` file loading when enabled. A wrong value of a [`server`](/reference/workflow-config/#server) key for access or HTTPS exits with code `1` here.
 5. **Preflight validation.** Verify `tracker.kind` is registered, `agent.kind` is registered, required API keys are present, active/terminal state lists are non-empty, adapter-specific config validation passes (when declared), and the workspace root is writable. Failure exits with code `1`. No database file is created on disk.
 6. **Resolve log level and format.** When `--log-level` was not set, check `logging.level` from the workflow config. When `--log-format` was not set, check `logging.format` from the workflow config. If either differs from the startup default, re-initialize the logger before emitting the startup message.
 7. **Resolve server port and host.** The `--port` and `--host` flags override `server.port` and `server.host` from config. An invalid value exits `1`. No socket is bound yet.
 8. **Build tracker adapter.** Resolve and build the tracker adapter for `tracker.kind`, gathering its configuration, with `user_agent` set to `sortie/<version>`.
-9. **Open SQLite database.** Path from [`db_path`](/reference/workflow-config/) config field, or `.sortie.db` adjacent to the workflow file. Relative paths resolve against the workflow file's directory, not the working directory.
-10. **Run schema migrations.** Applied automatically on every startup.
-11. **Restore persisted state.** Load pending retry entries and rebuild their timers from the stored `due_at`, load the cumulative token and runtime totals, load the park records that hold issues out of dispatch, and load each issue's stage hop record, which carries its count of consecutive hops (see [stage chains](/reference/workflow-config/#stage-chains)). A failure to read the totals, the park records, or the stage hop records is logged as a warning and startup continues with none.
-12. **Build agent adapters.** Build the adapter for the default `agent.kind`, then eagerly build every other registered kind so dispatch-rule routing resolves without building one per issue. A non-default kind that fails to build is logged at warn level and skipped.
-13. **Clean terminal workspaces.** Query tracker for states of existing workspace directories; remove those in terminal states. Only directories whose state comes back known and terminal are removed, and if the directory listing or the tracker read fails, Sortie logs a warning and cleans nothing on this pass. No age-based removal runs here: the [`workspace.retention_days`](/reference/workflow-config/#workspace) bound belongs to the periodic sweep, whose first pass falls 60 poll ticks after step 16.
-14. **Recover pending reactions.** Rebuild the pending reaction set from recent run history so a restart does not lose a watch that was in flight. A failure here is logged as a warning and startup continues. Then restore the escalations that stood when the process stopped onto the rebuilt entries, logging `reaction escalation restore completed` with the counts `applied`, `rebuilt`, and `ended`. A failure here is logged as `reaction escalation restore failed` at error level and startup continues.
-15. **Bind the HTTP listener.** Binds to the host and port resolved in step 7 when the server is enabled. A conflict on an implicitly defaulted port degrades to running without the server; a conflict on an explicitly requested port exits `1`.
-16. **Enter poll-dispatch-reconcile loop.** First poll tick fires immediately. Blocks until signal, or under `--once` until the work of that first poll is finished.
+9. **Read the setup token.** Take [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables) from the process environment and remove it there, so that hooks and agents do not inherit it. Then log `sortie starting`, or `sortie dry-run starting` with `--dry-run`.
+10. **Lock the database.** Path from the [`db_path`](/reference/workflow-config/#db_path) config field, or `.sortie.db` adjacent to the workflow file. Relative paths resolve against the workflow file's directory, not the working directory. A missing file is created, on Linux and macOS readable and writable by its owner only. When [another process holds the lock](/reference/state-machine/#one-sortie-per-database), Sortie waits up to 5 seconds, then says who holds it and exits with code `1`. A lock file that cannot be locked exits with code `1` too.
+11. **Open SQLite database.** The setup file of an earlier start is removed first.
+12. **Run schema migrations.** Applied automatically on every startup. Sortie then logs a warning when every local account may read the database files.
+13. **Open the host socket.** On Linux and macOS, listen on the socket that [`sortie admin`](#admin) uses. Commands that connect from here on wait until step 21. A failure is logged as a warning and startup continues without the socket. Windows has no such socket.
+14. **Restore persisted state.** Record the cost of earlier runs that have none, under the rates in force. Load pending retry entries and rebuild their timers from the stored `due_at`, load the cumulative token and runtime totals, load the park records that hold issues out of dispatch, and load each issue's stage hop record, which carries its count of consecutive hops (see [stage chains](/reference/workflow-config/#stage-chains)). Usage limit holds, budget hold notices, and attention acknowledgements are loaded too. A failure to read the retry entries exits with code `1`. Any other failure in this step is logged and startup continues without that state.
+15. **Build agent adapters.** Build the adapter for the default `agent.kind`, then eagerly build every other registered kind so dispatch-rule routing resolves without building one per issue. A non-default kind that fails to build is logged at warn level and skipped.
+16. **Clean terminal workspaces.** Query tracker for states of existing workspace directories; remove those in terminal states. Only directories whose state comes back known and terminal are removed, and if the directory listing or the tracker read fails, Sortie logs a warning and cleans nothing on this pass. No age-based removal runs here: the [`workspace.retention_days`](/reference/workflow-config/#workspace) bound belongs to the periodic sweep, whose first pass falls 60 poll ticks after step 22. Sortie then logs `sortie started`.
+17. **Build the CI and code review adapters.** Built when the workflow configures CI feedback, a pull request reaction, or a label command. An adapter that cannot be built, an invalid reaction setting, or active reactions that name different providers exit with code `1`.
+18. **Recover pending reactions.** Rebuild the pending reaction set from recent run history so a restart does not lose a watch that was in flight. A failure here is logged as a warning and startup continues. Then restore the escalations that stood when the process stopped onto the rebuilt entries, logging `reaction escalation restore completed` with the counts `applied`, `rebuilt`, and `ended`. A failure here is logged as `reaction escalation restore failed` at error level and startup continues.
+19. **Bind the HTTP listener.** Binds to the host and port resolved in step 7 when the server is enabled. A conflict on an implicitly defaulted port degrades to running without the server; a conflict on an explicitly requested port exits `1`. With [`server.tls`](/reference/workflow-config/#server), Sortie then loads the certificate. A certificate that does not load is logged as an error and startup continues.
+20. **Prepare sign-in.** Read the sign-in state from the database. With the HTTP server enabled, log a warning when [callers without a credential](/reference/authentication/#callers-without-a-credential) are served beyond loopback. On a new installation without an administrator, also create a setup token and write the setup file. A database that cannot be read, or a `SORTIE_SETUP_TOKEN` that breaks its format while a setup token is needed, exits with code `1`.
+21. **Serve requests.** Start to answer on the HTTP port and on the host socket. When step 20 created a setup token and stderr is a terminal, print the setup link to stderr. The link is not a log record, and `--log-format` does not change it.
+22. **Enter poll-dispatch-reconcile loop.** First poll tick fires immediately. Blocks until signal, or under `--once` until the work of that first poll is finished.
 
-When `--dry-run` is set, execution diverges after step 8. Steps 9–16 are skipped entirely. Instead, Sortie fetches candidate issues from the tracker, evaluates dispatch eligibility, logs the results, and exits. No database file is created, no agent adapter is built, and no HTTP server starts.
+When `--dry-run` is set, execution diverges after step 9. Steps 10–22 are skipped entirely. Instead, Sortie fetches candidate issues from the tracker, evaluates dispatch eligibility, logs the results, and exits. No database file is created, no agent adapter is built, and no HTTP server starts.
 
-`--once` does not diverge before step 16. It is rejected together with `--dry-run` during flag parsing, in step 1. `--once-result` without `--once` is rejected there too. A valid `--once-result` writes its file after step 16 returns.
+`--once` does not diverge before step 22. It is rejected together with `--dry-run` during flag parsing, in step 1. `--once-result` without `--once` is rejected there too. A valid `--once-result` writes its file after step 22 returns.
 
-Any step that fails prints a diagnostic to stderr and exits with code `1`.
+A failure that stops the start prints a diagnostic to stderr and exits with code `1`. A signal that arrives while Sortie waits for the database lock ends the start with code `1` and no further diagnostic.
 
 ---
 
@@ -1674,8 +1818,8 @@ Any step that fails prints a diagnostic to stderr and exits with code `1`.
 
 | Code | Meaning |
 |---|---|
-| `0` | Clean shutdown (signal received), a `--once` run that finished with every issue's latest outcome `succeeded` or no issue ready, help output (`-h`, `--help`), version output (`-V`, `--version`, `-dumpversion`), successful `validate`, successful `--dry-run`, a `stats` report (including one whose range matched no runs), or clean `mcp-server` shutdown. |
-| `1` | Startup failure: unknown flag, `--once-result` without `--once`, too many arguments, missing or unreadable workflow file, invalid configuration, preflight validation failure, or database open/migration error. Also used by `validate` for any validation failure, by `--dry-run` when the tracker fetch fails, by `stats` for usage and load errors, and by `mcp-server` for startup or runtime errors. A `--once` run also returns `1` when its single poll fails. |
+| `0` | Clean shutdown (signal received), a `--once` run that finished with every issue's latest outcome `succeeded` or no issue ready, help output (`-h`, `--help`), version output (`-V`, `--version`, `-dumpversion`), successful `validate`, successful `--dry-run`, a `stats` report (including one whose range matched no runs), an `admin` command that is done or had nothing to change, or clean `mcp-server` shutdown. |
+| `1` | Startup failure: unknown flag, `--once-result` without `--once`, too many arguments, missing or unreadable workflow file, invalid configuration, preflight validation failure, a database that another Sortie or a `sortie admin` command holds, a database lock, open, or migration error, an explicitly requested port that is in use, or an invalid `SORTIE_SETUP_TOKEN` on an installation that waits for setup. The [errors reference](/reference/errors/#startup-and-configuration-errors) lists the messages. Also used by `validate` for any validation failure, by `--dry-run` when the tracker fetch fails, by `stats` for usage and load errors, by [`admin`](#admin) for a command that is refused, fails, or is interrupted, and by `mcp-server` for startup or runtime errors. A `--once` run also returns `1` when its single poll fails. |
 | `2` | Only under `--once`: a signal interrupted the run, or at least one issue's latest outcome is not `succeeded`. See [`--once` exit codes](#once-exit-codes). |
 
 Outside `--once`, Sortie does not define exit codes above `1`. Agent subprocess failures, tracker errors, and runtime exceptions are handled internally through the retry and reconciliation mechanisms. In a run without `--once` they do not affect the process exit code.
@@ -1697,9 +1841,10 @@ Both signals trigger the same sequence:
 4. Wait up to 35 seconds for the reaction triage runs still in flight. Cancellation has already terminated their process groups, so this wait returns promptly in practice.
 5. Wait up to 35 seconds for the detached tracker calls (comments, labels) still in flight.
 6. Cancel pending retry timers.
-7. Shut down the HTTP server with a 5-second timeout for in-flight responses.
+7. Shut down the HTTP server and the host socket with a 5-second timeout for in-flight responses. Open event streams are closed.
 8. Close the SQLite database.
-9. Exit with code `0`. A `--once` run exits with the status its [exit codes](#once-exit-codes) give, which is `2` when the signal interrupted the run.
+9. Release the database lock, so that another Sortie can start on the database.
+10. Exit with code `0`. A `--once` run exits with the status its [exit codes](#once-exit-codes) give, which is `2` when the signal interrupted the run.
 
 During drain, `/livez` and `/readyz` return `503`, and `POST /api/v1/refresh`, `POST /api/v1/retries/{identifier}/run`, and `POST /api/v1/reactions/{identifier}/{kind}/check` return `409 Conflict` with `queued: false` instead of `202 Accepted`.
 
@@ -1712,23 +1857,30 @@ A second `SIGINT` or `SIGTERM` during shutdown ends every drain still waiting at
 All log output goes to **stderr**. The default format is structured `key=value` text:
 
 ```
-time=2026-03-26T14:30:01.271+00:00 level=INFO msg="sortie starting" version=<version> workflow_path=/opt/sortie/WORKFLOW.md server_addr=127.0.0.1:7678
-time=2026-03-26T14:30:01.298+00:00 level=INFO msg="database path resolved" db_path=/opt/sortie/.sortie.db
-time=2026-03-26T14:30:01.304+00:00 level=INFO msg="sortie started"
-time=2026-03-26T14:30:01.305+00:00 level=INFO msg="pending reaction recovery completed" enabled=false candidates=0 skipped=0 success=true
-time=2026-03-26T14:30:01.307+00:00 level=INFO msg="http server listening" addr=127.0.0.1:7678
+time=2026-12-31T14:30:01.271+00:00 level=INFO msg="sortie starting" version=<version> workflow_path=/opt/sortie/WORKFLOW.md server_addr=127.0.0.1:7678
+time=2026-12-31T14:30:01.271+00:00 level=INFO msg="database path resolved" db_path=/opt/sortie/.sortie.db
+time=2026-12-31T14:30:01.273+00:00 level=INFO msg="host socket listening" socket=/opt/sortie/.sortie/.sortie.db.sock
+time=2026-12-31T14:30:01.312+00:00 level=INFO msg="sortie started"
+time=2026-12-31T14:30:01.312+00:00 level=INFO msg="pending reaction recovery completed" enabled=false candidates=0 cap_skipped=0 state_checked=0 review_recovered=0 ci_recovered=0 auto_merge_recovered=0 bot_review_recovered=0 merge_conflict_recovered=0 label_review_recovered=0 label_fix_recovered=0 merge_completion_recovered=0 stale_skipped=0 skipped=0 success=true
+time=2026-12-31T14:30:01.313+00:00 level=INFO msg="reaction escalation restore completed" applied=0 rebuilt=0 ended=0
+time=2026-12-31T14:30:01.315+00:00 level=INFO msg="http server listening" addr=127.0.0.1:7678 transport=http
 ```
 
 When `--log-format json` is active (or `logging.format: json` in the workflow file), each line is a JSON object:
 
 ```json
-{"time":"2026-03-26T14:30:01.271843915+00:00","level":"INFO","msg":"sortie starting","version":"<version>","workflow_path":"/opt/sortie/WORKFLOW.md","server_addr":"127.0.0.1:7678","log_format":"json"}
-{"time":"2026-03-26T14:30:01.298104220+00:00","level":"INFO","msg":"database path resolved","db_path":"/opt/sortie/.sortie.db"}
-{"time":"2026-03-26T14:30:01.304552031+00:00","level":"INFO","msg":"sortie started"}
-{"time":"2026-03-26T14:30:01.307918664+00:00","level":"INFO","msg":"http server listening","addr":"127.0.0.1:7678"}
+{"time":"2026-12-31T14:30:01.271326626+00:00","level":"INFO","msg":"sortie starting","version":"<version>","workflow_path":"/opt/sortie/WORKFLOW.md","server_addr":"127.0.0.1:7678","log_format":"json"}
+{"time":"2026-12-31T14:30:01.271400073+00:00","level":"INFO","msg":"database path resolved","db_path":"/opt/sortie/.sortie.db"}
+{"time":"2026-12-31T14:30:01.273782143+00:00","level":"INFO","msg":"host socket listening","socket":"/opt/sortie/.sortie/.sortie.db.sock"}
+{"time":"2026-12-31T14:30:01.312928085+00:00","level":"INFO","msg":"sortie started"}
+{"time":"2026-12-31T14:30:01.312999879+00:00","level":"INFO","msg":"pending reaction recovery completed","enabled":false,"candidates":0,"cap_skipped":0,"state_checked":0,"review_recovered":0,"ci_recovered":0,"auto_merge_recovered":0,"bot_review_recovered":0,"merge_conflict_recovered":0,"label_review_recovered":0,"label_fix_recovered":0,"merge_completion_recovered":0,"stale_skipped":0,"skipped":0,"success":true}
+{"time":"2026-12-31T14:30:01.313098669+00:00","level":"INFO","msg":"reaction escalation restore completed","applied":0,"rebuilt":0,"ended":0}
+{"time":"2026-12-31T14:30:01.315834456+00:00","level":"INFO","msg":"http server listening","addr":"127.0.0.1:7678","transport":"http"}
 ```
 
 JSON output uses RFC 3339 timestamps with nanosecond precision, uppercase level strings, and emits all structured attributes as top-level keys. Each record is a single line terminated by `\n`.
+
+Two kinds of startup text are not log records. The setup link is printed as plain text in both formats, and only when stderr is a terminal. When the database is in use or cannot be locked, `text` format prints the refusal as plain lines, and `json` format logs it as one record at `ERROR` level.
 
 ### Context fields
 
@@ -1741,7 +1893,8 @@ Different log lines carry different context fields depending on scope:
 | `server_addr` | Startup (only when the HTTP server is enabled and this is not a dry run). Carries `host:port`, not the port alone. |
 | `log_level` | Startup (only when the effective level is not `INFO`) |
 | `log_format` | Startup (only when the effective format is not `text`) |
-| `db_path` | Database initialization |
+| `db_path` | Database initialization, a start refused because the database is in use (JSON format) |
+| `socket` | Host socket start |
 | `issue_id` | Dispatch, worker lifecycle, retry, reconciliation |
 | `issue_identifier` | Dispatch, worker lifecycle, retry, reconciliation |
 | `session_id` | Agent events, worker lifecycle |
@@ -1749,8 +1902,54 @@ Different log lines carry different context fields depending on scope:
 | `next_attempt`, `delay_ms` | Retryable worker failures (WARN level) |
 | `tool`, `duration_ms`, `outcome` | Tool call completions, logged at `DEBUG`. A failed call adds `tool_error`, the first line of its error. |
 | `addr` | HTTP server start |
+| `transport` | HTTP server start: `http` or `https` |
+| `principal_id`, `auth_method` | HTTP requests whose caller Sortie identified. The served-request lines are logged at `DEBUG`. |
 
-Stdout is used for help output (`-h`, `--help`), version output (`-V`, `--version`, `-dumpversion`), `validate --format json` diagnostics, the `stats` report in both formats, and `mcp-server` JSON-RPC responses. All other output goes to stderr, including the `validate` text diagnostics and the `stats` warnings.
+Stdout is used for help output (`-h`, `--help`), version output (`-V`, `--version`, `-dumpversion`), `validate --format json` diagnostics, the `stats` report in both formats, the results of `admin` commands, and `mcp-server` JSON-RPC responses. All other output goes to stderr, including the `validate` text diagnostics and the `stats` warnings.
+
+### Sign-in and access messages
+
+The tables give the text of `msg`, the level, and the attributes besides `time`, `level`, and `msg`.
+
+**Socket and files:**
+
+| Message | Level | Attributes | Logged when |
+|---|---|---|---|
+| `host socket listening` | `INFO` | `socket` | `sortie admin` can connect. |
+| `host socket is unavailable; sortie admin cannot reach this Sortie until the error is fixed and Sortie restarted` | `WARN` | `socket`, `error` | The socket could not be opened, for example because its path is longer than 107 bytes on Linux or 103 bytes on macOS. |
+| `host socket refused a caller` | `WARN` | `uid` or `error` | The caller runs as another account, or its account could not be determined. |
+| `database file mode lets other local accounts read it; restrict it with chmod 600 unless another account runs sortie stats` | `WARN` | `files` | At startup, every local account may read the listed files. Not logged on Windows. |
+| `failed to prepare the lock file` | `WARN` | `lock_file`, `error` | The database is locked, but the lock file or its directory could not be fully prepared. |
+| `failed to remove the setup file` | `WARN` | `setup_file`, `error` | An outdated setup file could not be removed. |
+
+**Setup and sign-in state:**
+
+| Message | Level | Attributes | Logged when |
+|---|---|---|---|
+| `no administrator exists; put the token from the setup file after the # of the setup page, or run sortie admin setup-link` | `INFO` | `setup_file`, `setup_page` | At startup, a new installation has no administrator. Without the host socket, the message ends after `setup page`. |
+| `failed to write the setup file; run sortie admin setup-link, or start Sortie with SORTIE_SETUP_TOKEN` | `WARN` | `setup_file`, `error` | The setup token could not be saved. Without the host socket, the message names `SORTIE_SETUP_TOKEN` alone. |
+| `SORTIE_SETUP_TOKEN was used before; generated another setup token` | `WARN` | | The chosen token was spent already. |
+| `SORTIE_SETUP_TOKEN has no effect here, because Sortie serves no HTTP port` | `WARN` | | The variable is set and the HTTP server is off. |
+| `SORTIE_SETUP_TOKEN has no effect here, because the store predates authentication; run sortie admin setup-link` | `WARN` | | The variable is set on an installation that is older than sign-in and has no administrator. Without the host socket, the message ends after `authentication`. |
+| `http server serves callers beyond loopback without a credential; complete setup to require one` | `WARN` | `legacy_trust`, `trust_network` | At startup, sign-in is off, callers without a credential are served, and Sortie listens beyond loopback or a host name other than `localhost` is configured. |
+| `failed to prepare setup` | `ERROR` | `error` | The start stops, for example because `SORTIE_SETUP_TOKEN` breaks its format. |
+| `failed to open database for authentication` | `ERROR` | `error` | The start stops. |
+| `failed to read authentication state` | `ERROR` | `error`; for a request also `method`, `path` | The database could not be read. At startup, the start stops. |
+| `failed to serve identity request` | `ERROR` | `method`, `path`, `error` | A sign-in, user, service account, or token request failed on the database. |
+
+**Host names, transport, and certificate:**
+
+| Message | Level | Attributes | Logged when |
+|---|---|---|---|
+| `http server listening` | `INFO` | `addr`, `transport`; when set, `trusted_proxies`, `allow_insecure_transport`, `metrics_anonymous` | The HTTP port is served. |
+| `request host is outside the allowlist` | `WARN` | `host`, `served`, `remedy` | A caller without a credential used a [host name](/reference/authentication/#host-names) that is not listed. Logged once per name, for up to 100 names per run. `remedy` is absent when the header holds no valid name. |
+| `credential refused over insecure transport` | `WARN` | `peer`, `listed`, `x_forwarded_proto`, `forwarded`, `credential`, `token_id`, `remedy` | A password, link token, session, or API token arrived without [HTTPS](/reference/authentication/#credentials-and-https). Logged at most once per second, and at most once per minute for the same refusal in a row. `token_id` is present only for a valid API token. |
+| `cross-origin request rejected` | `WARN` | `method`, `path`, `origin`, `sec_fetch_site`, `host` | A state-changing request did not come from the address of the dashboard. |
+| `request refused` | `DEBUG` | `method`, `path`, `status`, `code`, `remote_addr` | A request was refused with an [error code](/reference/errors/#http-api-errors) for access or accounts. |
+| `TLS certificate loaded` | `INFO` | `serial`, `sha256_fingerprint`, `not_after` | At startup, and when the files hold a new certificate. |
+| `failed to load the TLS certificate` | `ERROR` | `cert_file`, `key_file`, `serving_previous`, `error` | The files cannot be used. Repeated only for a different error, or after they loaded in between. |
+| `TLS certificate expires soon` | `WARN` | `serial`, `not_after` | 30 days before the end, or in the last fifth of the lifetime when that is shorter. |
+| `TLS certificate has expired` | `WARN` | `serial`, `not_after` | The served certificate has ended. |
 
 ---
 
@@ -1783,7 +1982,15 @@ The injected version appears in:
 | File | Location | Purpose |
 |---|---|---|
 | Workflow file | `workflow-path` argument or `./WORKFLOW.md` | Configuration and prompt template. Watched for changes after startup. |
-| SQLite database | [`db_path`](/reference/workflow-config/) or `.sortie.db` next to the workflow file | Run history, retry entries, aggregate metrics, session metadata. Created automatically if absent. |
+| SQLite database | [`db_path`](/reference/workflow-config/#db_path) or `.sortie.db` next to the workflow file | Run history, retry entries, aggregate metrics, session metadata. Created automatically if absent. Also holds users, sessions, and hashes of passwords and tokens. |
+| Database journal | `<database>-wal` and `<database>-shm` | Recent changes that are not in the database file yet. Present while the database is open, and after a crash. |
+| Price tables | `<database>.price-table-shared.json`, `<database>.price-table-operator.json` | The last accepted download of each [price table](/reference/workflow-config/#price_table). |
+| Lock file | `.sortie/<database file name>.lock` beside the database | Gives one Sortie the database and names it. Stays after a stop. |
+| Host socket | `.sortie/<database file name>.sock` beside the database | Connects [`sortie admin`](#admin) to a running Sortie. Present while Sortie runs. Absent on Windows. |
+| Setup file | `.sortie/<database file name>.setup-token` beside the database | Setup token of a new installation, until setup is done or a new link is issued. |
+| Ignore file | `.sortie/.gitignore` beside the database | Keeps the directory out of Git. |
+
+[Files beside the database](/reference/authentication/#files-beside-the-database) has the permissions and lifetimes.
 
 The database path resolves against the **workflow file's directory**, not the process working directory. A workflow file at `/opt/sortie/WORKFLOW.md` with no `db_path` configured creates `/opt/sortie/.sortie.db` regardless of where `sortie` was launched.
 
@@ -1837,6 +2044,17 @@ sortie stats --since 2026-07-01 --until 2026-08-01 /opt/sortie/WORKFLOW.md
 # Summarize the last 24 hours as JSON (for your own metrics store)
 sortie stats --since 24h --format json ./WORKFLOW.md
 
+# Print the link that creates the first administrator
+sortie admin setup-link
+
+# Add a user, then print the invite link (flags come before the name)
+sortie admin user create --role operator ana /opt/sortie/WORKFLOW.md
+sortie admin user invite ana /opt/sortie/WORKFLOW.md
+
+# Issue an API token for a program
+sortie admin service-account create --role viewer prometheus
+sortie admin token create --name scrape prometheus
+
 # Dry-run: verify tracker connectivity and dispatch math without starting agents
 sortie --dry-run
 
@@ -1867,6 +2085,7 @@ sortie -V
 
 # Subcommand help
 sortie validate -h
+sortie admin -h
 sortie mcp-server --help
 
 # Start MCP stdio server (launched by agent runtime, not run manually)
@@ -1880,6 +2099,7 @@ sortie mcp-server --workflow /opt/sortie/WORKFLOW.md
 - [WORKFLOW.md configuration reference](/reference/workflow-config/): all config fields
 - [Environment variables reference](/reference/environment/): `SORTIE_*` config overrides, agent runtime vars, `$VAR` indirection, hook env
 - [Notification templates reference](/reference/notification-templates/): rules, functions, and variables for notification text
+- [Authentication reference](/reference/authentication/): roles, credentials, sessions, API tokens, and the files beside the database
 - [HTTP API reference](/reference/http-api/): JSON API endpoints and response shapes
 - [Dashboard reference](/reference/dashboard/): built-in web dashboard
 - [Prometheus metrics reference](/reference/prometheus-metrics/): metric names, types, labels, and PromQL examples

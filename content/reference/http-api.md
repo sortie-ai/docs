@@ -1,12 +1,14 @@
 ---
 title: "HTTP API"
-description: "Complete reference for Sortie's embedded HTTP server: JSON API endpoints, request/response shapes, error codes, and curl examples."
+description: "Complete reference for Sortie's embedded HTTP server: JSON API endpoints, required roles, API token and session authentication, request/response shapes, error codes, and curl examples."
 author: Sortie AI
 date: 2026-04-13
 weight: 40
 url: /reference/http-api/
 ---
 Sortie embeds an HTTP server that exposes a JSON API, a stream of change signals and agent events, a [browser dashboard](/reference/dashboard/), health probes, and Prometheus metrics, all on a single port.
+
+Each release publishes an [OpenAPI description of the JSON API](https://github.com/sortie-ai/sortie/releases/latest/download/openapi.json) for client generators and other tools.
 
 ## Server configuration
 
@@ -31,9 +33,13 @@ sortie --host 0.0.0.0 WORKFLOW.md
 server:
   port: 9090
   host: "0.0.0.0"
+  public_url: https://sortie.example.com
+  trusted_proxies: ["10.42.0.0/16"]
 # ... rest of config
 ---
 ```
+
+In this example, a proxy in the `10.42.0.0/16` network serves HTTPS at `https://sortie.example.com`. A bind address beyond loopback opens the port to other machines, but Sortie [refuses a password or token](/reference/authentication/#credentials-and-https) that reaches it over plain HTTP from them. [How to open Sortie to other machines](/guides/open-sortie-to-other-machines/) compares the ways to serve HTTPS. With `server.tls`, the port speaks HTTPS alone, and a plain HTTP request gets `400` with a plain-text body.
 
 CLI flags take precedence over extension keys. Port `0` disables the server entirely (no TCP listener, no Prometheus metrics). `--host` must be a parseable IP address; DNS hostnames are not accepted.
 
@@ -41,7 +47,63 @@ When the default port (7678) is already occupied and no port was explicitly requ
 
 The HTTP server is not started in [`--dry-run`](/reference/cli/#--dry-run) mode. Changing the port or host requires a restart: there is no hot-rebind.
 
-For the full `server` extension schema, see [WORKFLOW.md configuration reference](/reference/workflow-config/). For Prometheus metric definitions, see [Prometheus metrics reference](/reference/prometheus-metrics/).
+For the full `server` extension schema, see [WORKFLOW.md configuration reference](/reference/workflow-config/#server). For Prometheus metric definitions, see [Prometheus metrics reference](/reference/prometheus-metrics/).
+
+---
+
+## Authentication
+
+A request identifies its caller with one of these credentials:
+
+| Credential | How the request carries it | Used by |
+|---|---|---|
+| [API token](/reference/authentication/#api-tokens) | The header `Authorization: Bearer <token>` | Scripts, CI jobs, and other programs |
+| [Session](/reference/authentication/#sessions) | The cookie that [sign-in](#post-apiv1authsign-in-sign-in) and the [link exchange](#post-apiv1authexchange-set-a-password-with-a-link) set. Its name is `sortie_session_<port>`, or `__Host-sortie_session_<port>` over HTTPS, where `<port>` is the port of the address the client opens. | The dashboard |
+
+Sortie reads no credential from the query string. A bearer value that does not start with `sortie_sa_` is not a Sortie token, and Sortie ignores it. When a request carries a Sortie token and a session cookie, the token decides and the cookie is not read.
+
+Each route on this page states the role it requires. [Roles](/reference/authentication/#roles) lists what each role may do, and [Callers without a credential](/reference/authentication/#callers-without-a-credential) says when Sortie serves a request that carries none.
+
+The examples read an API token from the file `sortie-token` and pass the header to `curl` on standard input, so the token is not in the arguments of `curl`, which other accounts on the machine can see:
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- http://localhost:7678/api/v1/state
+```
+
+[How to create API tokens](/guides/create-api-tokens/) shows how to get the file.
+
+### How a request is checked
+
+Sortie runs these checks in order and answers with the first one that fails. The status code tables of the routes leave these answers out, except where a route adds something to them.
+
+| Order | Check | Status | `code` |
+|---|---|---|---|
+| 1 | The request does not come from a page on another origin. This applies to every path and to every method except `GET`, `HEAD`, and `OPTIONS`. See [cross-origin requests](#cross-origin-requests). | `403` | `cross_origin_request_rejected` |
+| 2 | A credential in the request came over a [transport that Sortie accepts](/reference/authentication/#credentials-and-https). A password or link token in the body counts as a credential. Sortie does not check whether the credential is valid. | `403` | `insecure_transport` |
+| 3 | A Sortie token in the request is valid, and there is only one. | `401` | `authentication_required` |
+| 4 | Without a token, the session of a session cookie is still open, and there is only one such cookie. The refusal also clears the cookie. | `401` | `authentication_required` |
+| 5 | A request that a session cookie identifies has a `Sec-Fetch-Site` or an `Origin` header. This applies to every method except `GET`, `HEAD`, and `OPTIONS`. | `403` | `origin_required` |
+| 6 | Without a token or a session cookie, Sortie [serves callers without a credential](/reference/authentication/#callers-without-a-credential) on this route. | `401` | `authentication_required` |
+| 7 | Such a caller names an [accepted host](/reference/authentication/#host-names) in the `Host` header. | `403` | `host_not_allowed` |
+| 8 | The caller holds the role that the route requires. | `403` | `insufficient_role` |
+| 9 | The path exists. The answer is plain text. | `404` | none |
+| 10 | The route takes the method. See [method enforcement](#method-enforcement). | `405` | `method_not_allowed` |
+| 11 | The query parameters or the [request body](#request-bodies) are well formed. | `400`, `413`, `415` | By route |
+
+When Sortie cannot read its database during checks 3 to 6, it answers `503` with `authentication_unavailable`. The credential may be valid, so a client can send the same request again after a wait.
+
+`/`, `/ui/`, `/favicon.ico`, `/livez`, `/readyz`, sign-in, and the link exchange serve every caller and skip checks 3 to 8, so a token or an ended session cookie does not make such a request fail. Of these routes, sign-in and the link exchange go through check 2, because their body carries a credential. With [`server.metrics_anonymous: true`](/reference/workflow-config/#server), a request for `/metrics` under an accepted host skips checks 2 to 8, and its token is not read.
+
+A path that Sortie does not have requires the `viewer` role. So does a method other than `GET` and `HEAD` on `/`, `/ui/`, `/favicon.ico`, `/livez`, `/readyz`, and `/metrics`. A caller without that role gets the answer of an earlier check and not `404` or `405`.
+
+Every `401` carries the header `WWW-Authenticate: Bearer realm="sortie"`. For the meaning and the remedy of each code, see [HTTP API errors](/reference/errors/#http-api-errors).
+
+### Requests that do not extend a session
+
+On a route that requires a role, a request with a session cookie [extends the session](/reference/authentication/#sessions), unless it carries the header `Sortie-Automatic`. The header counts with any value. A client that polls with a session sends it with each request that no person caused, so that an unattended client does not keep the session open. A request to [`GET /api/v1/events`](#get-apiv1events-change-signals-and-agent-events) does not extend the session with or without the header.
+
+The header changes nothing else about the answer, and it has no effect on a request with an API token.
 
 ---
 
@@ -51,28 +113,30 @@ The server refuses a state-changing request that a browser sends from a page on 
 
 A request that is refused gets `403 Forbidden` with the error code `cross_origin_request_rejected` and the usual [error envelope](#error-envelope). Nothing changes. Sortie also logs a `WARN` line, `cross-origin request rejected`, with the attributes `method`, `path`, `origin`, `sec_fetch_site`, and `host`.
 
-The check runs before routing, on every path. A refused request therefore gets `403` where the route would have answered `404` or `405`, and `POST /livez` gets `403` rather than its usual `405`.
+This is the first check of a request, and it runs on every path. A refused request therefore gets `403` where a [later check](#how-a-request-is-checked) or the route would have answered `401`, `404`, or `405`.
 
 Sortie decides in this order, using the first rule that applies:
 
 | Order | Condition | Result |
 |---|---|---|
-| 1 | The method is `GET`, `HEAD`, or `OPTIONS`. | Served. |
-| 2 | `Sec-Fetch-Site` is `same-origin` or `none`. | Served. |
+| 1 | The method is `GET`, `HEAD`, or `OPTIONS`. | Passed. |
+| 2 | `Sec-Fetch-Site` is `same-origin` or `none`. | Passed. |
 | 3 | `Sec-Fetch-Site` has any other value. | Refused, whatever `Origin` says. |
-| 4 | There is no `Sec-Fetch-Site` header and no `Origin` header. | Served. |
-| 5 | There is no `Sec-Fetch-Site` header, and the host and port of `Origin` equal the `Host` header. | Served. |
+| 4 | There is no `Sec-Fetch-Site` header and no `Origin` header. | Passed. |
+| 5 | There is no `Sec-Fetch-Site` header, and the host and port of `Origin` equal the `Host` header. | Passed. |
 | 6 | There is no `Sec-Fetch-Site` header, and `Origin` differs from `Host`. | Refused. |
 
-Requests from `curl`, scripts, and other tools that send neither `Origin` nor `Sec-Fetch-Site` are served as before. So are Prometheus scrapes and health probes, which use `GET`.
+Requests from `curl`, scripts, and other tools that send neither `Origin` nor `Sec-Fetch-Site` pass this check. So do Prometheus scrapes and health probes, which use `GET`. A request with a session cookie that sends neither header passes here and is refused later with `origin_required`.
 
 Sortie compares `Origin` with `Host` only for a browser that sends no `Sec-Fetch-Site` header. That comparison ignores the scheme and includes the port, so a reverse proxy in front of Sortie must pass on the `Host` header the browser sent, unchanged, port included. A proxy that rewrites it makes Sortie refuse the dashboard actions of such a browser.
 
-The check separates browser pages from other clients; it does not authenticate anyone. The server still [has no authentication](/reference/dashboard/#security), and the check does not cover DNS rebinding.
+The check separates browser pages from other clients and does not identify the caller. It does not cover DNS rebinding, against which Sortie checks the [host name](/reference/authentication/#host-names) of a request without a credential.
 
 ---
 
 ## GET /: Dashboard redirect
+
+Requires no credential.
 
 Redirects to the [dashboard](/reference/dashboard/).
 
@@ -83,6 +147,8 @@ curl -i http://localhost:7678/
 Returns `302 Found` with `Location: /ui/` and no body. The redirect is temporary, so browsers do not cache it.
 
 ## GET /ui/: Dashboard
+
+Requires no credential.
 
 Serves the dashboard, a single-page application compiled into the Sortie binary. The [dashboard reference](/reference/dashboard/) describes what it shows.
 
@@ -100,16 +166,19 @@ Every path under `/ui/` that is not a script or stylesheet returns the same HTML
 
 Every response carries `X-Content-Type-Options: nosniff` and a `Content-Security-Policy` that allows only same-origin scripts, styles, and connections, and forbids framing.
 
-The route accepts `GET` and `HEAD`. Sortie's HTTP server has no authentication, so anyone who can reach the port can open the dashboard and use its actions. A deployment that others can reach must sit behind a reverse proxy with authentication or a VPN.
+The route accepts `GET` and `HEAD`. The page and its assets hold no data of the deployment. What the application shows and what its actions do depend on the role of the person who uses it, as the routes below check it.
 
 ---
 
 ## GET /api/v1/state: System state
 
+Requires the [`viewer` role](/reference/authentication/#roles).
+
 Returns a full runtime snapshot: running sessions, retry queue, budget-exhausted and parked issues, pending pull request reactions, issues between stages, the eligible issues the latest dispatch pass held back, one entry per active issue in a stable order, the list of what needs a person, aggregate totals, rate limits, the workflow configuration in effect, which names the tracker kind and project, the health of Sortie's own checks, the Sortie version, and the time the process started.
 
 ```sh
-curl http://localhost:7678/api/v1/state
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- http://localhost:7678/api/v1/state
 ```
 
 {{% http-api route="GET /api/v1/state" %}}
@@ -503,13 +572,13 @@ The `hold` of a `held[]` entry and of a `between_stages[]` entry has these membe
 
 A hold has one reason. While a spend window holds, an issue that a full capacity limit stops shows the spend reason, because a freed slot or host would not dispatch it. When a full global slot limit or no free SSH host stops the pass, the pass reads no blockers for the issues it has not reached, so an issue that also has an open blocker shows the capacity reason. A per-state slot limit that is full holds only the issues of that state, and the pass reads no blockers for them either.
 
-**`attention[]` entries:** Things that need a person. Sortie derives the list on each request from the rows above and the `health` block and stores it nowhere, so an item exists exactly while its cause holds and disappears on the first request after the cause clears. The list is always present, `[]` when nothing needs a person, and `counts.attention` is the number of items whose `acknowledged_at` is `null`. A person can [acknowledge an item](#post-apiv1attentionidacknowledge-acknowledge-an-attention-item) to record that it was seen. The item stays in the list, with `acknowledged_at` set, until its cause clears, and no longer counts. A client that shows the list needs no ordering, wording, or counting rules of its own: the order, the sentences, and the action come with each item.
+**`attention[]` entries:** Things that need a person. Sortie derives the list on each request from the rows above, the `health` block, and the state of the TLS certificate, and stores it nowhere, so an item exists exactly while its cause holds and disappears on the first request after the cause clears. The list is always present, `[]` when nothing needs a person, and `counts.attention` is the number of items whose `acknowledged_at` is `null`. A person can [acknowledge an item](#post-apiv1attentionidacknowledge-acknowledge-an-attention-item) to record that it was seen. The item stays in the list, with `acknowledged_at` set, until its cause clears, and no longer counts. A client that shows the list needs no ordering, wording, or counting rules of its own: the order, the sentences, and the action come with each item.
 
 | Field | Description |
 |---|---|
 | `id` | 32 lowercase hexadecimal characters. It stays the same while the cause holds, across requests and across a restart, and a recurrence of the cause gets a new one. Sortie stores an acknowledgement under it, and the acknowledge endpoint takes it in the path. See [item IDs](#attention-item-ids). |
 | `kind` | What the item is about; see the table below. |
-| `severity` | `critical` marks a cause under which poll ticks dispatch nothing for any issue. `warning` marks a cause about one issue. The severity belongs to the kind and does not grow with age. |
+| `severity` | `critical` marks a cause under which poll ticks dispatch nothing for any issue. `warning` marks a cause about one issue, or a cause about the process that leaves dispatch running. The severity belongs to the kind and does not grow with age. |
 | `since` | When the cause began, in UTC. `null` only for a park whose stored time cannot be read. |
 | `acknowledged_at` | When a person first acknowledged the item, in UTC. `null` while nobody has. Always present. |
 | `issue_id`, `issue_identifier` | The tracker-internal issue ID and the human-readable key, copied from the source row. Absent on an item about the process. |
@@ -530,8 +599,9 @@ A hold has one reason. While a spend window holds, an issue that a full capacity
 | `spend_ceiling_reached` | A `spend_ceiling` window whose `holds_dispatch` is `true`; one item per holding window. | When the hold began, as the first poll tick or retry check that found it; a restart resets it | `critical` | `acknowledge` |
 | `workflow_reload_failed` | `health.workflow.consecutive_failures` above `0`. | `health.workflow.failing_since` | `critical` | `acknowledge` |
 | `preflight_failed` | `health.preflight.consecutive_failures` above `0`, unless the latest failed preflight failed because the workflow file did not load. | `health.preflight.failing_since` | `critical` | `acknowledge` |
+| `tls_certificate` | With `server.tls`, the certificate Sortie serves expires soon or has expired, or the certificate and key files cannot be loaded. At most one item. | For `expiring`, the end of the certificate minus 30 days or a fifth of its lifetime, whichever is shorter. For `load_failed`, when loading began to fail. | `warning` | `acknowledge` |
 
-A preflight that fails because the workflow file did not load yields no `preflight_failed` item, because the `workflow_reload_failed` item already names the cause. A `preflight_failed` item's `since` is when the preflight began failing, which can be earlier than the item's first appearance when the failing streak began on a workflow load. Both process-wide items are absent from a response that carries no `health` block.
+A preflight that fails because the workflow file did not load yields no `preflight_failed` item, because the `workflow_reload_failed` item already names the cause. A `preflight_failed` item's `since` is when the preflight began failing, which can be earlier than the item's first appearance when the failing streak began on a workflow load. The `workflow_reload_failed` and `preflight_failed` items are absent from a response that carries no `health` block.
 
 A `reaction_escalated` item for a row rebuilt after a restart carries `open_issue` until a check reads the pull request's link, and then `open_pull_request`.
 
@@ -539,7 +609,7 @@ A `reaction_escalated` item for a row rebuilt after a restart carries `open_issu
 
 | Member | Kind | Value |
 |---|---|---|
-| `reason` | `parked`, `budget_held`, `spend_ceiling_reached` | The row's `reason`: `agent_blocked`, `handoff_absence`, or `turn_token_limit`; `session_budget`, `token_budget`, or `money_budget`. For `spend_ceiling_reached`, `daily_spend_ceiling`, `weekly_spend_ceiling`, or `monthly_spend_ceiling`. |
+| `reason` | `parked`, `budget_held`, `spend_ceiling_reached`, `tls_certificate` | For `tls_certificate`, `expiring` once the certificate nears its end, whether or not the files load, and `load_failed` when they do not load before that. Otherwise the row's `reason`: `agent_blocked`, `handoff_absence`, or `turn_token_limit`; `session_budget`, `token_budget`, or `money_budget`. For `spend_ceiling_reached`, `daily_spend_ceiling`, `weekly_spend_ceiling`, or `monthly_spend_ceiling`. |
 | `label` | `parked` | The row's `label`. |
 | `used_sessions`, `budget_sessions` | `budget_held` with `session_budget` | The row's values. |
 | `used_tokens`, `used_tokens_complete`, `budget_tokens` | `budget_held` with `token_budget` | The row's `used_tokens` (omitted when the row's is `null`) and `budget_tokens`. `used_tokens_complete` is `false` exactly when `used_tokens` is a lower bound. |
@@ -550,9 +620,9 @@ A `reaction_escalated` item for a row rebuilt after a restart carries `open_issu
 | `used_attempts`, `max_attempts` | `reaction_escalated` | The row's values, each omitted when `null`. |
 | `last_check` | `reaction_escalated` | The row's `last_check`, omitted when `null`. |
 | `file` | `workflow_reload_failed` | `health.workflow.file`. |
-| `error` | `workflow_reload_failed`, `preflight_failed` | The check's `error`, as `health` serves it. |
+| `error` | `workflow_reload_failed`, `preflight_failed`, `tls_certificate` | For a failed check, its `error`, as `health` serves it. For `tls_certificate`, why the files do not load, without their paths, and omitted while they load. |
 
-`reason_text`, `why_text`, and `clears_text` are English sentences that Sortie takes from the same table of wording as the [status sentences](#status-sentences), one template per park reason, per budget reason, per check, and per kind of escalating reaction. They follow the same rules: each states only a fact Sortie records, is masked like `issue_title`, and carries no clock time or date. It carries no cost either, except that the `why_text` of a `money_budget` hold states the issue's estimated cost against its ceiling, and the `why_text` of a spend ceiling item states the window's estimated cost against its ceiling, each prefixed `at least` when the cost is a lower bound. A part that cannot be rendered reads `Status not available`, and the item stays, so the list and its count never drop a cause. The `reason_text` of each kind:
+`reason_text`, `why_text`, and `clears_text` are English sentences that Sortie takes from the same table of wording as the [status sentences](#status-sentences), one template per park reason, per budget reason, per check, per certificate state, and per kind of escalating reaction. They follow the same rules: each states only a fact Sortie records, is masked like `issue_title`, and carries no clock time or date. It carries no cost either, except that the `why_text` of a `money_budget` hold states the issue's estimated cost against its ceiling, and the `why_text` of a spend ceiling item states the window's estimated cost against its ceiling, each prefixed `at least` when the cost is a lower bound. A part that cannot be rendered reads `Status not available`, and the item stays, so the list and its count never drop a cause. The `reason_text` of each kind:
 
 | `kind` | `reason_text` |
 |---|---|
@@ -562,8 +632,9 @@ A `reaction_escalated` item for a row rebuilt after a restart carries `open_issu
 | `workflow_reload_failed` | `<file> failed to load`. |
 | `spend_ceiling_reached` | `Daily spend ceiling reached`, `Weekly spend ceiling reached`, or `Monthly spend ceiling reached`, by window. |
 | `preflight_failed` | `Dispatch preflight failed`. |
+| `tls_certificate` | `TLS certificate expires soon` or, after its end, `TLS certificate has expired` for `expiring`; `TLS certificate cannot be loaded` for `load_failed`. |
 
-What clears each cause is the source's own rule, and `clears_text` words it. A park lifts when a person removes its label after Sortie has seen it there, or moves the issue to another tracker state. A hold leaves the set when a poll tick finds the issue no longer at a ceiling or among the candidates, for example after the ceiling is raised or removed. A reaction escalation ends on the facts under [standing escalations](/reference/reactions/#standing-escalations). A reload failure ends with the next load that succeeds, and a preflight failure with the next preflight that passes.
+What clears each cause is the source's own rule, and `clears_text` words it. A park lifts when a person removes its label after Sortie has seen it there, or moves the issue to another tracker state. A hold leaves the set when a poll tick finds the issue no longer at a ceiling or among the candidates, for example after the ceiling is raised or removed. A reaction escalation ends on the facts under [standing escalations](/reference/reactions/#standing-escalations). A reload failure ends with the next load that succeeds, and a preflight failure with the next preflight that passes. A certificate item clears when Sortie loads a renewed certificate or, for `load_failed`, when both files load.
 
 Items are ordered by `severity` (`critical` before `warning`), then by `since` (`null` first, then ascending), then by `id` ascending. The order is total, so the same state serves the same list.
 
@@ -579,8 +650,9 @@ Items are ordered by `severity` (`critical` before `warning`), then by `since` (
 | `workflow_reload_failed` | `failing_since` in RFC 3339 with nanoseconds, trailing zeros dropped. |
 | `preflight_failed` | `failing_since` in RFC 3339 with nanoseconds, trailing zeros dropped. |
 | `spend_ceiling_reached` | The window, `daily`, `weekly`, or `monthly`; the window's start in RFC 3339 UTC; the ceiling as a decimal number. |
+| `tls_certificate` | The `reason`; `since` in RFC 3339 with nanoseconds, trailing zeros dropped; for `expiring` while the files do not load, also when loading began to fail, in the same form. |
 
-A park keeps its `id` and `since` across a restart, because Sortie stores the park at whole-second precision. A hold, a spend ceiling hold included, keeps its `id` across a restart, but its `since` becomes the first poll tick after the restart, because Sortie keeps the moment a hold began in memory only. A reaction escalation keeps its `id` and `since` across a restart, because the restored escalation carries its stored time. A reload or preflight failure cannot span a restart, because startup exits when the first load or the startup preflight fails.
+A park keeps its `id` and `since` across a restart, because Sortie stores the park at whole-second precision. A hold, a spend ceiling hold included, keeps its `id` across a restart, but its `since` becomes the first poll tick after the restart, because Sortie keeps the moment a hold began in memory only. A reaction escalation keeps its `id` and `since` across a restart, because the restored escalation carries its stored time. A reload or preflight failure cannot span a restart, because startup exits when the first load or the startup preflight fails. A `tls_certificate` item keeps its `id` across a restart while its `reason` is `expiring` and the files load. A `load_failed` item gets a new one.
 
 A recurrence changes a part, so an acknowledgement, which Sortie keeps under `id`, never hides a new cause: a new park has a new time, a hold reached again after a raise or under an edited ceiling has a new ceiling, a spend ceiling reached in a new window has a new window start, a different budget reason is a new reason, an escalation that ended and began again has a new time, and a failure after a pass has a new `failing_since`.
 
@@ -741,6 +813,24 @@ Most members follow the last successful load of `WORKFLOW.md`; a reload that fai
 | `token_rates.<key>.complete` | `true` exactly when the entry prices on its own: `input_per_mtok` and `output_per_mtok` are both set for a kind entry, all four rates are set for a model entry. |
 | `token_rates.<key>.per_kind` | `true` exactly when the key names a registered agent kind, so the entry prices every model of that kind alike. `false` for a model entry. |
 
+**`caller`, `sign_in_remedy`, and `exposure`:** Who sent the request, and who can use Sortie without a credential.
+
+| Field | Description |
+|---|---|
+| `caller.role` | The role this request holds. For an API token with a role of its own, the lower of that role and the role of its service account. |
+| `caller.user_name` | The name of the signed-in user. `null` for a service account and for a caller without a credential. |
+| `sign_in_remedy` | How to turn sign-in on from the machine that runs Sortie, one of the values below. `null` while sign-in is on. |
+| `exposure` | An object while sign-in is off, Sortie serves callers without a credential, and one of these holds: it listens beyond loopback, `server.allowed_hosts` or `server.public_url` holds a host name other than `localhost`, or it has served a request under a host name outside the accepted ones. `null` otherwise. The dashboard shows its [exposure banner](/reference/dashboard/#exposure-banner) from this object. |
+| `exposure.unlisted_hosts` | The host names outside the [accepted ones](/reference/authentication/#host-names) under which Sortie has served a request without a credential since it started, in ascending order. `[]` when there are none. |
+
+| `sign_in_remedy` | What turns sign-in on |
+|---|---|
+| `setup_link` | `sortie admin setup-link` prints a link that creates the first administrator. |
+| `auth_on` | `sortie admin auth on`. An administrator exists. |
+| `setup_file` | Setup with the token in the [setup file](/reference/authentication/#files-beside-the-database). `sortie admin` does not reach the running Sortie. |
+| `stopped_setup_link` | `sortie admin setup-link` while Sortie is stopped. |
+| `stopped_auth_on` | `sortie admin auth on` while Sortie is stopped. |
+
 **`version` and `started_at`:** `version` is the Sortie version, the same value `/readyz` serves. `started_at` is when the process started, in UTC, so it and the `uptime_seconds` of `/readyz` count from one instant.
 
 **`health`:** The health of Sortie's own checks, so a client sees a failed reload, a failed preflight, or a failing tracker without reading the log. It holds a member per check: `database`, `preflight`, `workflow`, `poll`, and `scm`. Every check carries the members of the first table, and `workflow`, `poll`, and `scm` add members of their own. A time Sortie does not have is `null`.
@@ -778,15 +868,19 @@ A running, retry, or budget-exhausted row records its `rule_name` and its `stage
 | Code | Meaning |
 |---|---|
 | `200 OK` | Snapshot returned. |
+| `503 Service Unavailable` | Sortie could not read its database to check the caller, to find the name of the signed-in user, or to fill `sign_in_remedy` and `exposure` (`authentication_unavailable`). |
 
 ---
 
 ## GET /api/v1/runs: Run history
 
+Requires the [`viewer` role](/reference/authentication/#roles).
+
 Returns finished runs from run history, newest first, one page at a time. Each filter narrows the result before the page is cut.
 
 ```sh
-curl 'http://localhost:7678/api/v1/runs?issue=MT-649&limit=20'
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- 'http://localhost:7678/api/v1/runs?issue=MT-649&limit=20'
 ```
 
 ### Query parameters
@@ -900,7 +994,8 @@ A `status` of `"ci_failed"` marks a recorded CI result rather than an agent sess
 Each completed run also stores the settings it ran with, in three text columns of `run_history`: `configured_model` and `configured_effort` (what the attempt was asked to run) and `reported_model` (what the runtime reported running). [Configured and reported model](#configured-and-reported-model) explains how to read the pair. This route serves them as `configured_model`, `configured_effort`, and `model_name`, each omitted when empty:
 
 ```sh
-curl -s 'http://localhost:7678/api/v1/runs?limit=5' | jq '.runs[] | {issue_identifier, configured_model, configured_effort, model_name}'
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- -s 'http://localhost:7678/api/v1/runs?limit=5' | jq '.runs[] | {issue_identifier, configured_model, configured_effort, model_name}'
 ```
 
 The columns can also be read from the database directly:
@@ -953,10 +1048,13 @@ A poll tick that dispatches the issue again clears the outcome, so `issue_outcom
 
 ## GET /api/v1/runs/issues: Run history by issue
 
+Requires the [`viewer` role](/reference/authentication/#roles).
+
 Returns run history grouped by issue, one page of issues at a time. The issue with the newest matching run comes first, and each issue carries its newest runs, its totals, and the sentence that says what it is doing now or how it ended. [`GET /api/v1/runs`](#get-apiv1runs-run-history) lists runs, so one busy issue can fill a page; this route lists issues.
 
 ```sh
-curl 'http://localhost:7678/api/v1/runs/issues?status=failed&limit=10'
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- 'http://localhost:7678/api/v1/runs/issues?status=failed&limit=10'
 ```
 
 ### Query parameters
@@ -1015,10 +1113,13 @@ The filters narrow `runs` to the matching runs, but `issue_identifier`, the titl
 
 ## GET /api/v1/runs/{dispatch_id}/events: Run events
 
+Requires the [`viewer` role](/reference/authentication/#roles).
+
 Returns the agent events Sortie kept for one run, oldest first, each with a plain English sentence. `{dispatch_id}` is the `dispatch_id` of a [running row](#field-notes) or of a [run](#get-apiv1runs-run-history), as one path segment. The route takes no parameters and ignores the query string. To receive the same events as they arrive, name the run in the `run` parameter of [`GET /api/v1/events`](#get-apiv1events-change-signals-and-agent-events).
 
 ```sh
-curl http://localhost:7678/api/v1/runs/RLQFSIOFERWGDW2HZY45W55VXK/events
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- http://localhost:7678/api/v1/runs/RLQFSIOFERWGDW2HZY45W55VXK/events
 ```
 
 {{% http-api route="GET /api/v1/runs/{dispatch_id}/events" %}}
@@ -1083,10 +1184,13 @@ If the events of a finished run cannot be written, its run history record is sto
 
 ## GET /api/v1/stats: Run statistics
 
+Requires the [`viewer` role](/reference/authentication/#roles).
+
 Returns the report that [`sortie stats --format json`](/reference/cli/#stats) prints: run and issue counts, success rate, duration percentiles, token sums, and estimated cost over the runs completed in a range, with those tokens and that cost per UTC period, each turn counted in the period it ended in, and breakdowns by outcome, coding agent, dispatch rule, prompt template, model, usage provenance, stage chain, retry trigger, and run origin, with the skill calls of the runs, and a funnel for each stage chain. The [stage funnels](/reference/cli/#stage-funnels) hold the passes running, queued for a retry, or held by a budget at the time of the request. The route and the command share one aggregation, so for one database and absolute bounds the two bodies differ only in `generated_at`, apart from the dispatch-rule difference [described below](#pricing-and-reload).
 
 ```sh
-curl 'http://localhost:7678/api/v1/stats?since=24h'
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- 'http://localhost:7678/api/v1/stats?since=24h'
 ```
 
 ### Query parameters
@@ -1129,7 +1233,7 @@ Each request opens its own read-only connection to the database and closes it on
 
 ### Exposure
 
-The route applies no masking. The body holds no issue titles, error text, or agent output. It holds the host paths `workflow_path` and `db_path`, the issue identifier of each `by_chain` entry, and the rule, template, and model names your workflow defines. A template name can be a path. Anyone who can reach the port can read them.
+The route applies no masking. The body holds no issue titles, error text, or agent output. It holds the host paths `workflow_path` and `db_path`, the issue identifier of each `by_chain` entry, and the rule, template, and model names your workflow defines. A template name can be a path. Every caller with the `viewer` role can read them.
 
 ### Status codes
 
@@ -1152,10 +1256,13 @@ A parameter that is not a range bound reads `parameter "<name>" is not a paramet
 
 ## GET /api/v1/stats/span: Sessions behind a stretch of spend
 
+Requires the [`viewer` role](/reference/authentication/#roles).
+
 Returns the totals of a window of time and the sessions that spent in it, each with its share of the window's cost and tokens. It lists what is behind any stretch of the [`spend`](/reference/cli/#spend-by-period) series of [`GET /api/v1/stats`](#get-apiv1stats-run-statistics). It counts turns, the turns of running sessions, and runs recorded without turn records by the same rules as that series. `sortie stats` has no counterpart.
 
 ```sh
-curl 'http://localhost:7678/api/v1/stats/span?since=2026-01-31T00:00:00Z&until=2026-02-01T00:00:00Z'
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- 'http://localhost:7678/api/v1/stats/span?since=2026-01-31T00:00:00Z&until=2026-02-01T00:00:00Z'
 ```
 
 ### Query parameters
@@ -1215,10 +1322,13 @@ A missing `since` reads `parameter "since" is required`. The other messages read
 
 ## GET /api/v1/prices: Prices in force
 
+Requires the [`viewer` role](/reference/authentication/#roles).
+
 Returns the rates in force when the request is served, per agent kind and model, with the layer each rate comes from and the state of every price source. It is the data behind the [dashboard's Prices screen](/reference/dashboard/#prices). The route states rates and prices no run: a run keeps the cost recorded when it finished. See [`price_table`](/reference/workflow-config/#price_table) and [`token_rates`](/reference/workflow-config/#token_rates) for the layers.
 
 ```sh
-curl http://localhost:7678/api/v1/prices
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- http://localhost:7678/api/v1/prices
 ```
 
 The route ignores query parameters and writes nothing.
@@ -1279,7 +1389,7 @@ While `fetched` is `off` it carries no table facts, because a kept copy never pr
 
 The route reads the rates the workflow loader holds when the request is served and caches nothing, so a successful workflow load, a `token_rates` edit, a table that has just landed, and a failed download try show on the next request, without a restart.
 
-The route serves an address as scheme, host, and path only and `file` as written, and it masks every `error` as the Health screen masks the error of the workflow check: the workflow file's path is cut to its file name and a held secret is replaced. The body holds no credential and no path Sortie resolved. It does hold the model names your runs and workflow use, the rates in force, and the digest of your `token_rates` entries. Anyone who can reach the port can read them.
+The route serves an address as scheme, host, and path only and `file` as written, and it masks every `error` as the Health screen masks the error of the workflow check: the workflow file's path is cut to its file name and a held secret is replaced. The body holds no credential and no path Sortie resolved. It does hold the model names your runs and workflow use, the rates in force, and the digest of your `token_rates` entries. Every caller with the `viewer` role can read them.
 
 ### Status codes
 
@@ -1295,17 +1405,20 @@ A client that disconnects during the read gets no response.
 
 ## GET /api/v1/{identifier}: Issue detail
 
+Requires the [`viewer` role](/reference/authentication/#roles).
+
 Returns issue-specific runtime and debug details, and the issue's run history. The `{identifier}` path parameter is the issue identifier (e.g., `MT-649`), not the internal issue ID. An issue that is no longer active is answered from run history.
 
 ```sh
-curl http://localhost:7678/api/v1/MT-649
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- http://localhost:7678/api/v1/MT-649
 ```
 
 ### Lookup by identifier
 
 The path identifier is matched against live entries first. When none carries it, Sortie reads the newest run recorded under that identifier and takes the issue ID from it. If a live entry carries that issue ID, the response is that entry's live detail, with `issue_identifier` set to the identifier the entry carries now. This finds an issue the tracker renamed. `history` always covers the issue by its ID, so runs recorded under an earlier identifier stay in it.
 
-The fixed paths `/api/v1/state`, `/api/v1/runs`, `/api/v1/stats`, `/api/v1/prices`, `/api/v1/events`, and `/api/v1/refresh` take precedence over this route, so an issue whose identifier is one of `state`, `runs`, `stats`, `prices`, `events`, or `refresh` cannot be read here.
+The fixed paths `/api/v1/state`, `/api/v1/runs`, `/api/v1/stats`, `/api/v1/prices`, `/api/v1/events`, `/api/v1/refresh`, `/api/v1/users`, and `/api/v1/service-accounts` take precedence over this route, so an issue whose identifier is one of `state`, `runs`, `stats`, `prices`, `events`, `refresh`, `users`, or `service-accounts` cannot be read here.
 
 Every `200` response carries `history`.
 
@@ -1425,10 +1538,13 @@ Every `200` response carries `history`. It is `null` when the issue has no recor
 
 ## POST /api/v1/refresh: Trigger poll cycle
 
+Requires the [`operator` role](/reference/authentication/#roles).
+
 Queues an immediate poll and reconciliation cycle. Useful for CI integrations that push issues and want Sortie to pick them up without waiting for the next poll interval.
 
 ```sh
-curl -X POST http://localhost:7678/api/v1/refresh
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- -X POST http://localhost:7678/api/v1/refresh
 ```
 
 {{% http-api route="POST /api/v1/refresh" %}}
@@ -1452,7 +1568,6 @@ curl -X POST http://localhost:7678/api/v1/refresh
 | Code | Meaning |
 |---|---|
 | `202 Accepted` | Refresh queued (or coalesced with a pending refresh). |
-| `403 Forbidden` | A browser sent the request from a page on another origin; nothing changed (`cross_origin_request_rejected`). See [cross-origin requests](#cross-origin-requests). |
 | `405 Method Not Allowed` | Used a method other than POST. |
 | `409 Conflict` | Server is draining; refresh rejected. |
 
@@ -1460,21 +1575,22 @@ curl -X POST http://localhost:7678/api/v1/refresh
 
 ## POST /api/v1/retries/{identifier}/run: Run a scheduled retry now
 
+Requires the [`operator` role](/reference/authentication/#roles).
+
 Makes the scheduled retry of an issue due now, so it runs without waiting out its delay. `{identifier}` is the `issue_identifier` of an entry in the `retrying` list of [`GET /api/v1/state`](#get-apiv1state-system-state), one path segment that a client percent-encodes, matched exactly. The route ignores the request body and the query string.
 
 ```sh
-curl -X POST http://localhost:7678/api/v1/retries/MT-650/run
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- -X POST http://localhost:7678/api/v1/retries/MT-650/run
 ```
 
 The retry takes the path of a retry whose timer fired. It passes the same checks, among them the limit on agents running at once, the `agent.max_sessions`, `agent.max_tokens`, and `agent.max_cost_usd` budgets, and a fresh read of the issue from the tracker, and a retry that the issue's state pauses stays paused. A retry that still cannot start is put back at the attempt number and the due time it had before the request, or due at once when that time has passed, so a request never leaves a retry waiting longer or at a later attempt than before. The put-back sets the entry's `error` to its own reason.
 
-A retry that has a stored row has the row saved with the new due time, so a restart before the retry runs does not undo the request. A retry for a pull request reaction has no stored row. A failed save is logged and does not change the response.
+A retry that has a stored row has the row saved with the new due time, so a restart before the retry runs does not undo the request. A retry for a pull request reaction has no stored row. Sortie saves a record of the request before it changes the retry. When that save fails, the retry keeps its due time and the route answers `500` with `retry_not_saved`.
 
 The response arrives once Sortie has taken the request: at once while Sortie is idle, and at the end of the work in progress otherwise. The wait has no fixed bound. A client that disconnects while it waits, or a shutdown that begins, withdraws the request and changes nothing.
 
-Each request that makes a retry due is logged at `info` as `retry made due on request`, with the `attempt` and the `replaced_due_at_ms` the request replaced, and it triggers a [change signal](#get-apiv1events-change-signals-and-agent-events).
-
-Sortie's HTTP server has no authentication, so anyone who can reach it can run a retry early. A deployment that others can reach must sit behind a reverse proxy with authentication or a VPN.
+Each request that makes a retry due is logged at `info` as `retry made due on request`, with the caller in `principal_id` and `auth_method`, the `attempt`, and the `replaced_due_at_ms` the request replaced, and it triggers a [change signal](#get-apiv1events-change-signals-and-agent-events).
 
 {{% http-api route="POST /api/v1/retries/{identifier}/run" %}}
 
@@ -1506,23 +1622,28 @@ If Sortie is shutting down, or began to before it took the request, nothing chan
 | Code | Meaning |
 |---|---|
 | `202 Accepted` | The retry is due now. |
-| `403 Forbidden` | A browser sent the request from a page on another origin; nothing changed (`cross_origin_request_rejected`). See [cross-origin requests](#cross-origin-requests). |
 | `404 Not Found` | No retry is scheduled for the identifier (`retry_not_found`). |
 | `405 Method Not Allowed` | Used a method other than POST. |
 | `409 Conflict` | Sortie is shutting down; nothing changed. |
+| `500 Internal Server Error` | Sortie could not save the request; nothing changed (`retry_not_saved`). |
 | `503 Service Unavailable` | Sortie did not take the request; nothing changed (`retry_now_unavailable`). |
 
 ---
 
 ## POST /api/v1/reactions/{identifier}/{kind}/check: Check a pending reaction now
 
+Requires the [`operator` role](/reference/authentication/#roles).
+
 Makes the next check of a pending pull request reaction due now, so the reaction checks its pull request on the next poll tick instead of at its scheduled time. `{identifier}` is the `issue_identifier` and `{kind}` is the `kind` of a row of `pending_reactions` in [`GET /api/v1/state`](#get-apiv1state-system-state), each one path segment that a client percent-encodes, matched exactly. The route takes `kind`, not `config_key`, because `label-review` and `label-fix` share one key. The route ignores the request body and the query string.
 
 ```sh
-curl -X POST http://localhost:7678/api/v1/reactions/MT-653/ci/check
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- -X POST http://localhost:7678/api/v1/reactions/MT-653/ci/check
 ```
 
-The request moves `next_poll_at` of the row to the time Sortie takes the request when that time is later, and changes nothing else about the reaction. A reaction that is already due is left as it is, and the request still answers `202`. The request starts no agent and writes nothing to the tracker or the pull request. It stores nothing, because pending reactions are kept in memory.
+The request moves `next_poll_at` of the row to the time Sortie takes the request when that time is later, and changes nothing else about the reaction. A reaction that is already due is left as it is, and the request still answers `202`. The request starts no agent and writes nothing to the tracker or the pull request.
+
+Before it moves a check, Sortie saves a record of the request. When that save fails, the check keeps its time and the route answers `500` with `check_not_saved`. The reaction itself is kept in memory, so a restart drops the new time.
 
 The check runs on the next poll tick, or on a refresh before it. The route runs no tick and dispatches no new issues. The check follows every rule of the reaction's kind, among them the review debounce, the retry slot, the triage command, the limit on tries and the escalation at it, and the watch window. What the check finds is handled as it is at the reaction's due time.
 
@@ -1530,9 +1651,7 @@ When the check keeps the reaction pending and starts before the time the request
 
 The response arrives once Sortie has taken the request: at once while Sortie is idle, and at the end of the work in progress otherwise. The wait has no fixed bound. A client that disconnects while it waits, or a shutdown that begins, withdraws the request and changes nothing. The answer is `202 Accepted` and not `200 OK`, because the check runs after the response is written.
 
-Each request that moves a check forward is logged at `info` as `reaction check made due on request`, with the `reaction_kind` and the `replaced_next_poll_at` the request replaced, and it triggers a [change signal](#get-apiv1events-change-signals-and-agent-events). A request for a reaction that is already due logs nothing and triggers no signal.
-
-Sortie's HTTP server has no authentication, so anyone who can reach it can make a reaction check early. A deployment that others can reach must sit behind a reverse proxy with authentication or a VPN.
+Each request that moves a check forward is logged at `info` as `reaction check made due on request`, with the caller in `principal_id` and `auth_method`, the `reaction_kind`, and the `replaced_next_poll_at` the request replaced, and it triggers a [change signal](#get-apiv1events-change-signals-and-agent-events). A request for a reaction that is already due logs nothing and triggers no signal.
 
 {{% http-api route="POST /api/v1/reactions/{identifier}/{kind}/check" %}}
 
@@ -1565,20 +1684,23 @@ If Sortie is shutting down, or began to before it took the request, nothing chan
 | Code | Meaning |
 |---|---|
 | `202 Accepted` | The reaction's next check is due now. |
-| `403 Forbidden` | A browser sent the request from a page on another origin; nothing changed (`cross_origin_request_rejected`). See [cross-origin requests](#cross-origin-requests). |
 | `404 Not Found` | No pending reaction of that kind exists for the identifier (`reaction_not_found`). |
 | `405 Method Not Allowed` | Used a method other than POST. |
 | `409 Conflict` | Sortie is shutting down; nothing changed. |
+| `500 Internal Server Error` | Sortie could not save the request; nothing changed (`check_not_saved`). |
 | `503 Service Unavailable` | Sortie did not take the request; nothing changed (`check_now_unavailable`). |
 
 ---
 
 ## POST /api/v1/attention/{id}/acknowledge: Acknowledge an attention item
 
+Requires the [`operator` role](/reference/authentication/#roles).
+
 Records that a person has seen an item of the `attention` list of [`GET /api/v1/state`](#get-apiv1state-system-state). `{id}` is the `id` of a current item. The route ignores the request body and the query string.
 
 ```sh
-curl -X POST http://localhost:7678/api/v1/attention/9ee206201099385b431c9bb01911553f/acknowledge
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- -X POST http://localhost:7678/api/v1/attention/9ee206201099385b431c9bb01911553f/acknowledge
 ```
 
 Acknowledging changes the item and nothing else. The item stays in the list with `acknowledged_at` set, it stops counting in `counts.attention`, and the cause, the issue, and the agent are untouched. The item disappears when its cause clears, as any item does. A new cause, such as a later park of the same issue, is a different item with a different `id` and is not acknowledged.
@@ -1588,8 +1710,6 @@ Sortie saves the acknowledgement before it changes its state in memory, so a res
 The response arrives once Sortie has taken the request: at once while Sortie is idle, and at the end of the work in progress otherwise. The wait has no fixed bound. A client that disconnects while it waits, or a shutdown that begins, withdraws the request and changes nothing.
 
 Each request that records an acknowledgement is logged at `info` as `attention item acknowledged`, with the `item_id` and the `kind`, and it triggers a [change signal](#get-apiv1events-change-signals-and-agent-events).
-
-Sortie's HTTP server has no authentication, so anyone who can reach it can acknowledge an item. A deployment that others can reach must sit behind a reverse proxy with authentication or a VPN.
 
 {{% http-api route="POST /api/v1/attention/{id}/acknowledge" %}}
 
@@ -1620,7 +1740,6 @@ If Sortie is shutting down, or began to before it took the request, nothing chan
 | Code | Meaning |
 |---|---|
 | `200 OK` | The item is acknowledged, now or before. |
-| `403 Forbidden` | A browser sent the request from a page on another origin; nothing changed (`cross_origin_request_rejected`). See [cross-origin requests](#cross-origin-requests). |
 | `404 Not Found` | No current item has the `id` (`attention_item_not_found`). |
 | `405 Method Not Allowed` | Used a method other than POST. |
 | `409 Conflict` | Sortie is shutting down; nothing changed. |
@@ -1631,12 +1750,15 @@ If Sortie is shutting down, or began to before it took the request, nothing chan
 
 ## GET /api/v1/events: Change signals and agent events
 
-Streams a signal each time something the JSON API serves changes, so a client can refetch what it shows instead of polling on a timer, and streams the agent events of each run the client names with `run`. The response is a [server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html) stream that stays open until the client disconnects or the HTTP server shuts down. A change signal carries no data: it names no issue and no agent message. An agent event carries what [`GET /api/v1/runs/{dispatch_id}/events`](#get-apiv1runsdispatch_idevents-run-events) serves for the same event.
+Requires the [`viewer` role](/reference/authentication/#roles).
 
-Sortie's HTTP server has no authentication, so anyone who can reach it can read the agent events of every retained run. A deployment that others can reach must sit behind a reverse proxy with authentication or a VPN.
+Streams a signal each time something the JSON API serves changes, so a client can refetch what it shows instead of polling on a timer, and streams the agent events of each run the client names with `run`. The response is a [server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html) stream that stays open until the client disconnects, the HTTP server shuts down, or the [access of its caller](#access-of-an-open-stream) ends or cannot be checked. A change signal carries no data: it names no issue and no agent message. An agent event carries what [`GET /api/v1/runs/{dispatch_id}/events`](#get-apiv1runsdispatch_idevents-run-events) serves for the same event.
+
+A caller with the `viewer` role can read the agent events of every retained run.
 
 ```sh
-curl -N 'http://localhost:7678/api/v1/events?run=RLQFSIOFERWGDW2HZY45W55VXK:40'
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- -N 'http://localhost:7678/api/v1/events?run=RLQFSIOFERWGDW2HZY45W55VXK:40'
 ```
 
 ```text
@@ -1731,12 +1853,27 @@ A stream opens with a `200` and flushes its headers at once. Sortie then sends o
 For each run the `run` parameters name, a cursor that `Last-Event-ID` carries replaces the cursor of the query, so the stream resumes after the last event the client received. The query alone decides which runs the stream carries: a cursor in the header for a run the query does not name is ignored. A header part that is not `<dispatch_id>:<seq>` is ignored, the first part for a run counts, and the header never causes a `400`.
 
 ```sh
-curl -N \
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -N -H @- \
   -H 'Last-Event-ID: 1792000000000000004;RLQFSIOFERWGDW2HZY45W55VXK:42' \
   'http://localhost:7678/api/v1/events?run=RLQFSIOFERWGDW2HZY45W55VXK'
 ```
 
 A browser's `EventSource` sends `Last-Event-ID` and reconnects after a dropped connection on its own. A client that is not a browser echoes back the `id` of the last frame it received.
+
+### Access of an open stream
+
+Sortie checks the caller of an open stream again every 15 seconds, before it writes the heartbeat. It also checks at once after a request that can change access, such as a sign-out, a role change, a disabled account, or a revoked token, whether the request came through the API or from `sortie admin`. Each check asks what Sortie asked when the stream opened. A check does not extend a session, and it counts as a use of an API token.
+
+Sortie closes the stream when the caller no longer has access and when it cannot read its database to find out. No event says which. The next request does:
+
+| Answer to the next request | Cause | What the client does |
+|---|---|---|
+| `401` or `403` | Access has ended. | Stops until it has another credential or role. |
+| `503` with `authentication_unavailable` | Sortie cannot check access at the moment. | Waits and opens the stream again. |
+| `200` | The cause has passed, or the stream closed for another reason. | Continues. |
+
+A stream keeps the credential it was opened with. After a token is replaced, the client opens a new stream with the new token before the old one is revoked or expires.
 
 ### Client guidance
 
@@ -1744,13 +1881,13 @@ Sortie does not enforce the following; it is how a consumer stays correct:
 
 - Refetch on every `change`, and ignore `heartbeat` for data. Because signals are coalesced to one per second, a `change` means "something moved since your last fetch", not "one thing moved".
 - Treat a stream that has delivered no event for 45 seconds, three heartbeat intervals, as dead. Close it and open a new one. A connection can die without the client being told, for example when a laptop wakes holding a socket the server dropped while it slept.
-- After a failure that closes the stream for good, such as a non-`200` answer or a proxy `502`, wait before reopening and lengthen the wait while new attempts keep failing. A browser does not retry after a non-`200` answer, so the client has to.
+- After a failure that closes the stream for good, such as a non-`200` answer or a proxy `502`, wait before reopening and lengthen the wait while new attempts keep failing. A browser does not retry after a non-`200` answer, so the client has to. After `401` or `403`, another try with the same credential gets the same answer until an administrator changes something.
 - A new stream opened after such a failure carries no `Last-Event-ID`. Write the last `seq` the client holds for each run into that run's `run` parameter, so no event arrives twice or goes missing.
 - After a `cursor_expired` reset, keep the events already held and show the gap before `first_seq`.
 
 ### Shutdown and slow clients
 
-When the HTTP server begins to shut down, Sortie ends every open stream, including one in the middle of writing agent events, before its next frame, so a connected client does not hold up the [shutdown sequence](/reference/cli/#signals). A stream opened during that window still answers `200` and ends at once. The route never answers `503`.
+When the HTTP server begins to shut down, Sortie ends every open stream, including one in the middle of writing agent events, before its next frame, so a connected client does not hold up the [shutdown sequence](/reference/cli/#signals). A stream opened during that window still answers `200` and ends at once.
 
 Each frame has its own write deadline of 2 seconds. A client that stops reading is dropped once Sortie cannot write to it within 2 seconds, and it delays no other client and no agent. A client that keeps reading is never dropped, however long the retained events of its runs take to send. The server's 10-second write timeout does not apply to an open stream.
 
@@ -1760,6 +1897,8 @@ The response carries `Cache-Control: no-cache` and `X-Accel-Buffering: no`, whic
 
 Over plain HTTP/1.1 a browser allows about six connections per origin across all its tabs, and every open stream holds one. Share one stream across tabs rather than opening one per tab.
 
+A browser's `EventSource` cannot send an `Authorization` header, so a page uses the session cookie. A program sends its token in the header, as on every other route.
+
 ### Status codes
 
 | Code | Meaning |
@@ -1767,10 +1906,556 @@ Over plain HTTP/1.1 a browser allows about six connections per origin across all
 | `200 OK` | The stream is open. Content type is `text/event-stream`. |
 | `400 Bad Request` | A `run` parameter broke the rules for its value (`invalid_parameter`). No stream opens. |
 | `405 Method Not Allowed` | Used a method other than GET. The answer is the usual JSON error envelope with `Allow: GET`. |
+| `503 Service Unavailable` | Sortie could not read its database to check the caller (`authentication_unavailable`). No stream opens. |
+
+---
+
+## Sign-in, user, and token routes
+
+| Route | Task |
+|---|---|
+| [`POST /api/v1/auth/sign-in`](#post-apiv1authsign-in-sign-in) | Sign in with a name and a password |
+| [`POST /api/v1/auth/exchange`](#post-apiv1authexchange-set-a-password-with-a-link) | Set a password with a setup, invite, or reset link |
+| [`POST /api/v1/auth/sign-out`](#post-apiv1authsign-out-sign-out) | End a session |
+| [`GET /api/v1/users`](#get-apiv1users-list-users) | List users |
+| [`POST /api/v1/users`](#post-apiv1users-create-a-user) | Create a user |
+| [`POST /api/v1/users/{id}/role`](#post-apiv1usersidrole-change-a-users-role) | Change a user's role |
+| [`POST /api/v1/users/{id}/invite`](#post-apiv1usersidinvite-issue-an-invite-link) | Issue an invite link |
+| [`POST /api/v1/users/{id}/reset`](#post-apiv1usersidreset-issue-a-reset-link) | Issue a reset link |
+| [`POST /api/v1/users/{id}/disable`](#post-apiv1usersiddisable-disable-a-user) | Disable a user |
+| [`GET /api/v1/service-accounts`](#get-apiv1service-accounts-list-service-accounts) | List service accounts |
+| [`POST /api/v1/service-accounts`](#post-apiv1service-accounts-create-a-service-account) | Create a service account |
+| [`POST /api/v1/service-accounts/{id}/role`](#post-apiv1service-accountsidrole-change-a-service-accounts-role) | Change a service account's role |
+| [`POST /api/v1/service-accounts/{id}/disable`](#post-apiv1service-accountsiddisable-disable-a-service-account) | Disable a service account |
+| [`GET /api/v1/service-accounts/{id}/tokens`](#get-apiv1service-accountsidtokens-list-api-tokens) | List API tokens |
+| [`POST /api/v1/service-accounts/{id}/tokens`](#post-apiv1service-accountsidtokens-issue-an-api-token) | Issue an API token |
+| [`POST /api/v1/service-accounts/{id}/tokens/{token_id}/revoke`](#post-apiv1service-accountsidtokenstoken_idrevoke-revoke-an-api-token) | Revoke an API token |
+
+The user, service account, and token routes require the `admin` role. While sign-in is off, a caller without a credential holds at most the `operator` role, so these routes need a credential then too.
+
+[`sortie admin`](/reference/cli/#admin) does the tasks of the user, service account, and token routes from the machine that runs Sortie.
+
+### Request bodies
+
+A route that takes a request body checks it in this order. Every other route ignores the body.
+
+| Order | Rule | Status | `code` |
+|---|---|---|---|
+| 1 | `Content-Type` is `application/json`. Parameters such as `charset` are ignored. | `415` | `unsupported_media_type` |
+| 2 | The body is not larger than 8 KiB. | `413` | `body_too_large` |
+| 3 | The body is one JSON object in UTF-8. Every value is a string, and every member is one that the route takes. | `400` | `invalid_body` |
+
+A required member that is missing counts as an empty string and gets the refusal of an empty value, such as `invalid_role` for `role`. An optional member that is present and empty is refused by its own rule, so a client leaves out a member it does not need.
+
+### Failed writes
+
+When Sortie cannot use its database while it serves one of these routes, it answers `503` with `authentication_unavailable`. For a `POST` request, the message then says that the request may or may not have taken effect. The list routes show the state of users, service accounts, and tokens.
+
+---
+
+## POST /api/v1/auth/sign-in: Sign in
+
+Requires no credential.
+
+Starts a session for a user and sets the session cookie. When the request carries the cookie of an open session, that session ends. The dashboard signs in with this route. A program uses an API token.
+
+```sh
+curl -c cookies -H 'Content-Type: application/json' \
+  -d @sign-in.json http://localhost:7678/api/v1/auth/sign-in
+```
+
+{{% http-api route="POST /api/v1/auth/sign-in" %}}
+
+### Field notes
+
+| Field | Description |
+|---|---|
+| `name` | The user name. Letter case does not distinguish names. |
+| `password` | The password. |
+
+A success has no body. Its `Set-Cookie` header holds the session cookie.
+
+### Status codes
+
+| Code | Error code | Meaning |
+|---|---|---|
+| `204 No Content` |  | The session is open. |
+| `401 Unauthorized` | `sign_in_refused` | The name and the password do not match, the user is disabled or has no password, or Sortie refuses every try for this user for a while after [several failures](/reference/authentication/#names-and-passwords). The answer does not say which. |
+| `503 Service Unavailable` | `sign_in_busy` | Too many sign-ins run at once. The try does not count as a failure. The header `Retry-After: 5` gives the seconds to wait. |
+
+---
+
+## POST /api/v1/auth/exchange: Set a password with a link
+
+Requires no credential.
+
+Spends a [setup, invite, or reset link](/reference/authentication/#setup-invite-and-reset-links), sets the password of its user, ends the earlier sessions of that user, and starts a session. A setup link creates the first administrator and turns sign-in on.
+
+```sh
+curl -c cookies -H 'Content-Type: application/json' \
+  -d @exchange.json http://localhost:7678/api/v1/auth/exchange
+```
+
+{{% http-api route="POST /api/v1/auth/exchange" %}}
+
+### Field notes
+
+| Field | Description |
+|---|---|
+| `token` | The part of the link after `#`. |
+| `name` | The name of the first administrator, 1 to 254 characters under the [rules for names](/reference/authentication/#names-and-passwords). A setup link needs it. An invite or reset link has a user already and refuses a name. |
+| `password` | The new password, [15 to 256 characters](/reference/authentication/#names-and-passwords). |
+
+A success has no body. Its `Set-Cookie` header holds the session cookie.
+
+Sortie checks the link first, then the name, then the password. An unused invite or reset link with an empty `password` therefore gets `invalid_password_length` with the name of its user in `user_name`, and the link still works.
+
+### Status codes
+
+| Code | Error code | Meaning |
+|---|---|---|
+| `204 No Content` |  | The password is set and the session is open. |
+| `400 Bad Request` | `invalid_body` | An invite or reset link came with a `name`, or the [body](#request-bodies) is malformed. The link still works. |
+| `400 Bad Request` | `invalid_user_name` | The `name` for a setup link is missing or breaks the rules. The link still works. |
+| `400 Bad Request` | `invalid_password_length` | The password is too short or too long. The link still works. |
+| `401 Unauthorized` | `link_not_valid` | The link was used, was replaced, or has expired. |
+| `409 Conflict` | `user_name_taken` | A user has the `name` already. The link still works. |
+| `500 Internal Server Error` | `session_not_started` | The password is set and the link is spent, but no session started. Signing in with the new password starts one. |
+| `503 Service Unavailable` | `sign_in_busy` | Too many sign-ins run at once. The link still works. The header `Retry-After: 5` gives the seconds to wait. |
+| `503 Service Unavailable` | `authentication_unavailable` | Sortie could not use its database. The password may or may not have been set. |
+
+---
+
+## POST /api/v1/auth/sign-out: Sign out
+
+Requires a credential, with any role or with none.
+
+Ends the session of the cookie that the request carries and clears the cookie. With an API token and no session cookie, the request succeeds and ends nothing.
+
+```sh
+curl -X POST -b cookies -c cookies \
+  -H 'Origin: http://localhost:7678' http://localhost:7678/api/v1/auth/sign-out
+```
+
+{{% http-api route="POST /api/v1/auth/sign-out" %}}
+
+### Field notes
+
+The example sends an `Origin` header, because a session cookie alone does not pass the [`origin_required` check](#how-a-request-is-checked). A browser sends the header itself.
+
+### Status codes
+
+| Code | Error code | Meaning |
+|---|---|---|
+| `204 No Content` |  | The session has ended. The body is empty. |
+
+---
+
+## GET /api/v1/users: List users
+
+Requires the [`admin` role](/reference/authentication/#roles).
+
+Returns every user, disabled ones included, ordered by name without regard to letter case.
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- http://localhost:7678/api/v1/users
+```
+
+{{% http-api route="GET /api/v1/users" %}}
+
+### Field notes
+
+| Field | Description |
+|---|---|
+| `id` | The ID that the other user routes take in the path. It does not change. |
+| `name` | The user name as it was written when the user was created. |
+| `role` | `viewer`, `operator`, or `admin`. `null` for a user who holds none. |
+| `disabled` | `true` once the user is disabled. |
+
+### Status codes
+
+| Code | Error code | Meaning |
+|---|---|---|
+| `200 OK` |  | Users returned. |
+
+---
+
+## POST /api/v1/users: Create a user
+
+Requires the [`admin` role](/reference/authentication/#roles).
+
+Creates a user with a role and without a password. The user sets one with an [invite link](#post-apiv1usersidinvite-issue-an-invite-link).
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- -H 'Content-Type: application/json' \
+    -d '{"name":"bob","role":"operator"}' http://localhost:7678/api/v1/users
+```
+
+{{% http-api route="POST /api/v1/users" %}}
+
+### Field notes
+
+Request body:
+
+| Field | Description |
+|---|---|
+| `name` | 1 to 254 characters under the [rules for names](/reference/authentication/#names-and-passwords). Letter case does not distinguish names, and a disabled user keeps its name. |
+| `role` | `viewer`, `operator`, or `admin`, in lowercase. |
+
+The response has the members of an entry of [`GET /api/v1/users`](#get-apiv1users-list-users).
+
+### Status codes
+
+| Code | Error code | Meaning |
+|---|---|---|
+| `201 Created` |  | The user exists. |
+| `400 Bad Request` | `invalid_user_name` | The `name` is missing or breaks the rules. |
+| `400 Bad Request` | `invalid_role` | The `role` is missing or is not a role. |
+| `409 Conflict` | `user_name_taken` | A user has this name, in any letter case. |
+
+---
+
+## POST /api/v1/users/{id}/role: Change a user's role
+
+Requires the [`admin` role](/reference/authentication/#roles).
+
+Gives the user another role, which applies from the next request of that user. `{id}` is the `id` of a user.
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- -H 'Content-Type: application/json' \
+    -d '{"role":"viewer"}' http://localhost:7678/api/v1/users/VCYRAWK3D7CCAMNNOO6OOFHA7I/role
+```
+
+{{% http-api route="POST /api/v1/users/{id}/role" %}}
+
+### Field notes
+
+| Field | Description |
+|---|---|
+| `role` | `viewer`, `operator`, or `admin`, in lowercase. |
+
+### Status codes
+
+| Code | Error code | Meaning |
+|---|---|---|
+| `204 No Content` |  | The user has the role. The body is empty. |
+| `400 Bad Request` | `invalid_role` | The `role` is missing or is not a role. |
+| `404 Not Found` | `user_not_found` | No user has the `id`. |
+| `409 Conflict` | `user_disabled` | The user is disabled. |
+| `409 Conflict` | `last_administrator` | The change would leave no administrator. |
+
+---
+
+## POST /api/v1/users/{id}/invite: Issue an invite link
+
+Requires the [`admin` role](/reference/authentication/#roles).
+
+Returns a link with which the user sets a password. The link works once and replaces the unused link of that user. Sortie does not send it. `{id}` is the `id` of a user.
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- -X POST http://localhost:7678/api/v1/users/VCYRAWK3D7CCAMNNOO6OOFHA7I/invite
+```
+
+{{% http-api route="POST /api/v1/users/{id}/invite" %}}
+
+### Field notes
+
+| Field | Description |
+|---|---|
+| `link` | The link, which ends in `/ui/invite#<token>`. With `server.public_url`, it starts with the scheme and host of that address. Without it, `link` is a path, to which the client adds the address people use. |
+| `expires_at` | When the link stops working, 24 hours after the request, in UTC. |
+
+### Status codes
+
+| Code | Error code | Meaning |
+|---|---|---|
+| `201 Created` |  | The link is issued. |
+| `404 Not Found` | `user_not_found` | No user has the `id`. |
+| `409 Conflict` | `user_disabled` | The user is disabled. |
+
+---
+
+## POST /api/v1/users/{id}/reset: Issue a reset link
+
+Requires the [`admin` role](/reference/authentication/#roles).
+
+Returns a link with which the user sets a new password. The old password and the open sessions work until the link is used. The link works once, also while failed sign-ins make the user wait, and replaces the unused link of that user. Sortie does not send it. `{id}` is the `id` of a user.
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- -X POST http://localhost:7678/api/v1/users/VCYRAWK3D7CCAMNNOO6OOFHA7I/reset
+```
+
+{{% http-api route="POST /api/v1/users/{id}/reset" %}}
+
+### Field notes
+
+| Field | Description |
+|---|---|
+| `link` | The link, which ends in `/ui/reset#<token>`. With `server.public_url`, it starts with the scheme and host of that address. Without it, `link` is a path, to which the client adds the address people use. |
+| `expires_at` | When the link stops working, 24 hours after the request, in UTC. |
+
+### Status codes
+
+| Code | Error code | Meaning |
+|---|---|---|
+| `201 Created` |  | The link is issued. |
+| `404 Not Found` | `user_not_found` | No user has the `id`. |
+| `409 Conflict` | `user_disabled` | The user is disabled. |
+
+---
+
+## POST /api/v1/users/{id}/disable: Disable a user
+
+Requires the [`admin` role](/reference/authentication/#roles).
+
+Disables the user for good and ends the sessions and the unused link of that user. No route enables a user again. Disabling a disabled user succeeds and changes nothing. `{id}` is the `id` of a user.
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- -X POST http://localhost:7678/api/v1/users/VCYRAWK3D7CCAMNNOO6OOFHA7I/disable
+```
+
+{{% http-api route="POST /api/v1/users/{id}/disable" %}}
+
+### Status codes
+
+| Code | Error code | Meaning |
+|---|---|---|
+| `204 No Content` |  | The user is disabled. The body is empty. |
+| `404 Not Found` | `user_not_found` | No user has the `id`. |
+| `409 Conflict` | `last_administrator` | The user is the only administrator. |
+
+---
+
+## GET /api/v1/service-accounts: List service accounts
+
+Requires the [`admin` role](/reference/authentication/#roles).
+
+Returns every service account, disabled ones included, ordered by name without regard to letter case.
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- http://localhost:7678/api/v1/service-accounts
+```
+
+{{% http-api route="GET /api/v1/service-accounts" %}}
+
+### Field notes
+
+| Field | Description |
+|---|---|
+| `id` | The ID that the other service account routes take in the path. It does not change. |
+| `name` | The name as it was written when the account was created. |
+| `role` | `viewer`, `operator`, or `admin`. `null` for an account that holds none. |
+| `disabled` | `true` once the account is disabled. |
+| `last_used_at` | The latest use of any token of the account, in UTC. Sortie records the use of a token at most once a minute. `null` until the first use. |
+
+### Status codes
+
+| Code | Error code | Meaning |
+|---|---|---|
+| `200 OK` |  | Service accounts returned. |
+
+---
+
+## POST /api/v1/service-accounts: Create a service account
+
+Requires the [`admin` role](/reference/authentication/#roles).
+
+Creates a service account with a role and without a token. The account calls Sortie with a token from [`POST /api/v1/service-accounts/{id}/tokens`](#post-apiv1service-accountsidtokens-issue-an-api-token).
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- -H 'Content-Type: application/json' \
+    -d '{"name":"dashboard-sync","role":"viewer"}' http://localhost:7678/api/v1/service-accounts
+```
+
+{{% http-api route="POST /api/v1/service-accounts" %}}
+
+### Field notes
+
+Request body:
+
+| Field | Description |
+|---|---|
+| `name` | 1 to 254 characters under the [rules for names](/reference/authentication/#names-and-passwords). Letter case does not distinguish names, and a disabled service account keeps its name. A user can have the same name. |
+| `role` | `viewer`, `operator`, or `admin`, in lowercase. |
+
+The response has the members of an entry of [`GET /api/v1/service-accounts`](#get-apiv1service-accounts-list-service-accounts).
+
+### Status codes
+
+| Code | Error code | Meaning |
+|---|---|---|
+| `201 Created` |  | The service account exists. |
+| `400 Bad Request` | `invalid_service_account_name` | The `name` is missing or breaks the rules. |
+| `400 Bad Request` | `invalid_role` | The `role` is missing or is not a role. |
+| `409 Conflict` | `service_account_name_taken` | A service account has this name, in any letter case. |
+
+---
+
+## POST /api/v1/service-accounts/{id}/role: Change a service account's role
+
+Requires the [`admin` role](/reference/authentication/#roles).
+
+Gives the account another role, which applies to its tokens from their next request. A token that was issued with a role of its own keeps that limit. `{id}` is the `id` of a service account.
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- -H 'Content-Type: application/json' \
+    -d '{"role":"operator"}' http://localhost:7678/api/v1/service-accounts/TXPPV3VH4VFZN5WDMA2OLIYIYF/role
+```
+
+{{% http-api route="POST /api/v1/service-accounts/{id}/role" %}}
+
+### Field notes
+
+| Field | Description |
+|---|---|
+| `role` | `viewer`, `operator`, or `admin`, in lowercase. |
+
+### Status codes
+
+| Code | Error code | Meaning |
+|---|---|---|
+| `204 No Content` |  | The account has the role. The body is empty. |
+| `400 Bad Request` | `invalid_role` | The `role` is missing or is not a role. |
+| `404 Not Found` | `service_account_not_found` | No service account has the `id`. |
+| `409 Conflict` | `service_account_disabled` | The service account is disabled. |
+| `409 Conflict` | `last_administrator` | The change would leave no administrator. |
+
+---
+
+## POST /api/v1/service-accounts/{id}/disable: Disable a service account
+
+Requires the [`admin` role](/reference/authentication/#roles).
+
+Disables the account for good and revokes its tokens. No route enables an account again. Disabling a disabled account succeeds and changes nothing. `{id}` is the `id` of a service account.
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- -X POST http://localhost:7678/api/v1/service-accounts/TXPPV3VH4VFZN5WDMA2OLIYIYF/disable
+```
+
+{{% http-api route="POST /api/v1/service-accounts/{id}/disable" %}}
+
+### Status codes
+
+| Code | Error code | Meaning |
+|---|---|---|
+| `204 No Content` |  | The account is disabled. The body is empty. |
+| `404 Not Found` | `service_account_not_found` | No service account has the `id`. |
+| `409 Conflict` | `last_administrator` | The account is the only administrator. |
+
+---
+
+## GET /api/v1/service-accounts/{id}/tokens: List API tokens
+
+Requires the [`admin` role](/reference/authentication/#roles).
+
+Returns every token of the account, revoked and expired ones included, ordered by name without regard to letter case. It does not return the tokens themselves. `{id}` is the `id` of a service account.
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- http://localhost:7678/api/v1/service-accounts/TXPPV3VH4VFZN5WDMA2OLIYIYF/tokens
+```
+
+{{% http-api route="GET /api/v1/service-accounts/{id}/tokens" %}}
+
+### Field notes
+
+| Field | Description |
+|---|---|
+| `id` | The ID of the token, which the revoke route takes in the path. It is not the token. |
+| `name` | The name given at issue. Tokens of one account can share a name. |
+| `role` | The most the token may do. A request gets the lower of this role and the role of the account. `null` when the token has no limit of its own. |
+| `expires_at` | When the token stops working, in UTC. `null` when it does not expire. |
+| `last_used_at` | The latest use, in UTC, recorded at most once a minute. `null` until the first use. |
+| `revoked_at` | When the token was revoked or its account disabled, in UTC. `null` while neither has happened. |
+
+### Status codes
+
+| Code | Error code | Meaning |
+|---|---|---|
+| `200 OK` |  | Tokens returned. |
+| `404 Not Found` | `service_account_not_found` | No service account has the `id`. |
+
+---
+
+## POST /api/v1/service-accounts/{id}/tokens: Issue an API token
+
+Requires the [`admin` role](/reference/authentication/#roles).
+
+Issues a token for the account. The response is the one place where Sortie shows the token. `{id}` is the `id` of a service account.
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- -H 'Content-Type: application/json' \
+    -d '{"name":"main","role":"viewer","expires_at":"2027-06-30T00:00:00Z"}' http://localhost:7678/api/v1/service-accounts/TXPPV3VH4VFZN5WDMA2OLIYIYF/tokens
+```
+
+{{% http-api route="POST /api/v1/service-accounts/{id}/tokens" %}}
+
+### Field notes
+
+Request body:
+
+| Field | Description |
+|---|---|
+| `name` | 1 to 254 characters under the [rules for names](/reference/authentication/#names-and-passwords). Tokens of one account can share a name. |
+| `role` | The most the token may do, `viewer`, `operator`, or `admin`. A role above that of the account is accepted and adds nothing. Without it, the token follows the role of the account. |
+| `expires_at` | An RFC 3339 time in the future, such as `2027-06-30T00:00:00Z`. Without it, the token does not expire. |
+
+The response has the members of an entry of [`GET /api/v1/service-accounts/{id}/tokens`](#get-apiv1service-accountsidtokens-list-api-tokens) and `token`, the token itself. [API tokens](/reference/authentication/#api-tokens) describes its format.
+
+```json
+{"id":"XUU3VNU6RBMNR7JCCD6AXQ7P5F","name":"main","role":"viewer","expires_at":"2027-06-30T00:00:00Z","last_used_at":null,"revoked_at":null,"token":"sortie_sa_<48 hexadecimal digits>"}
+```
+
+### Status codes
+
+| Code | Error code | Meaning |
+|---|---|---|
+| `201 Created` |  | The token is issued. |
+| `400 Bad Request` | `invalid_token_name` | The `name` is missing or breaks the rules. |
+| `400 Bad Request` | `invalid_role` | The `role` is present and is not a role. |
+| `400 Bad Request` | `invalid_expiry` | The `expires_at` is present and is not an RFC 3339 time in the future. |
+| `404 Not Found` | `service_account_not_found` | No service account has the `id`. |
+| `409 Conflict` | `service_account_disabled` | The service account is disabled. |
+
+---
+
+## POST /api/v1/service-accounts/{id}/tokens/{token_id}/revoke: Revoke an API token
+
+Requires the [`admin` role](/reference/authentication/#roles).
+
+Revokes the token, which Sortie refuses from the next request on. An open event stream of the token closes. Revoking a revoked token succeeds and changes nothing. `{id}` is the `id` of a service account, and `{token_id}` is the `id` of one of its tokens. The token itself does not belong in the path, because a proxy can log it.
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- -X POST http://localhost:7678/api/v1/service-accounts/TXPPV3VH4VFZN5WDMA2OLIYIYF/tokens/XUU3VNU6RBMNR7JCCD6AXQ7P5F/revoke
+```
+
+{{% http-api route="POST /api/v1/service-accounts/{id}/tokens/{token_id}/revoke" %}}
+
+### Status codes
+
+| Code | Error code | Meaning |
+|---|---|---|
+| `204 No Content` |  | The token is revoked. The body is empty. |
+| `404 Not Found` | `service_account_not_found` | No service account has the `id`. |
+| `404 Not Found` | `token_not_found` | The service account has no token with the `token_id`. |
 
 ---
 
 ## GET /livez: Liveness probe
+
+Requires no credential.
 
 Lightweight liveness check for container orchestrators. Returns `200` when the process is alive, `503` when draining.
 
@@ -1781,6 +2466,8 @@ curl http://localhost:7678/livez
 {{% http-api route="GET /livez" %}}
 
 ## GET /readyz: Readiness probe
+
+Requires no credential.
 
 Deep readiness check that validates database connectivity, preflight configuration, and workflow loading. Use this for Kubernetes readiness probes or load balancer health checks.
 
@@ -1811,12 +2498,21 @@ Each check is independent. `status` is `"pass"` only when every individual check
 
 {{% http-api part="other-routes" %}}
 
+## GET /favicon.ico: Browser icon
+
+Requires no credential.
+
+Returns the icon that browsers request by default, as `image/x-icon`.
+
 ## GET /metrics: Prometheus metrics
+
+Requires the [`viewer` role](/reference/authentication/#roles) while sign-in is on, and no credential while sign-in is off or with `server.metrics_anonymous: true`. [Who can read the metrics](/reference/prometheus-metrics/#who-can-read-the-metrics) has the details.
 
 Standard Prometheus text exposition format. Available on the same port as all other endpoints when the HTTP server is enabled.
 
 ```sh
-curl http://localhost:7678/metrics
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- http://localhost:7678/metrics
 ```
 
 Returns `text/plain` with Prometheus metric families. For the full metric catalog (names, labels, types, PromQL examples, and cardinality model), see [Prometheus metrics reference](/reference/prometheus-metrics/).
@@ -1836,13 +2532,24 @@ All JSON API errors use a consistent structure:
 }
 ```
 
+| Member | Description |
+|---|---|
+| `code` | A stable code for programs. A client that meets a code it does not know goes by the HTTP status. |
+| `message` | A sentence for people. Its text can change in any release. |
+| `setup` | Present on an `authentication_required` refusal while the installation has no administrator and waits for setup. `command` when `sortie admin` reaches this Sortie, and `file` when setup uses the token in the [setup file](/reference/authentication/#files-beside-the-database). |
+| `user_name` | Present when the [link exchange](#post-apiv1authexchange-set-a-password-with-a-link) refuses the password for an invite or reset link. The user the link belongs to. |
+
 ### Error codes
+
+The codes that can answer a request to any route are under [How a request is checked](#how-a-request-is-checked), and those of the sign-in, user, and token routes are in the table of each route. [HTTP API errors](/reference/errors/#http-api-errors) has the remedy for each code.
 
 | Code | HTTP Status | Meaning |
 |---|---|---|
 | `issue_not_found` | 404 | Neither the current state nor run history holds the requested issue identifier. |
 | `retry_not_found` | 404 | `POST /api/v1/retries/{identifier}/run` found no scheduled retry for the identifier. |
 | `reaction_not_found` | 404 | `POST /api/v1/reactions/{identifier}/{kind}/check` found no pending reaction of that kind for the identifier. |
+| `retry_not_saved` | 500 | `POST /api/v1/retries/{identifier}/run` could not save the request; nothing changed. |
+| `check_not_saved` | 500 | `POST /api/v1/reactions/{identifier}/{kind}/check` could not save the request; nothing changed. |
 | `retry_now_unavailable` | 503 | `POST /api/v1/retries/{identifier}/run` was not taken; nothing changed. |
 | `check_now_unavailable` | 503 | `POST /api/v1/reactions/{identifier}/{kind}/check` was not taken; nothing changed. |
 | `invalid_parameter` | 400 | `GET /api/v1/runs`, `GET /api/v1/runs/issues`, `GET /api/v1/stats`, `GET /api/v1/stats/span`, or `GET /api/v1/events` rejected a query parameter, or a misordered pair of bounds. The message names the parameter and the rule. |
@@ -1857,10 +2564,11 @@ All JSON API errors use a consistent structure:
 
 ## Method enforcement
 
-Every endpoint enforces its allowed HTTP method. Sending the wrong method returns `405 Method Not Allowed` with an `Allow` header indicating the correct method, and a JSON error envelope, not plain text.
+Every endpoint enforces its allowed HTTP method. A caller with the role that the route requires gets `405 Method Not Allowed` for any other method, with an `Allow` header that lists the allowed ones. The routes under `/api/v1/` answer with a JSON error envelope and take no `HEAD` request.
 
 ```sh
-curl -X DELETE http://localhost:7678/api/v1/state
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl -H @- -X DELETE http://localhost:7678/api/v1/state
 ```
 
 ```json
@@ -1872,9 +2580,11 @@ curl -X DELETE http://localhost:7678/api/v1/state
 }
 ```
 
-The response includes the header `Allow: GET` (or `Allow: POST` for the refresh, retry, reaction check, and acknowledge endpoints).
+The response includes the header `Allow: GET`. It is `Allow: POST` for a route that takes `POST`, and `Allow: GET, POST` for one that takes both.
 
-A state-changing request that is refused as [cross-origin](#cross-origin-requests) answers `403` before method enforcement applies.
+`/`, `/ui/`, `/favicon.ico`, `/livez`, `/readyz`, and `/metrics` answer with `Allow: GET, HEAD` and the plain text `Method Not Allowed`.
+
+The checks of the [caller](#how-a-request-is-checked) come first, so a caller that a route refuses gets `401` or `403` and not `405`.
 
 ## Endpoint summary
 

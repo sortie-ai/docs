@@ -37,7 +37,7 @@ The command needs **the same settings as the service**, so that it finds the sam
 With wrong settings the command can open another database that exists on the machine, and report success. The links it prints then don't work. Run `sortie admin user list` first and check that you see the names you expect. On an installation with no users, compare `db_path` in the Sortie log record `database path resolved` with the database your settings name.
 {{< /callout >}}
 
-Flags such as `--env-file` and `--role` go **before** the user name.
+Flags such as `--env-file` and `--role` go **before** the user name. The [`sortie admin` reference](/reference/cli/#admin) lists the flags of each command.
 
 The commands below are written as `sortie admin ...`. Add what your installation needs, as shown here for `user list`. Keep Sortie running while you use them, except [on Windows](#on-windows).
 

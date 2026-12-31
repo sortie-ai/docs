@@ -62,22 +62,36 @@ Replace `deploy` with your macOS username. The database file is created on first
 
 ### Configure environment variables
 
-Sortie and its agent subprocesses inherit the process environment. API keys and tracker credentials belong in a dedicated env file that the plist loads at startup.
+The agent takes its API key from the process environment, and every `$VAR` reference in your workflow file resolves from it too. launchd does not load variables from a file, so the plist in the next step starts Sortie through a one-line shell command that does.
 
-You can inline secrets directly in the service plist (shown in the next section), or keep them in a separate `.env` file and pass it to Sortie with the `--env-file` flag. Either way, protect the file with `chmod 600` so only your user can read it.
+Create the env file. It holds secrets, so make it readable by your user only before you write to it:
 
-For the `--env-file` approach, create `~/.config/sortie/.env`:
+```bash
+touch ~/.config/sortie/.env
+chmod 600 ~/.config/sortie/.env
+```
+
+Add your credentials and a `PATH`:
 
 ```bash
 # ~/.config/sortie/.env
-ANTHROPIC_API_KEY=sk-ant-api03-abc123...
-SORTIE_JIRA_ENDPOINT=https://mycompany.atlassian.net
-SORTIE_JIRA_API_KEY=deploy-bot@mycompany.com:xyztoken123
+ANTHROPIC_API_KEY='sk-ant-api03-abc123...'
+SORTIE_JIRA_ENDPOINT='https://mycompany.atlassian.net'
+SORTIE_JIRA_API_KEY='deploy-bot@mycompany.com:xyztoken123'
+PATH='/Users/deploy/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'
 ```
 
+Put every value in single quotes. The shell reads this file, and without quotes it interprets characters such as `$`, `&`, and spaces.
+
+A launchd service does not read your shell profile, so it does not get the `PATH` of your terminal. Sortie looks up the agent command in the `PATH` you set here, and the agent and your hooks look up tools such as `git` and `node` in it. To find the directories you need, run this in a terminal with the tools your agent uses:
+
 ```bash
-chmod 600 ~/.config/sortie/.env
+which claude git node
 ```
+
+The `PATH` value must contain the directory of each result. Write full paths, because `~` and `$HOME` do not expand inside single quotes.
+
+Do not pass the file to the service with `--env-file` instead. That flag supplies only `SORTIE_*` [configuration overrides](/reference/environment/#configuration-overrides). The agent does not receive `ANTHROPIC_API_KEY` from it, and `$SORTIE_JIRA_API_KEY` in the workflow file stays empty.
 
 ### Write the plist (user agent)
 
@@ -94,9 +108,11 @@ Create `~/Library/LaunchAgents/com.sortie-ai.sortie.plist`:
 
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/local/bin/sortie</string>
-    <string>--env-file</string>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>set -ae; . "$0"; exec "$@"</string>
     <string>/Users/deploy/.config/sortie/.env</string>
+    <string>/usr/local/bin/sortie</string>
     <string>/Users/deploy/.config/sortie/WORKFLOW.md</string>
   </array>
 
@@ -131,6 +147,8 @@ Replace `deploy` with your macOS username throughout.
 
 A few things worth noting about this configuration:
 
+**`ProgramArguments`**: The shell exports every variable in the env file, then replaces itself with Sortie, so launchd manages the Sortie process directly. If the file is missing or the shell cannot run a line in it, the service exits before Sortie starts and the reason is in `sortie.stderr.log`. Sortie flags go on their own lines between `/usr/local/bin/sortie` and the workflow path.
+
 **`RunAtLoad`**: Starts Sortie when the plist is loaded (at login or manually). Without this, launchd waits for an incoming connection or other trigger before launching the process.
 
 **`KeepAlive` with `SuccessfulExit` false**: Restarts Sortie whenever it exits with a non-zero status. A clean `launchctl bootout` sends SIGTERM, which Sortie handles gracefully. That does not trigger a restart. If Sortie crashes, launchd brings it back.
@@ -139,9 +157,7 @@ A few things worth noting about this configuration:
 
 **`ProcessType` Background**: Tells macOS this is a background service, not a user-facing app. The system applies appropriate CPU and I/O scheduling.
 
-**`StandardOutPath` and `StandardErrorPath`**: Sortie logs structured `key=value` output to stderr by default. launchd writes both streams to log files under your data directory. Unlike journald on Linux, macOS doesn't manage rotation for you. See the log rotation section below. For JSON-formatted logs, add `--log-format json` to the `ProgramArguments` array.
-
-If you prefer to inline secrets directly, replace the `--env-file` argument with an `EnvironmentVariables` dictionary in the plist and protect the plist with `chmod 600`.
+**`StandardOutPath` and `StandardErrorPath`**: Sortie logs structured `key=value` output to stderr by default. launchd writes both streams to log files under your data directory. Unlike journald on Linux, macOS doesn't manage rotation for you. See the log rotation section below. For JSON-formatted logs, add `--log-format` and `json` to the `ProgramArguments` array as two strings.
 
 ### Load and start the service
 
@@ -165,7 +181,7 @@ To stop the service:
 launchctl bootout gui/$(id -u)/com.sortie-ai.sortie
 ```
 
-To reload after editing the plist (stop + start in one step):
+To reload after editing the plist or the env file (stop + start in one step):
 
 ```bash
 launchctl bootout gui/$(id -u)/com.sortie-ai.sortie 2>/dev/null; \
@@ -201,7 +217,7 @@ EOF
 
 This keeps 5 rotated copies, each up to 10 MB, compressed with bzip2. macOS runs `newsyslog` roughly every 30 minutes via its own launchd job (`com.apple.newsyslog`).
 
-For debugging, add `--log-level debug` to the `ProgramArguments` in the plist, then reload the service.
+For debugging, add `--log-level` and `debug` to the `ProgramArguments` in the plist as two strings, then reload the service.
 
 {{% /steps %}}
 
@@ -220,12 +236,14 @@ sudo dscl . -create /Users/sortie
 sudo dscl . -create /Users/sortie UserShell /usr/bin/false
 sudo dscl . -create /Users/sortie UniqueID 499
 sudo dscl . -create /Users/sortie PrimaryGroupID 20
-sudo dscl . -create /Users/sortie NFSHomeDirectory /var/empty
+sudo dscl . -create /Users/sortie NFSHomeDirectory /var/lib/sortie
 sudo dscl . -create /Users/sortie RealName "Sortie Service"
 sudo dscl . -create /Users/sortie IsHidden 1
 ```
 
-Store state in a system-level directory:
+The account's home is Sortie's state directory because agent CLIs write to their home. Claude Code, for example, keeps its settings and session history in `~/.claude`.
+
+Create the config and state directories:
 
 ```bash
 sudo mkdir -p /usr/local/etc/sortie
@@ -233,13 +251,82 @@ sudo mkdir -p /var/lib/sortie/workspaces
 sudo chown -R sortie:staff /var/lib/sortie
 ```
 
-The plist adds two keys that the user agent version doesn't need:
+Copy your workflow file, and set `workspace.root` to `/var/lib/sortie/workspaces` and `db_path` to `/var/lib/sortie/sortie.db` in the copy:
+
+```bash
+sudo cp ~/my-project/WORKFLOW.md /usr/local/etc/sortie/WORKFLOW.md
+```
+
+Create the env file for the service account:
+
+```bash
+sudo touch /usr/local/etc/sortie/env
+sudo chmod 600 /usr/local/etc/sortie/env
+sudo chown sortie:staff /usr/local/etc/sortie/env
+```
+
+The shell that reads the file runs as `sortie`, so that account must own it. With `sudo` and your editor, add the same credentials as in the [user agent's env file](#configure-environment-variables), and these two lines:
+
+```bash
+# /usr/local/etc/sortie/env
+HOME='/var/lib/sortie'
+PATH='/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'
+```
+
+Install the agent and its tools where the `sortie` account can run them, for example with Homebrew. The native Claude Code installer puts `claude` in `~/.local/bin` of the user who runs it, so do not rely on a copy in your own home directory.
+
+Create `/Library/LaunchDaemons/com.sortie-ai.sortie.plist`:
 
 ```xml
-<key>UserName</key>
-<string>sortie</string>
-<key>GroupName</key>
-<string>staff</string>
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.sortie-ai.sortie</string>
+
+  <key>UserName</key>
+  <string>sortie</string>
+
+  <key>GroupName</key>
+  <string>staff</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>set -ae; . "$0"; exec "$@"</string>
+    <string>/usr/local/etc/sortie/env</string>
+    <string>/usr/local/bin/sortie</string>
+    <string>/usr/local/etc/sortie/WORKFLOW.md</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <key>WorkingDirectory</key>
+  <string>/var/lib/sortie</string>
+
+  <key>StandardOutPath</key>
+  <string>/var/lib/sortie/sortie.stdout.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>/var/lib/sortie/sortie.stderr.log</string>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>
 ```
 
 Load and manage with the `system` domain:
@@ -261,7 +348,7 @@ com.sortie-ai.sortie-billing.plist   → ~/.config/sortie/billing/WORKFLOW.md
 com.sortie-ai.sortie-platform.plist  → ~/.config/sortie/platform/WORKFLOW.md
 ```
 
-Each service needs its own `db_path`, `workspace.root`, port, and log file paths. The plists are identical in structure, differing only in `ProgramArguments`, `EnvironmentVariables`, and output paths.
+Each service needs its own `db_path`, `workspace.root`, port, and log file paths. The plists are identical in structure, differing only in `Label`, `ProgramArguments`, and output paths. Keep a separate `.env` next to each workflow file and name it in that service's `ProgramArguments`. In a shared file, a variable such as `SORTIE_DB_PATH` would apply to every service.
 
 See [How to run multiple workflows](/guides/run-multiple-workflows/) for the full isolation rules and a worked example.
 
@@ -301,7 +388,7 @@ A production-ready Sortie deployment running as a launchd service on macOS with:
 
 - A property list that starts Sortie at login and restarts on failure
 - Workflow config in `~/.config/sortie/`, state and workspaces in `~/.local/share/sortie/`
-- Environment variables for API keys, protected by filesystem permissions
+- API keys in an env file that only the service's account can read, exported to Sortie and its agents
 - Structured log output to disk with `newsyslog` rotation
 - A clear upgrade path that preserves all state across restarts
 

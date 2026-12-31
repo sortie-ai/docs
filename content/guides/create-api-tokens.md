@@ -67,6 +67,8 @@ Two flags limit the token:
 
 Sortie refuses an empty value for either flag, so an unset variable in your script doesn't produce an unlimited token.
 
+For the format of a token, which a secret scanner can match, and the rules for its role and expiry, see [API tokens](/reference/authentication/#api-tokens).
+
 ### Hand the token to the program
 
 Move the file to where the program runs, and make it readable only by the account that the program runs as. For a CI job, paste the token into the secret store of the CI system and delete the file. For Prometheus, use the file as shown in [Add Sortie as a Prometheus scrape target](/guides/monitor-with-prometheus/#add-sortie-as-a-prometheus-scrape-target).
@@ -108,7 +110,7 @@ A refusal carries a JSON body with a `code` and a `message`. Have the program lo
 | `403` `insecure_transport` | The token came over plain HTTP. | Stop. Use HTTPS, and [replace the token](#if-a-token-leaks) if it crossed a network. |
 | `503` `authentication_unavailable` | Sortie can't read its database at the moment. The token may be fine. | Wait 1 to 30 seconds and try again. |
 
-Vary the wait at random, so that several clients don't return at the same moment. For causes on the server side, see [Sortie answers 401, 403, or 503](/guides/troubleshoot-common-failures/#sortie-answers-401-403-or-503).
+Vary the wait at random, so that several clients don't return at the same moment. For causes on the server side, see [Sortie answers 401, 403, or 503](/guides/troubleshoot-common-failures/#sortie-answers-401-403-or-503). If a request has more than one fault, [the order of the checks](/reference/http-api/#how-a-request-is-checked) decides which code it gets.
 
 ### Change what a program may do
 
@@ -122,7 +124,7 @@ The new role applies from the next request, with the same token. If the token wa
 
 `GET /api/v1/events` takes the same header. A `viewer` token is enough.
 
-Sortie checks the token of an open stream every 15 seconds, and at once when you revoke it. When access has ended or can't be checked, Sortie closes the stream without an error in it. It also closes streams when it shuts down. The client learns the reason from the answer when it connects again.
+Sortie checks the token of an open stream every 15 seconds, and at once when you revoke it. When access has ended or can't be checked, Sortie closes the stream without an error in it. It also closes streams when it shuts down. The client learns the reason from the answer when it connects again. For what else triggers a check, see [access of an open stream](/reference/http-api/#access-of-an-open-stream).
 
 This Python client needs no packages. It fetches the state on every change, stops on `401` and `403`, and connects again after 1 to 30 seconds in the other cases:
 

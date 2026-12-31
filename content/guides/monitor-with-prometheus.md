@@ -120,7 +120,7 @@ The first two return data right after the first scrape. The others stay empty un
 
 ## Scrape without a token
 
-Anyone who can reach the port can then read the metrics. They include model names, token use, agent tool names, dispatch rule names, SSH worker host names, and the first 64 characters of each self-review verification command. If that is too much for your network, use a token.
+Anyone who can reach the port can then read the metrics. They include model names, token use, agent tool names, dispatch rule names, SSH worker host names, and the first 64 characters of each self-review verification command. If that is too much for your network, use a token. For how Sortie answers a scrape in each state of sign-in, see [who can read the metrics](/reference/prometheus-metrics/#who-can-read-the-metrics).
 
 By default Sortie listens on `127.0.0.1`. For a Prometheus on another machine, start Sortie with `--host 0.0.0.0` or set `server.host`, after you have gone through [Before you open the port](/guides/open-sortie-to-other-machines/#before-you-open-the-port).
 

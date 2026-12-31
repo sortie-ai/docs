@@ -1,11 +1,11 @@
 ---
 title: Reference
 linkTitle: Reference
-description: "Reference for every Sortie CLI flag, WORKFLOW.md field, environment variable, HTTP endpoint, Prometheus metric, and agent or tracker adapter."
+description: "Reference for every Sortie CLI flag, WORKFLOW.md field, environment variable, HTTP endpoint, Prometheus metric, and agent or tracker adapter, and for roles, sign-in, and API tokens."
 weight: 4
 ---
 
-Comprehensive reference for every CLI flag, configuration field, API endpoint, and adapter.
+Comprehensive reference for every CLI flag, configuration field, API endpoint, and adapter, and for roles, sign-in, and API tokens.
 
 ## Core
 
@@ -14,6 +14,7 @@ Comprehensive reference for every CLI flag, configuration field, API endpoint, a
   {{< card link="workflow-config" title="Workflow File" subtitle="Every WORKFLOW.md configuration field." >}}
   {{< card link="notification-templates" title="Notification Templates" subtitle="Syntax, functions, and per-event values for replacing the text of chat messages and tracker comments." >}}
   {{< card link="environment" title="Environment Variables" subtitle="Every variable Sortie reads, injects, or filters." >}}
+  {{< card link="authentication" title="Authentication" subtitle="Roles, access without a credential, passwords, sessions, links, and API tokens." >}}
   {{< card link="http-api" title="HTTP API" subtitle="JSON endpoints, request/response schemas." >}}
   {{< card link="dashboard" title="Dashboard" subtitle="The web dashboard: screens, attention items, actions, live updates, and keyboard shortcuts." >}}
   {{< card link="prometheus-metrics" title="Prometheus Metrics" subtitle="Gauges, counters, and histograms." >}}

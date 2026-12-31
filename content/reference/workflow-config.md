@@ -171,8 +171,10 @@ claude-code:
 
 # --- Server -----------------------------------------------------------
 server:
-  port: 9090                          # HTTP observability server (default: 7678, 0 to disable)
-  host: "0.0.0.0"                     # Bind address (default: 127.0.0.1)
+  port: 9090                          # Dashboard, API, and metrics (default: 7678, 0 to disable)
+  host: "127.0.0.1"                   # Bind address, an IP address (default: 127.0.0.1)
+  public_url: https://sortie.example.com  # Address people open; setup, invite, and reset links start with it
+  trusted_proxies: ["127.0.0.1"]      # HTTPS proxy whose X-Forwarded-Proto is believed
 
 # --- Logging ----------------------------------------------------------
 logging:
@@ -188,7 +190,7 @@ token_rates:
     cache_write_per_mtok: 3.75        # USD per million cache-write tokens
 
 # --- Database ---------------------------------------------------------
-db_path: .sortie.db                   # SQLite file (relative to WORKFLOW.md)
+db_path: .sortie.db                   # SQLite file beside WORKFLOW.md; one running Sortie per database
 ---
 
 You are a senior engineer working on {{ .issue.identifier }}.
@@ -548,8 +550,8 @@ For the practical walkthrough, see [how to set up workspace hooks: start a servi
 
 Hook subprocesses do not inherit the full parent process environment. They receive:
 
-- A POSIX allowlist: `PATH`, `HOME`, `SHELL`, `TMPDIR`, `USER`, `LOGNAME`, `TERM`, `LANG`, `LC_ALL`, `SSH_AUTH_SOCK`.
-- All parent environment variables prefixed with `SORTIE_`.
+- On Linux and macOS, this allowlist: `PATH`, `HOME`, `SHELL`, `TMPDIR`, `USER`, `LOGNAME`, `TERM`, `LANG`, `LC_ALL`, `SSH_AUTH_SOCK`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`. Windows has [its own list](/reference/environment/#inherited-variables).
+- Parent environment variables prefixed with `SORTIE_`, except [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables), which Sortie removes from its environment at start.
 - The orchestrator-injected variables listed above.
 
 All other parent variables are stripped. Secrets such as `JIRA_API_TOKEN` or `AWS_ACCESS_KEY_ID` are not available unless exposed under a `SORTIE_` prefix in the parent environment.
@@ -1643,16 +1645,44 @@ SQLite database file path.
 
 | Field     | Type | Default      | Description                                                                                         |
 | --------- | ---- | ------------ | --------------------------------------------------------------------------------------------------- |
-| `db_path` | path | `.sortie.db` | Path to the SQLite database. Relative paths resolve against the directory containing `WORKFLOW.md`. |
+| `db_path` | path | `.sortie.db` | Path to the SQLite database. A relative path, the default included, resolves against the directory containing `WORKFLOW.md`, not the directory Sortie is started from. |
 
-Supports `~` home directory expansion and `$VAR` environment expansion. An explicit empty string (`db_path: ""`) is equivalent to omitting the field. Non-string values produce a configuration error.
+Supports `~` home directory expansion and `$VAR` environment expansion. A `~` that comes from a variable is not expanded. An explicit empty string (`db_path: ""`) or `null` is equivalent to omitting the field. A value that is not a string, and a `$VAR` reference that resolves to an empty string, produce a configuration error. [`SORTIE_DB_PATH`](/reference/environment/#top-level-variables) overrides the field.
+
+Sortie creates the file when it is missing, but not its directory. A path in a directory that does not exist stops the start with `failed to open database`.
 
 > [!WARNING]
-> Changing `db_path` requires a restart. The new path opens a fresh database. Retry queues and run history from the old file are not migrated automatically.
+> Changing `db_path` requires a restart. If the new path holds no file, Sortie starts with an empty database. Retry queues, run history, users, and API tokens stay in the old file, and the new database counts as a [new installation](/reference/authentication/#callers-without-a-credential).
 
 ```yaml
 db_path: /var/lib/sortie/state.db
 ```
+
+### One running Sortie per database
+
+One Sortie runs on a database at a time. A second start on the same file, `--once` included, waits up to 5 seconds for the first to end, then exits with code `1`. A symbolic link to the file counts as the same database. Two workflow files in one directory share the default `.sortie.db`, so running both at once requires a different `db_path` in one of them.
+
+`sortie stats`, `sortie validate`, and `--dry-run` also work while Sortie runs. See [One Sortie per database](/reference/state-machine/#one-sortie-per-database) for the lock and [startup and configuration errors](/reference/errors/#startup-and-configuration-errors) for the message of the refused start.
+
+### File mode and access
+
+On Linux and macOS, Sortie creates a new database file with mode `0600`, so only the account that runs Sortie can read it. An existing file keeps its mode. When that mode lets every local account read the file, each start logs a warning that lists the files:
+
+```text
+level=WARN msg="database file mode lets other local accounts read it; restrict it with chmod 600 unless another account runs sortie stats" files="[/srv/sortie/.sortie.db /srv/sortie/.sortie.db-wal /srv/sortie/.sortie.db-shm]"
+```
+
+A file that only its group can read, such as one with mode `0640`, draws no warning.
+
+[`sortie stats`](/reference/cli/#stats) reads the database file directly, so the file mode decides who can run it. With mode `0600`, that is the account that runs Sortie. Another account needs read access to the database and its `-wal` and `-shm` files. While Sortie is stopped, that account also needs write access to the directory, because SQLite creates those two files there.
+
+### Files beside the database
+
+| File | Content |
+| --- | --- |
+| `<database>-wal`, `<database>-shm` | SQLite working files with the mode of the database. The `-wal` file can hold changes that the database file does not have yet, so it belongs with the database in a move or a copy. |
+| `.sortie/` | The lock and the files for setup and `sortie admin`, readable only by the account that owns them. See [Files beside the database](/reference/authentication/#files-beside-the-database). |
+| `<database>.price-table-shared.json`, `<database>.price-table-operator.json` | Downloaded price tables. See [Runtime download](#runtime-download). |
 
 ---
 
@@ -1794,27 +1824,136 @@ file:
 
 ## Extensions
 
-Unknown top-level keys are collected into an extensions map for forward compatibility. The orchestrator does not validate extension fields at runtime; each consumer defines its own schema. However, [`sortie validate`](/reference/cli/#validate) emits advisory warnings for unknown top-level keys that are not recognized extensions or adapter pass-through blocks, catching typos before deployment.
+Unknown top-level keys are collected into an extensions map for forward compatibility. Each consumer defines its own schema and checks its own values. [`sortie validate`](/reference/cli/#validate) emits advisory warnings for unknown top-level keys that are not recognized extensions or adapter pass-through blocks, catching typos before deployment.
 
 ### `server`
 
-Embedded HTTP observability server. Exposes a JSON API, web dashboard, health probes, and Prometheus metrics on a single port. See the [HTTP API reference](/reference/http-api/) for endpoint details and the [Prometheus metrics reference](/reference/prometheus-metrics/) for metric definitions.
+Embedded HTTP server. Serves the web dashboard, a JSON API that reads state and accepts actions, health probes, and Prometheus metrics on a single port. The [authentication reference](/reference/authentication/) states who may use them. See the [HTTP API reference](/reference/http-api/) for endpoint details and the [Prometheus metrics reference](/reference/prometheus-metrics/) for metric definitions.
 
-| Field  | Type        | Default     | Description                                                                      |
-| ------ | ----------- | ----------- | -------------------------------------------------------------------------------- |
-| `port` | integer     | `7678`      | TCP port for the HTTP server. `0` disables the server.                           |
-| `host` | string (IP) | `127.0.0.1` | Bind address. Must be a parseable IP address. DNS hostnames are not accepted.    |
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `port` | integer | `7678` | TCP port for the HTTP server, from `0` to `65535`. `0` disables the server. |
+| `host` | string (IP) | `127.0.0.1` | Bind address. Must be a parseable IP address. DNS hostnames are not accepted. See [`host` beyond loopback](#host-beyond-loopback). |
+| `trust_network` | boolean | `false` | Serves callers without a credential as `operator` while sign-in is off. See [`trust_network`](#trust_network). |
+| `allowed_hosts` | list of strings | _(not set)_ | Host names under which Sortie serves callers without a credential. See [`allowed_hosts`](#allowed_hosts). |
+| `public_url` | string (URL) | _(none)_ | Address people use to reach Sortie. See [`public_url`](#public_url). |
+| `trusted_proxies` | list of IP addresses or CIDR ranges | _(empty)_ | Proxies that Sortie believes about HTTPS. See [`trusted_proxies`](#trusted_proxies). |
+| `tls.cert_file` | path | _(none)_ | Certificate for HTTPS from Sortie itself. Requires `tls.key_file`. See [`tls`](#tls). |
+| `tls.key_file` | path | _(none)_ | Private key of the certificate. Requires `tls.cert_file`. |
+| `allow_insecure_transport` | boolean | `false` | Accepts passwords, sessions, and API tokens over plain HTTP. See [`allow_insecure_transport`](#allow_insecure_transport). |
+| `metrics_anonymous` | boolean | `false` | Serves `/metrics` without a credential, also with sign-in on. See [`metrics_anonymous`](#metrics_anonymous). |
 
-The CLI `--port` flag takes precedence over `server.port`, and `--host` takes precedence over `server.host`. Both require a restart to change.
+The CLI `--port` flag takes precedence over `server.port`, and `--host` takes precedence over `server.host`. The other keys have no flag, and no `SORTIE_*` variable overrides a key of this section.
+
+Every key requires a restart to change. A renewed certificate behind the same paths does not.
 
 > [!NOTE]
 > The HTTP server starts by default on `127.0.0.1:7678` with no configuration required. Pass `--port 0` to disable it. When disabled, the orchestrator uses a no-op metrics implementation with zero overhead.
 
+An HTTPS proxy on the same machine:
+
 ```yaml
 server:
   port: 9090
-  host: "0.0.0.0"
+  public_url: https://sortie.example.com
+  trusted_proxies: ["127.0.0.1"]
 ```
+
+#### `host` beyond loopback
+
+With `host: "0.0.0.0"` or another address that is not loopback, other machines can reach the port. At a plain HTTP address such as `http://192.168.1.5:7678`, Sortie refuses every password, session, and API token with `403` and the code `insecure_transport`. [`tls`](#tls), a proxy in [`trusted_proxies`](#trusted_proxies), or [`allow_insecure_transport`](#allow_insecure_transport) changes that. See [Credentials and HTTPS](/reference/authentication/#credentials-and-https) for the full rule and [how to open Sortie to other machines](/guides/open-sortie-to-other-machines/) for the setup.
+
+While sign-in is off and Sortie serves callers without a credential, a non-loopback address makes each start log a warning and the dashboard show the [exposure banner](/reference/dashboard/#exposure-banner). A host name other than `localhost` in `allowed_hosts` or `public_url` has the same effect.
+
+#### `trust_network`
+
+`true` serves callers without a credential with the role `operator` while sign-in is off. Without it, a new installation refuses them, and an installation upgraded from a version without sign-in serves them. The key has no effect while sign-in is on. See [Callers without a credential](/reference/authentication/#callers-without-a-credential).
+
+#### `allowed_hosts`
+
+The list applies to callers that Sortie would serve without a credential. Such a caller under any other name gets `403` with the code `host_not_allowed`. Sortie accepts `localhost`, IP addresses, and the host name in `public_url` without an entry. A request with a valid session or API token is served under any name.
+
+On an installation upgraded from a version without sign-in, every name is accepted while sign-in is off and this key is not set. An empty list counts as set. `public_url` alone does not close the other names there.
+
+An entry is a host name without scheme, port, or path, of at most 253 characters. It consists of ASCII letters, digits, `-`, and `_` in parts separated by dots. Letter case and one trailing dot are ignored. A wildcard such as `*.example.com` is refused. See [Host names](/reference/authentication/#host-names) for the requests the rule covers.
+
+```yaml
+server:
+  allowed_hosts: ["sortie.internal", "build-box"]
+```
+
+#### `public_url`
+
+An absolute `http` or `https` URL. Sortie uses its scheme, host, and port, and drops a path, a query, and user information. The key has these effects:
+
+- Setup, invite, and reset links start with it. Without it, a setup link carries the listen address, and an invite or reset link is a path alone.
+- Its host name is accepted like an entry in `allowed_hosts`.
+
+It does not change the listen address and does not turn HTTPS on.
+
+#### `trusted_proxies`
+
+Each entry is an IP address or a CIDR range, such as `10.42.0.0/16`. When a request comes from a listed address, Sortie believes its `X-Forwarded-Proto` and `Forwarded` headers about whether the client used HTTPS. It ignores these headers from any other address. A listed address gets no role and no access.
+
+A host name, a port, and an IPv6 zone are refused. In a range, the bits after the prefix are dropped, so `10.42.1.7/16` equals `10.42.0.0/16`. YAML requires quotes around an IPv6 entry in a bracketed list, as in `["::1"]`.
+
+#### `tls`
+
+`cert_file` and `key_file` name PEM files, and both must be set. The port then speaks HTTPS only, and a plain HTTP request gets `400`. Each path supports `~` and `$VAR`, and a relative path resolves against the directory containing `WORKFLOW.md`.
+
+```yaml
+server:
+  host: "0.0.0.0"
+  public_url: https://sortie.example.com:7678
+  tls:
+    cert_file: /etc/sortie/tls/fullchain.pem
+    key_file: /etc/sortie/tls/privkey.pem
+```
+
+Sortie reads both files at the start and once a minute after it, so it serves a renewed certificate without a restart. When the new files cannot be loaded, it keeps serving the previous certificate and logs `failed to load the TLS certificate`. When the files cannot be loaded at the start, Sortie starts and logs the same message, and every HTTPS connection fails until they load.
+
+#### `allow_insecure_transport`
+
+`true` accepts passwords, sessions, and API tokens over plain HTTP under any address, so anyone on the network path can read them. Sign-in and roles still apply. While it is on, the `http server listening` log line contains `allow_insecure_transport=true`.
+
+#### `metrics_anonymous`
+
+`true` serves `/metrics` to callers without a credential, with sign-in on or off. The request has to use a host name that Sortie accepts, as described under [`allowed_hosts`](#allowed_hosts). A request without a token under any other name gets `403` with the code `host_not_allowed`. Sortie does not read an API token in a request that this key serves. The key opens no other route. See [Who can read the metrics](/reference/prometheus-metrics/#who-can-read-the-metrics).
+
+#### Refused values
+
+String values and list entries in this section expand `$VAR` references. A boolean must be an unquoted `true` or `false`. An expanded variable is a string, so a boolean key and `port` refuse a `$VAR` reference. For every key except `port` and `host`, `null` equals leaving the key out.
+
+The start ends with exit code `1` on these values:
+
+| Key | Refused | Message |
+| --- | --- | --- |
+| `port` | A quoted number, a `$VAR` reference, `null` | `invalid server.port value: unsupported type string, must be an integer` |
+| `port` | A fraction | `invalid server.port value 9.5: must be an integer` |
+| `port` | A number outside the range | `invalid server.port value 70000: must be between 0 and 65535` |
+| `host` | A name, an empty string | `invalid server.host value "localhost": not a valid IP address` |
+| `host` | `null`, a number | `invalid server.host value: unsupported type int, must be a string` |
+| `trust_network`, `allow_insecure_transport`, `metrics_anonymous` | `"true"`, `yes`, `1`, a `$VAR` reference | `server.trust_network: expected boolean, got string` |
+| `allowed_hosts`, `trusted_proxies` | A single value instead of a list | `server.allowed_hosts: expected list, got string` |
+| `allowed_hosts` | An entry with a scheme, port, path, or wildcard, or an empty one | `server.allowed_hosts[0]: expected a host name without scheme, port, or path` |
+| `public_url` | An address without `http://` or `https://`, an empty string | `server.public_url: expected an absolute http or https URL with a host` |
+| `trusted_proxies` | A host name, an address with a port or a zone, an empty entry | `server.trusted_proxies[0]: expected an IP address or a CIDR range without a zone` |
+| `tls` | A value that is not a map | `server.tls: expected map, got string` |
+| `tls.cert_file`, `tls.key_file` | One without the other | `server.tls.key_file: must be set together with server.tls.cert_file` |
+| `tls.cert_file`, `tls.key_file` | An empty string, a `$VAR` reference to an unset variable | `server.tls.cert_file: expected a file path, got an empty string` |
+
+The key, the list index, and the type in a message follow the value that was refused. With `--port` or `--host` given, the start does not check the key that the flag replaces.
+
+#### What `sortie validate` checks
+
+[`sortie validate`](/reference/cli/#validate) reports the refused values in the table as errors, apart from those of `port` and `host`. It also warns about a `$VAR` reference to a variable that is unset or empty. It does not report:
+
+- A misspelled key, such as `trust_netwrok` in `server` or `cert_fil` in `server.tls`. The start ignores such a key without a log message.
+- A wrong value of `port` or `host`. The start and `--dry-run` refuse it.
+- A `server` section that is not a map. The start then uses the defaults.
+- A certificate or key file that is missing, unreadable, or does not match. The command does not open these files.
+
+A reload applies the same checks. A value that `sortie validate` reports as an error rejects the whole reload, and the previous configuration stays active. A wrong `port` or `host` does not, and stops the next start.
 
 ### `logging`
 
@@ -2024,7 +2163,7 @@ The system `ssh` binary does not hand the orchestrator's environment to the remo
 | Literal names | Both fields take variable names, not values. An entry written as `$VAR` resolves before Sortie reads it, so the entry holds a value rather than a name; Sortie drops it and warns with the entry's position, never its contents. |
 | Entry that is not a variable name | Dropped with a warning naming the entry's position, never its contents. A valid name that Sortie reserves for the delivery mechanism itself is also dropped, with a warning that names it. |
 | Adapter-computed settings | Unaffected by either field. A kind that sets variables for its own runtime, such as the [`agent-client-protocol.env`](/reference/adapter-agent-client-protocol/#env) entries, sends them on the same carrier under neither field's control. |
-| Local launches | Unaffected by either field. A local agent subprocess already inherits Sortie's full environment. |
+| Local launches | Unaffected by either field. A local agent subprocess already inherits Sortie's environment, from which Sortie removes [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables) at start. |
 | Remote host requirement | Any launch that carries a variable needs the standard `dd` utility on the remote host. Every remote `agent-client-protocol` launch whose command names OpenCode, or whose `env` sets a variable, carries one, whatever these fields say, and every launch that delivers Sortie's tools needs `dd` whether or not it carries a variable. A host without `dd` fails the launch with `sortie: dd is required on the remote host to receive environment variables` on the agent's standard error. |
 
 ```yaml
@@ -2402,8 +2541,7 @@ Sortie watches `WORKFLOW.md` for filesystem changes and re-applies configuration
 | `notifications` (events Sortie produces) | The next poll tick, and each worker exit. Sortie routes an event against the configuration in force when it decides to send it, so a change to `events` or to a destination never affects an event already routed. A reload whose destinations for these events cannot be built is rejected and the previous configuration stays in force. The `escalation: comment` of every reaction other than `ci_failure` keeps the value read at startup, and so does the comment it posts, whatever a reload changes in `notifications`. |
 | `claude-code.*`, `codex.*`, `agent-client-protocol.*` | Next attempt of any claim, a claim already held included. Sortie resolves the block at the start of every attempt; a running session keeps the settings it started with. |
 | `db_path`                              | Requires restart.                      |
-| `server.port`                          | Requires restart.                      |
-| `server.host`                          | Requires restart.                      |
+| `server.*`                             | Requires restart. The reload is not refused; the values read at startup stay in use. A renewed certificate behind the paths in `server.tls` is served within about a minute without a restart or a reload. |
 | `logging.level`                        | Requires restart.                      |
 | `logging.format`                       | Requires restart.                      |
 | `token_rates.*`, `price_table.*`       | Next poll tick for the estimate of a running session; the next run that finishes for its recorded cost. A newly named download starts at once. A cost already recorded never changes. A `price_table.replace_file` that fails to load keeps the previous configuration. |

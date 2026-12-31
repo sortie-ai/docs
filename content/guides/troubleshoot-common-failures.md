@@ -517,6 +517,8 @@ One Sortie runs on a database at a time. The database is `.sortie.db` beside the
 - If the new one replaces the running one, stop the old process and start the new one after it has exited.
 - If both should run, [give each Sortie its own database](/guides/turn-on-sign-in/#give-each-sortie-its-own-database). The message itself suggests a file name.
 
+For the commands that work beside a running Sortie, see [one Sortie per database](/reference/state-machine/#one-sortie-per-database).
+
 Related refusals:
 
 - `Another Sortie is using this database, so this one did not start. It is probably a sortie admin command.` Start again when that command has finished.
@@ -535,7 +537,7 @@ curl -s -w '\n%{http_code}\n' localhost:7678/api/v1/state
 401
 ```
 
-A refusal for plain HTTP, for an unlisted host name, or for a cross-origin request is logged at `WARN`. An unreadable database is logged at `ERROR`. Other refusals appear only at `--log-level debug`, as `request refused` with the `code`.
+A refusal for plain HTTP, for an unlisted host name, or for a cross-origin request is logged at `WARN`. An unreadable database is logged at `ERROR`. Other refusals appear only at `--log-level debug`, as `request refused` with the `code`. For a code that is not listed here, see [HTTP API errors](/reference/errors/#http-api-errors).
 
 ### `authentication_required` (401)
 
@@ -577,7 +579,7 @@ The message is `This action needs the operator role.` or names the `admin` role.
 
 ### `origin_required` and `cross_origin_request_rejected` (403)
 
-Sortie could not confirm that a change came from its own dashboard, and nothing changed. `origin_required` means a request with a session cookie had no `Origin` header, which a proxy or a browser extension may remove. A script needs an API token instead of a cookie. `cross_origin_request_rejected` means the origin does not match; a proxy has to pass on the `Host` header the browser sent, port included. [Check the proxy](/guides/open-sortie-to-other-machines/#check-the-proxy) shows how to see the name that Sortie receives.
+Sortie could not confirm that a change came from its own dashboard, and nothing changed. `origin_required` means a request with a session cookie had neither an `Origin` nor a `Sec-Fetch-Site` header, which a proxy or a browser extension may remove. A script needs an API token instead of a cookie. `cross_origin_request_rejected` means the origin does not match; a proxy has to pass on the `Host` header the browser sent, port included. [Check the proxy](/guides/open-sortie-to-other-machines/#check-the-proxy) shows how to see the name that Sortie receives.
 
 ### `authentication_unavailable` (503)
 
@@ -612,7 +614,7 @@ Other answers have other causes:
 
 The sign-in screen says `Your session ended.`, and API requests with the old cookie answer `401`. Sign in again.
 
-A session ends after 12 hours without use, and 7 days after you signed in at the latest. An open dashboard that only refreshes itself does not count as use. It also ends when you sign out, when an administrator disables your user, or when a reset link sets a new password.
+A session ends after 12 hours without use, and 7 days after you signed in at the latest. An open dashboard that only refreshes itself does not count as use. It also ends when you sign out, when an administrator disables your user, or when a reset link sets a new password. For what counts as use of an open dashboard, see [end of a session](/reference/dashboard/#end-of-a-session).
 
 ## Sortie asks for setup after every container restart
 

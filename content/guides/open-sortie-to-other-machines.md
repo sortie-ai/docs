@@ -49,9 +49,9 @@ server:
   trusted_proxies: ["127.0.0.1"]
 ```
 
-`public_url` is the address people use. Setup, invite, and reset links start with it. `trusted_proxies` lists the addresses from which Sortie believes `X-Forwarded-Proto`. For a proxy in a container or in Kubernetes, [find the address](#find-the-address-of-the-proxy) first.
+`public_url` is the address people use. Setup, invite, and reset links start with it. `trusted_proxies` lists the addresses from which Sortie believes `X-Forwarded-Proto`. If your proxy sends `Forwarded` instead, see [which requests count as HTTPS](/reference/authentication/#credentials-and-https). For a proxy in a container or in Kubernetes, [find the address](#find-the-address-of-the-proxy) first.
 
-Restart Sortie after you change a `server` key. A restart stops running agents. `sortie validate` checks the values but does not report a misspelled key, so check that the start log shows your list:
+Restart Sortie after you change a [`server` key](/reference/workflow-config/#server). A restart stops running agents. `sortie validate` checks the values but does not report a misspelled key, so check that the start log shows your list:
 
 ```text
 level=INFO msg="http server listening" addr=127.0.0.1:7678 transport=http trusted_proxies=[127.0.0.1/32]
@@ -384,7 +384,7 @@ server:
   allowed_hosts: ["sortie.internal"]
 ```
 
-On an upgraded installation with sign-in off, the first entry closes every host name that is not listed for such callers. They get `403` and `host_not_allowed`. List every name your clients use. IP addresses, `localhost`, and the name in `public_url` stay open, so this setting does not replace sign-in.
+On an upgraded installation with sign-in off, the first entry closes every host name that is not listed for such callers. They get `403` and `host_not_allowed`. List every name your clients use. IP addresses, `localhost`, and the name in `public_url` stay open, so this setting does not replace sign-in. For how Sortie compares names, and for the effect on other installations, see [host names](/reference/authentication/#host-names).
 
 ## If you cannot use HTTPS
 

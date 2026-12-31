@@ -394,7 +394,7 @@ docker inspect --format='{{.State.Health.Status}}' <container-id>
 
 **Workspace files have wrong permissions:** The host directory mounted at `/home/sortie/workspaces` must be writable by UID 1000. Run `chown -R 1000:1000 workspaces/` on the host, or use `docker run --user $(id -u):$(id -g)` if your host UID differs.
 
-**SQLite database locked:** Two containers are sharing the same database file. Each Sortie instance needs its own `.sortie.db`. Give each container its own volume, or its own `SORTIE_DB_PATH`.
+**A container exits with "this second Sortie did not start" or "Another project is using this database":** Two containers are sharing the same database file, and one Sortie uses a database at a time. The `Used by:` line of the message names the first one. Give each container its own volume, or its own `SORTIE_DB_PATH`.
 
 **Kiro CLI fails with authentication errors:** Kiro CLI reads `KIRO_API_KEY` or a stored login. A fresh container holds no stored login, so forward the key with `-e KIRO_API_KEY`. With no credential at all, the session fails at start with `You are not logged in, please log in with kiro-cli login` on standard error.
 

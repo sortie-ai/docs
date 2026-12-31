@@ -252,16 +252,21 @@ If a retry fires and every concurrency slot or SSH host is busy, it waits in the
 
 A retry waits out its delay, up to `max_retry_backoff_ms`. When the cause is gone before then, for example a rate limit has reset or a tracker outage is over, make the retry due now instead of waiting. Restarting Sortie is not needed.
 
+The requests send an [API token](/guides/create-api-tokens/#create-a-token) from the file `sortie-token`. Its service account needs the role `operator`.
+
 1. List the waiting retries and pick the issue:
 
    ```bash
-   curl -s http://localhost:7678/api/v1/state | jq '.retrying[] | {issue_identifier, attempt, due_at, error}'
+   printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+     curl --fail-with-body -sS -H @- http://127.0.0.1:7678/api/v1/state |
+     jq '.retrying[] | {issue_identifier, attempt, due_at, error}'
    ```
 
 2. Make its retry due now:
 
    ```bash
-   curl -X POST http://localhost:7678/api/v1/retries/MT-650/run
+   printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+     curl --fail-with-body -sS -X POST -H @- http://127.0.0.1:7678/api/v1/retries/MT-650/run
    ```
 
    The `202` response says what happened, for example `Retry 3 of MT-650 is due now.`
@@ -274,7 +279,7 @@ A retry waits out its delay, up to `max_retry_backoff_ms`. When the cause is gon
 
 The request skips one check: the [usage-limit hold](#wait-for-a-provider-usage-limit), so a retry of a refused issue starts at once even before the reset. Every other check applies. The retry still needs a free agent slot and room in the session and token budgets, and the issue must still be in an active tracker state. A retry that cannot start goes back to waiting at the same attempt number and the due time it had before your request (a retry that found no free slot or host is due at the earlier of that time and one poll interval), and its `error` in the list from step 1 says why. A retry the issue's state pauses stays paused.
 
-If the response is `404` with `retry_not_found`, the issue has no waiting retry: it already ran, or Sortie released it. The server has no authentication, so keep it behind a reverse proxy with authentication or a VPN when others can reach it. For the response fields and every status code, see the [HTTP API reference](/reference/http-api/#post-apiv1retriesidentifierrun-run-a-scheduled-retry-now).
+If the response is `404` with `retry_not_found`, the issue has no waiting retry: it already ran, or Sortie released it. If it is `403` with `insufficient_role`, the role of the token is lower than `operator`. For the response fields and every status code, see the [HTTP API reference](/reference/http-api/#post-apiv1retriesidentifierrun-run-a-scheduled-retry-now).
 
 ## Verify retry behavior
 

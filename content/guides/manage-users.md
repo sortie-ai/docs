@@ -21,6 +21,8 @@ The commands read `./WORKFLOW.md`. To use another file, put its path after the n
 | `operator` | Everything a viewer can, and use **Acknowledge**, **Retry now**, **Check now**, and **Refresh now**. |
 | `admin` | Everything an operator can, and manage users, service accounts, and [API tokens](/guides/create-api-tokens/) with `sortie admin` or the API. |
 
+For the API requests that each role allows, see [roles](/reference/authentication/#roles).
+
 ## Add a user
 
 {{% steps %}}
@@ -194,15 +196,17 @@ A refused call answers with an error status and says why:
 {"error":{"code":"user_disabled","message":"The user is disabled."}}
 ```
 
+The [HTTP API reference](/reference/http-api/#sign-in-user-and-token-routes) lists the fields and error codes of each request.
+
 ## What people run into
 
-**Names.** A name has 1 to 254 characters from `A-Z`, `a-z`, `0-9`, and `._@+-`, and starts with a letter or a digit. An email address works if it uses those characters. The names `host`, `network`, `sortie`, and `system` are reserved. Letter case does not tell names apart, so `Ana` and `ana` are the same user.
+**Names.** A name uses only `A-Z`, `a-z`, `0-9`, and `._@+-`, and starts with a letter or a digit. An email address works if it uses those characters. Letter case does not tell names apart, so `Ana` and `ana` are the same user. For the length and the reserved names, see the [rules for names](/reference/authentication/#names).
 
-**Passwords.** A password has 15 to 256 characters. A few unrelated words make one that is long enough and easy to type.
+**Passwords.** A password has 15 to 256 characters. A few unrelated words make one that is long enough and easy to type. For how Sortie counts characters and spaces, see the [rules for passwords](/reference/authentication/#passwords).
 
 **Links.** An invite or reset link works once, for 24 hours. A newer link for the same user replaces the unused one. Opening a link does not use it up; setting the password does.
 
-**Sessions.** A person is signed out 12 hours after their last activity, and 7 days after signing in at the latest. A dashboard tab that nobody touches does not count as activity.
+**Sessions.** A person is signed out 12 hours after their last activity, and 7 days after signing in at the latest. A dashboard tab that nobody touches does not count as activity. For everything that extends or ends a session, see [sessions](/reference/authentication/#sessions).
 
 **Failed sign-ins.** After the third failure in a row, Sortie makes that user wait. The wait starts at 1 second, doubles with each further failure, and stops growing at 5 minutes. During the wait the right password is refused too, with the same message as a wrong one. Let the person wait 5 minutes, or issue a reset link; setting a new password ends the wait.
 
