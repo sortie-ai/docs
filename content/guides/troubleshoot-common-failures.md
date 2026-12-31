@@ -1,7 +1,7 @@
 ---
 title: How to Troubleshoot Common Failures
 linkTitle: "Troubleshoot Common Failures"
-description: "Diagnose common Sortie failures: agent won't start, tracker auth errors, template render failures, workspace permission issues, and stuck retries."
+description: "Fix common Sortie failures such as agent and tracker errors, stuck issues, 401 or 403 answers, refused sign-ins and links, a second Sortie, and a Prometheus target that is down."
 author: Sortie AI
 date: 2026-03-28
 weight: 230
@@ -12,7 +12,7 @@ Each section below covers one failure: the log line you see, why it happens, and
 ## Agent won't start
 
 ```
-level=ERROR msg="worker run failed, non-retryable, releasing claim" error="agent: agent_not_found: agent command \"claude\" not found: exec: \"claude\": executable file not found in $PATH"
+level=ERROR msg="worker run failed, non-retryable, releasing claim" error="agent session start: agent: agent_not_found: agent command \"claude\" not found: exec: \"claude\": executable file not found in $PATH"
 ```
 
 The agent binary isn't installed or isn't on `PATH`.
@@ -28,7 +28,7 @@ The agent binary isn't installed or isn't on `PATH`.
     ```yaml
     agent:
       kind: claude-code
-      command: /usr/local/bin/claude-code
+      command: /usr/local/bin/claude
     ```
 
 3. For SSH workers, the binary must exist on every remote host. A host missing it fails differently: the run is retried, and its error reads `port_exit: the agent runtime exited before responding: exit status 127` followed by the remote shell's own message (see [agent exits before it responds](#agent-exits-before-it-responds)). Check the host directly:
@@ -37,7 +37,7 @@ The agent binary isn't installed or isn't on `PATH`.
     ssh build01.internal "which claude && echo ok"
     ```
 
-4. Confirm the fix: `sortie validate ./WORKFLOW.md`
+4. Confirm the fix. Sortie released the issue, so a later poll dispatches it again, and `agent credential verified` in the log shows that the agent started. `sortie validate` does not look for the program.
 
 ## Agent crashes on authentication
 
@@ -179,7 +179,7 @@ A signal Sortie did send, from stall detection, reconciliation, or shutdown, rep
 
 ```
 level=WARN msg="turn timeout exceeded" issue_id="PROJ-42" issue_identifier="PROJ-42" session_id="session-abc-001" turn_timeout_ms=1800000 turn_number=2
-level=WARN msg="worker run failed, scheduling retry" issue_id="PROJ-42" issue_identifier="PROJ-42" session_id="session-abc-001" error="agent turn 2: agent: turn_timeout: turn exceeded the configured 1800000 ms bound; the adapter's own report follows: context deadline exceeded" next_attempt=1 delay_ms=10000
+level=WARN msg="worker run failed, scheduling retry" issue_id="PROJ-42" issue_identifier="PROJ-42" session_id="session-abc-001" error="agent turn 2: agent: turn_timeout: turn exceeded the configured 1800000 ms bound; the adapter's own report follows: agent: turn_cancelled: turn cancelled: context deadline exceeded" next_attempt=1 delay_ms=10000
 ```
 
 The turn ran longer than `agent.turn_timeout_ms`. The attempt fails and is retried on the usual exponential backoff; it is not abandoned.
@@ -197,7 +197,7 @@ level=ERROR msg="worker run failed, non-retryable, releasing claim" error="agent
 
 The agent asked for something no unattended run can supply: an answer to a question, or a permission the runtime gave Sortie no way to refuse and still continue. Sortie refuses rather than consenting on your behalf, and ends the attempt rather than waiting. The claim is released, no retry is scheduled, and the run is recorded with status `needs_person` rather than `failed`.
 
-1. **Read the message tail, not just the error kind.** The text after `turn_input_required:` names what the agent asked for. `an answer to a question` and `wider filesystem or network access` are the two tails in use today.
+1. **Read the message tail, not just the error kind.** The text after `turn_input_required:` names what the agent asked for. `an answer to a question` and `wider filesystem or network access` are the tails in use today.
 
 2. **Do not reconfigure the agent for non-interactive mode.** It already is. Every runtime is launched in a mode that cannot ask interactively, and a pass-through setting that would undo that is refused before the run starts. This ending happens on the paths that survive that launch posture.
 
@@ -261,7 +261,7 @@ Sortie's default `tracker.handoff_evidence` policy withholds the handoff transit
 ## A comment on the issue never reaches the agent
 
 ```
-level=ERROR msg="comment author access lookup refused" tracker_kind=github hint="comment_feed.include_authors or comment_feed.authors: all delivers comments without the lookup" error="tracker: tracker_auth_error: HTTP 403: Forbidden"
+level=ERROR msg="comment author access lookup refused" tracker_kind=github hint="comment_feed.include_authors or comment_feed.authors: all delivers comments without the lookup" error="tracker: tracker_auth_error: GET /repos/acme/backend/collaborators/alice/permission: insufficient permissions"
 level=WARN msg="issue comments withheld after author lookup failed" count=1 error="..."
 level=WARN msg="issue comment feed read failed" turn_number=3 error="..."
 ```
@@ -297,10 +297,12 @@ A person wrote a comment on the issue and the agent acted as if it did not exist
 ## Tracker returns 401 or 403
 
 ```
-level=ERROR msg="failed to fetch candidate issues" error="tracker: tracker_auth_error: HTTP 401: Unauthorized"
+level=ERROR msg="failed to fetch candidate issues" error="tracker: tracker_auth_error: GET /rest/api/3/search/jql: 401"
 ```
 
-The API token is wrong, expired, or lacks required permissions. Sortie does not stop polling on this error. It logs it and retries on the next poll interval, so you will see it repeat until you fix the credential.
+Here the tracker refuses Sortie's token. If Sortie refuses a request of yours, from a browser, a script, or a scraper, see [Sortie answers 401, 403, or 503](#sortie-answers-401-403-or-503).
+
+The API token is wrong, expired, or lacks required permissions. On Jira and GitHub, Sortie does not stop polling on this error. It logs it and retries on the next poll interval, so you will see it repeat until you fix the credential. Gitea, GitLab, and Linear check the token at startup, so there Sortie does not start and logs `failed to construct tracker adapter` with `tracker_auth_error`.
 
 1. Verify the environment variable resolves to a non-empty value:
 
@@ -322,26 +324,26 @@ The API token is wrong, expired, or lacks required permissions. Sortie does not 
 ## Sortie won't start: endpoint is rejected
 
 ```
-level=ERROR msg="failed to construct tracker adapter" error="tracker: tracker_payload_error: gitea: endpoint \"https://gitea.example.com:abc\" is not a valid absolute http(s) url"
+level=ERROR msg="dispatch preflight failed" error="dispatch preflight failed: tracker.endpoint must be an absolute http(s) URL with a host (e.g. \"https://gitea.example.com\")"
 ```
 
-`endpoint` failed to parse as an absolute `http` or `https` URL carrying a hostname. This is a construction-time failure on every adapter that reads an `endpoint` (GitHub, Gitea, GitLab, Linear). Sortie refuses to start rather than letting a bad value reach the HTTP client and fail later as a network error. The same check runs offline through `sortie validate`, except for a Gitea CI or SCM endpoint set through a top-level `gitea:` override, which validate does not inspect.
+`endpoint` failed to parse as an absolute `http` or `https` URL carrying a hostname. This check applies to every adapter that reads an `endpoint` (GitHub, Gitea, GitLab, Linear). Sortie refuses to start rather than letting a bad value reach the HTTP client and fail later as a network error. The same check runs offline through `sortie validate`, except for a CI or SCM endpoint set through a top-level `github:`, `gitea:`, or `gitlab:` block, which validate does not inspect.
 
-Three shapes commonly trigger this:
+These shapes commonly trigger it:
 
 - **A port with no host**, such as `http://:8080`. Give the hostname: `http://gitea.internal:8080`.
 - **An unbracketed IPv6 address**, such as `http://fd00::1:3000`, the exact form an address prints as from `ip addr`. Add brackets around the address: `http://[fd00::1]:3000`.
 - **A query string or fragment** appended to the base URL, such as `https://gitlab.example.com?insecure=1`. Remove it; the adapter appends its own API path and has nowhere to put one.
 
-If the endpoint carries a username or password, the error message masks it before printing, so a credential never appears in the log.
+The error message does not include a username or password that the endpoint carries.
 
 ## Template render fails
 
 ```
-level=ERROR msg="template render error in WORKFLOW.md (line 24): can't evaluate field titel in type map[string]any"
+level=WARN msg="worker run failed, scheduling retry" error="prompt render (turn 1): template render error in /path/to/WORKFLOW.md (line 16): template: prompt:1:9: executing \"prompt\" at <.issue.titel>: map has no entry for key \"titel\"" next_attempt=1 delay_ms=10000
 ```
 
-Sortie runs templates in strict mode. Unknown variables are hard errors. Three common causes:
+Sortie runs templates in strict mode. Unknown variables are hard errors. Common causes:
 
 - **Typo in a field name.** Check the name against the [variable table](/guides/write-prompt-template/#use-all-available-issue-fields). The error message names the exact field and line.
 
@@ -354,14 +356,14 @@ Run `sortie validate ./WORKFLOW.md` after every template edit to catch these bef
 ## Workspace won't create
 
 ```
-level=ERROR msg="workspace create: permission denied: /opt/sortie_workspaces/PROJ-42"
+level=ERROR msg="dispatch preflight failed" error="dispatch preflight failed: workspace.root is not writable: /opt/sortie_workspaces: mkdir /opt/sortie_workspaces: permission denied"
 ```
 
-Three variants:
+Possible causes:
 
 - **Permission denied.** The process user can't write to `workspace.root`. Fix permissions or change the root to a writable path like `~/sortie-workspaces`.
 
-- **Containment violation** (`path escapes root`). An issue identifier produced a path outside the workspace root (a security boundary). Investigate the identifiers in your tracker.
+- **Containment violation** (`workspace path is not under root`). An issue identifier produced a path outside the workspace root (a security boundary). Investigate the identifiers in your tracker.
 
 - **Disk full.** Check with `df -h /opt/sortie_workspaces`.
 
@@ -371,7 +373,7 @@ Three variants:
 level=WARN msg="after_create hook failed, rolling back workspace" issue_id=abc123 issue_identifier=PROJ-42 workspace=/opt/sortie_workspaces/PROJ-42 error="hook run: exit_code=128: exit status 128" hook_output="Cloning into '.'...\nfatal: Could not read from remote repository."
 ```
 
-A hook exited non-zero. `after_create` and `before_run` failures are fatal for the attempt; `after_run` and `before_remove` are logged but ignored. For a fatal hook the orchestrator follows up with a `worker run failed, scheduling retry` line carrying the same error.
+A hook exited non-zero. `after_create` and `before_run` failures are fatal for the attempt; `after_run` and `before_remove` are logged but ignored. For a fatal hook the orchestrator follows up with a `worker run failed, scheduling retry` line carrying the same error after `workspace preparation:`.
 
 1. Read the `hook_output` attribute on the WARN record. It holds the hook's combined stdout and stderr at every log level; no debug flag is needed. The value keeps the last 8 KiB of output and starts with a truncation marker when earlier output was dropped. A hook that printed nothing produces no `hook_output` attribute. Output of successful hooks appears only at `--log-level debug`, on `hook completed` records.
 
@@ -416,15 +418,26 @@ level=INFO msg="tick completed" candidates=0 dispatched=0 ... running=0 retrying
 
 Sortie is polling but finds nothing to dispatch. At the default log level this line appears only when its counters change, so an idle Sortie does not repeat it every poll. Run with `--log-level debug` to see every tick.
 
-First check whether Sortie holds the issue back on purpose. Open **Overview** and read the **Not dispatched** block, or list the held issues from the state endpoint:
+First check whether Sortie holds the issue back on purpose. Open **Overview** and read the **Not dispatched** block, or list the held issues from the state endpoint.
+
+The API requests in this section need an API token. With sign-in on, create one on the machine that runs Sortie, as the account that runs it:
 
 ```bash
-curl -s localhost:7678/api/v1/state | jq '.held[] | {issue_identifier, why: .hold.reason_text, release: .hold.release_text}'
+sortie admin service-account create --role viewer diagnostics ./WORKFLOW.md
+TOKEN=$(sortie admin token create --name shell diagnostics ./WORKFLOW.md)
 ```
+
+With sign-in off, skip this step. `$TOKEN` is then empty, and Sortie treats a `Bearer` header with no token as no credential, so the commands work as written.
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" localhost:7678/api/v1/state | jq '.error // (.held[] | {issue_identifier, why: .hold.reason_text, release: .hold.release_text})'
+```
+
+If Sortie refuses a request, the command prints the error object instead; see [Sortie answers 401, 403, or 503](#sortie-answers-401-403-or-503).
 
 An issue listed there is eligible. Its entry says what holds it and what releases it, so the capacity, blocker, and spend ceiling steps below only explain the cause and the remedy. The list is empty after a restart until a poll tick has run. An issue that is not listed is either not a candidate, which the other steps below check, or already tracked elsewhere, such as running, retrying, parked, or between stages.
 
-1. **State names must match exactly.** Verify `tracker.active_states` matches your tracker (case-sensitive). `"To Do"` and `"to do"` are different states.
+1. **State names must match.** Verify `tracker.active_states` matches your tracker. Letter case does not matter, but spelling and spaces do. `"To Do"` and `"Todo"` are different states.
 
 2. **An open issue carries no state label (GitHub, Gitea, GitLab).** Sortie dispatches an open issue only when it carries a label from `tracker.active_states`. It logs `skipped open issues without a state label` at INFO with the number it left alone, and logs again only when that number changes. A label from `active_states` that the tracker does not have draws the warning `configured active label missing from tracker labels` at the first poll. On Gitea, a separate warning, `organization labels not readable, checking active labels against repository labels only`, appears when the token lacks `read:organization`, and granting that scope lets Sortie see organization labels. An open issue that also carries a `terminal_states` label reads as terminal, because terminal labels outrank active ones.
 
@@ -434,11 +447,11 @@ An issue listed there is eligible. Its entry says what holds it and what release
     sortie --dry-run ./WORKFLOW.md
     ```
 
-    Each candidate gets a `would_dispatch` or `skip_reason` field in the log.
+    Each candidate line in the log has a `would_dispatch` field, and a skipped one also has `skip_reason`.
 
 4. **Concurrency cap reached.** If `running` equals `agent.max_concurrent_agents`, new issues wait, and **Not dispatched** shows them as "No free agent slot: 3 of 3 running". A limit from `agent.max_concurrent_agents_by_state` reads "No free agent slot for In Progress: 2 of 2 running" and holds only issues in that state. With [SSH hosts](/guides/scale-agents-with-ssh/) configured, "No free SSH host" means every host runs as many sessions as `max_concurrent_agents_per_host` allows. Increase the cap or wait for a running agent to finish.
 
-5. **Query filter too narrow.** A typo in `tracker.query_filter` returns zero results. Use `--dry-run --log-level debug` to see the full query.
+5. **Query filter too narrow.** A typo in `tracker.query_filter` returns zero results, and the log does not show the query Sortie sends. After you change the filter, run `sortie --dry-run ./WORKFLOW.md` and read `candidates_fetched`.
 
 6. **A blocker hasn't cleared, or its list couldn't be read.** **Not dispatched** reads "Blocked by PROJ-12 (In Review)" while a blocker is open, and "Blockers not read: a tracker request failed", "Blockers not read on this poll", or "Blocker list incomplete" when Sortie could not check them. Dry-run output carries the same cause as a `skip_reason`: `blocked_by` means a listed blocker hasn't reached a terminal state yet. `blockers_unresolved` and `blockers_not_read` mean Sortie couldn't read the blocker list this poll (a failed read, or the per-poll read budget was already spent on other candidates) and will retry on a later poll. This applies to GitHub and Gitea, which read dependencies separately from the candidate list. See [candidate eligibility](/reference/state-machine/#candidate-eligibility) for the full gate, and `sortie_candidate_holds_total` on the [Prometheus metrics reference](/reference/prometheus-metrics/#counters) to watch this over time instead of one poll at a time.
 
@@ -448,14 +461,14 @@ An issue listed there is eligible. Its entry says what holds it and what release
 
 9. **The issue is parked.** A parked issue stays in its active tracker state and is skipped on every poll until a person releases it. Check the `parked` list of `GET /api/v1/state`, or `GET /api/v1/{identifier}` for `status: "parked"`; the entry names the reason and the parking label. For `turn_token_limit`, see [an issue is parked at a model token limit](#an-issue-is-parked-at-a-model-token-limit). See [release a parked issue](/guides/configure-retry-behavior/#park-issues-stuck-in-a-loop-of-empty-runs) for how a park lifts.
 
-10. **The running configuration is not the file you edited.** A reload that fails validation keeps the previous configuration in force. Sortie logs the failure and reports it in the `health` block of the state endpoint: `curl -s localhost:7678/api/v1/state | jq '.health.workflow'` prints the error, the time of the last successful load, and how many loads have failed since. A `status` of `fail` means the process still runs the older file; `/readyz` keeps passing in that case. Run `sortie validate` on the file, fix the error it reports, and the next reload clears the failure. To see what the process applies instead, run `curl -s localhost:7678/api/v1/state | jq '.config.tracker.active_states, [.config.dispatch.rules[].name]'`. See the [HTTP API reference](/reference/http-api/#get-apiv1state-system-state) for every `health` and `config` member.
+10. **The running configuration is not the file you edited.** A reload that fails validation keeps the previous configuration in force. Sortie logs the failure and reports it in the `health` block of the state endpoint: `curl -s -H "Authorization: Bearer $TOKEN" localhost:7678/api/v1/state | jq '.error // .health.workflow'` prints the error, the time of the last successful load, and how many loads have failed since. A `status` of `fail` means the process still runs the older file; `/readyz` keeps passing in that case. Run `sortie validate` on the file, fix the error it reports, and the next reload clears the failure. To see what the process applies instead, run `curl -s -H "Authorization: Bearer $TOKEN" localhost:7678/api/v1/state | jq '.error // (.config.tracker.active_states, [.config.dispatch.rules[].name])'`. See the [HTTP API reference](/reference/http-api/#get-apiv1state-system-state) for every `health` and `config` member.
 
-11. **The instance spend ceiling was reached.** With `agent.max_daily_cost_usd`, `agent.max_weekly_cost_usd`, or `agent.max_monthly_cost_usd` set, Sortie starts no agent session for any issue once the estimated cost of the UTC day, the UTC week (which starts on Monday at 00:00 UTC), or the UTC month reaches that window's ceiling, and scheduled retries wait with their attempt numbers kept. Every eligible issue shows under **Not dispatched** with the reason "Daily spend ceiling reached", "Weekly spend ceiling reached", or "Monthly spend ceiling reached" and the time left until the window resets. Check the item of the same name under **Needs attention** on the dashboard, `curl -s localhost:7678/api/v1/state | jq '.spend_ceiling'` for `holds_dispatch` and `resets_at`, or grep your logs for `spend ceiling reached`. Dispatch stays held until every window that has reached its ceiling clears, either because the window resets or because you raise or remove its ceiling. See [how to control agent costs](/guides/control-costs/#cap-what-the-whole-instance-spends).
+11. **The instance spend ceiling was reached.** With `agent.max_daily_cost_usd`, `agent.max_weekly_cost_usd`, or `agent.max_monthly_cost_usd` set, Sortie starts no agent session for any issue once the estimated cost of the UTC day, the UTC week (which starts on Monday at 00:00 UTC), or the UTC month reaches that window's ceiling, and scheduled retries wait with their attempt numbers kept. Every eligible issue shows under **Not dispatched** with the reason "Daily spend ceiling reached", "Weekly spend ceiling reached", or "Monthly spend ceiling reached" and the time left until the window resets. Check the item of the same name under **Needs attention** on the dashboard, `curl -s -H "Authorization: Bearer $TOKEN" localhost:7678/api/v1/state | jq '.error // .spend_ceiling'` for `holds_dispatch` and `resets_at`, or grep your logs for `spend ceiling reached`. Dispatch stays held until every window that has reached its ceiling clears, either because the window resets or because you raise or remove its ceiling. See [how to control agent costs](/guides/control-costs/#cap-what-the-whole-instance-spends).
 
 12. **An agent provider's usage limit is reached.** Only `claude-code`, `codex` and `agent-client-protocol` produce this hold, the last for a runtime whose refusal it [recognizes](/reference/adapter-agent-client-protocol/#usage-limits), such as Copilot CLI; any other refused session takes the ordinary retry backoff and no issue is held. When the provider refuses a session and reports when the limit resets, **Not dispatched** shows every issue routed to that kind with the reason "Usage limit reached for" the kind and the time left until the reset. A limit on one configured model reads "Usage limit reached for" that model "on" the kind, and issues routed to other agents or models keep dispatching. To confirm, list the entries with `usage_limit` as the reason:
 
     ```bash
-    curl -s localhost:7678/api/v1/state | jq '.held[] | select(.hold.reason == "usage_limit") | {issue_identifier, agent_kind: .hold.agent_kind, resets_at: .hold.resets_at}'
+    curl -s -H "Authorization: Bearer $TOKEN" localhost:7678/api/v1/state | jq '.error // (.held[] | select(.hold.reason == "usage_limit") | {issue_identifier, agent_kind: .hold.agent_kind, resets_at: .hold.resets_at})'
     ```
 
     The issue whose session the provider refused is not in that list; it waits in the retry queue. Nothing in `WORKFLOW.md` lifts the hold. Wait for `resets_at`, or route the issues to another agent kind with a [dispatch rule](/guides/configure-dispatch-rules/). How the wait works is in [wait for a provider usage limit](/guides/configure-retry-behavior/#wait-for-a-provider-usage-limit); the fields are in the [hold object](/reference/http-api/#hold-object).
@@ -465,7 +478,7 @@ An issue listed there is eligible. Its entry says what holds it and what release
 ## Sortie won't start at all
 
 ```
-dispatch preflight failed: tracker.kind is required
+level=ERROR msg="dispatch preflight failed" error="dispatch preflight failed: tracker.kind is required"
 ```
 
 Sortie validates the config at startup and reports all failures at once. Run `sortie validate ./WORKFLOW.md` to see every problem, including advisory warnings for typos in YAML keys and type mismatches that would silently fall back to defaults at runtime. The most common missing fields:
@@ -485,3 +498,183 @@ env | grep SORTIE
 ```
 
 See the [workflow configuration reference](/reference/workflow-config/) for every field, default, and constraint.
+
+## A second Sortie won't start
+
+```
+Another project is using this database, so this one did not start.
+  Database: /srv/sortie/.sortie.db
+  Used by:  file, /srv/sortie/WORKFLOW.md, process 3040765 on build01
+  This one: file, /srv/sortie/two.md
+```
+
+The first line can instead read `This project is already running, so this second Sortie did not start.` With JSON logs, the refusal is one `ERROR` record.
+
+One Sortie runs on a database at a time. The database is `.sortie.db` beside the workflow file unless `db_path` or `SORTIE_DB_PATH` names another file. So the refusal appears when two workflow files share a directory, when `SORTIE_DB_PATH` is exported in a shell that starts both, when you run `--once` beside a running service, or when a replacement starts before the old process has ended.
+
+- If the new one replaces the running one, stop the old process and start the new one after it has exited.
+- If both should run, [give each Sortie its own database](/guides/turn-on-sign-in/#give-each-sortie-its-own-database). The message itself suggests a file name.
+
+Related refusals:
+
+- `Another Sortie is using this database, so this one did not start. It is probably a sortie admin command.` Start again when that command has finished.
+- `Sortie did not start, because it could not lock /srv/sortie/.sortie/.sortie.db.lock: permission denied.` Give the account that runs Sortie write access to the `.sortie` directory and the lock file. The disk has to support file locks.
+
+## Sortie answers 401, 403, or 503
+
+A refused request carries a JSON error object with a `code` and a `message`. The dashboard words some of these as screens of its own. To see the reason from a shell, print the body and the status, because a `jq` filter for the normal answer hides it:
+
+```bash
+curl -s -w '\n%{http_code}\n' localhost:7678/api/v1/state
+```
+
+```
+{"error":{"code":"authentication_required","message":"This request needs a valid credential. Sign in on the dashboard, or send an API token in the Authorization header as a bearer token."}}
+401
+```
+
+A refusal for plain HTTP, for an unlisted host name, or for a cross-origin request is logged at `WARN`. An unreadable database is logged at `ERROR`. Other refusals appear only at `--log-level debug`, as `request refused` with the `code`.
+
+### `authentication_required` (401)
+
+Read the message:
+
+| The message says | Cause and remedy |
+|---|---|
+| `...until setup is complete` | No administrator exists yet. [Set up sign-in](/guides/set-up-sign-in/), or, on a machine that only you use, [skip setup](/guides/set-up-sign-in/#skip-setup-on-a-machine-only-you-use). The dashboard shows **Sortie is not set up yet**. |
+| `This request needs a valid credential.` | Sign in on the dashboard, or send `Authorization: Bearer <token>`. |
+| `This API token is not known here, was revoked, or has expired, or its service account is disabled.` | Ask an administrator for a new token. Check also that you call the Sortie that issued it. |
+| `...this store does not serve callers without one` | Sign-in is off, and this database does not serve callers without a credential. Set `server.trust_network: true` and restart, or [turn sign-in on](/guides/turn-on-sign-in/#turn-sign-in-off-and-on-again). |
+
+### `host_not_allowed` (403)
+
+Sortie received a request with no credential under a host name it does not serve. IP addresses and `localhost` pass this check. The log record `request host is outside the allowlist` names the host and the setting. The dashboard shows **This address is not allowed yet**. Add the name, without a port, and restart Sortie:
+
+```yaml
+server:
+  allowed_hosts:
+    - sortie.internal
+```
+
+### `insecure_transport` (403)
+
+The request carried a password, a token, a session cookie, or a link, and Sortie could not tell that it arrived over HTTPS. Plain HTTP is accepted when the `Host` is `localhost` or a loopback address. The log names what to change:
+
+```
+level=WARN msg="credential refused over insecure transport" peer=127.0.0.1 listed=false x_forwarded_proto=none forwarded=none credential=api_token token_id=4DJJLAG773IT3WWV25RCX2ZC65 remedy="if your proxy sent this, add it with server.trusted_proxies: ['127.0.0.0/8'] and restart Sortie; let the proxy send X-Forwarded-Proto: https; any other client has to use HTTPS"
+```
+
+- **Behind a proxy that serves HTTPS**, list the address range of the proxy in `server.trusted_proxies`, have the proxy send `X-Forwarded-Proto: https`, and restart Sortie. Until then, every sign-in through the proxy fails with this code.
+- **Without a proxy**, use an `https://` address. Sortie serves HTTPS itself when `server.tls.cert_file` and `server.tls.key_file` are set.
+
+A token or password that crossed a network over plain HTTP may have been read on the way, so replace it.
+
+### `insufficient_role` (403)
+
+The message is `This action needs the operator role.` or names the `admin` role. Your user or service account is known but its role is too low. Ask an administrator to [change the role](/guides/manage-users/). A token issued with a lower role than its account needs to be replaced.
+
+### `origin_required` and `cross_origin_request_rejected` (403)
+
+Sortie could not confirm that a change came from its own dashboard, and nothing changed. `origin_required` means a request with a session cookie had no `Origin` header, which a proxy or a browser extension may remove. A script needs an API token instead of a cookie. `cross_origin_request_rejected` means the origin does not match; a proxy has to pass on the `Host` header the browser sent, port included.
+
+### `authentication_unavailable` (503)
+
+`Sortie could not read its authentication state, so it did not serve the request.` The database could not be read. The log record `failed to read authentication state` carries the cause in `error`. Check the disk, the file's owner, and whether another program holds the database.
+
+## A setup, invite, or reset link is refused
+
+The page reads **This setup link no longer works** or **This link no longer works**, followed by `It was already used, was replaced by a newer one, or has expired.` The API answers `401` with `link_not_valid`.
+
+A link works once. An invite or reset link expires after 24 hours, and so does a setup link issued for an upgraded installation. A setup link on a new installation stops working when Sortie restarts, unless the same `SORTIE_SETUP_TOKEN` is set again.
+
+- **Setup link**: get a fresh one; see [the setup link is lost](/guides/recover-access/#the-setup-link-is-lost).
+- **Invite or reset link**: if you already set your password, sign in. Otherwise ask an administrator for a [new link](/guides/manage-users/#reset-a-password).
+
+If `sortie admin setup-link` answers `An administrator exists.`, setup is done, and the message names the command to use instead.
+
+## Sign-in is refused although the password is right
+
+```
+Check the name and the password. After several failures Sortie refuses every try for up to 5 minutes. An administrator can issue a reset link.
+```
+
+The API code is `sign_in_refused`. After several failed tries in a row on one name, Sortie refuses every try on it, the right password included, for a wait that grows to 5 minutes. The answer is the same as for a wrong password, an unknown name, or a disabled user. Wait 5 minutes and try once, or ask an administrator for a [reset link](/guides/manage-users/#reset-a-password).
+
+Other answers have other causes:
+
+- `Sortie accepts a password only over a secure connection.` See [`insecure_transport`](#insecure_transport-403).
+- `Too many sign-ins at once. Try again in a few seconds.` The code is `sign_in_busy`. Try again shortly.
+- `This request needs a valid credential.` after you press **Sign in** means the browser did not send the session cookie back. Check that the browser accepts cookies for this address and that a proxy does not remove the `Cookie` or `Set-Cookie` header.
+
+## Your session ended
+
+The sign-in screen says `Your session ended.`, and API requests with the old cookie answer `401`. Sign in again.
+
+A session ends after 12 hours without use, and 7 days after you signed in at the latest. An open dashboard that only refreshes itself does not count as use. It also ends when you sign out, when an administrator disables your user, or when a reset link sets a new password.
+
+## Sortie asks for setup after every container restart
+
+```
+level=INFO msg="no administrator exists; put the token from the setup file after the # of the setup page, or run sortie admin setup-link" setup_file=/home/sortie/.sortie/.sortie.db.setup-token setup_page=http://127.0.0.1:7678/ui/setup
+```
+
+The administrator is kept in the database. Each new container starts with an empty one unless the database is on a volume. The `database path resolved` log line shows the file in `db_path`. Put that file's directory on a volume, then complete setup once more. See [persist the database](/guides/use-sortie-in-docker/#persist-the-database) for Docker and [handle restarts and persistence](/guides/deploy-sortie-to-kubernetes/#handle-restarts-and-persistence) for Kubernetes.
+
+## `sortie admin` or `sortie stats` can't reach the database
+
+Both commands find the database through the workflow file and environment you give them. Start by comparing the path in their message with `db_path` in the `database path resolved` line of the Sortie log.
+
+- **Wrong database.** `sortie admin` says `there is no database at` a path when your workflow file or `SORTIE_DB_PATH` differs from the service's. Pass the same ones.
+- **Wrong account.** `sortie admin` says `no permission to open the database` or `no permission to reach the running Sortie`. Run it on the machine that runs Sortie, as that account or as `root`; see [who can run `sortie admin`](/guides/recover-access/#who-can-run-sortie-admin).
+- **Sortie does not answer.** `another Sortie is using this database and does not answer commands` is what you get on Windows while Sortie runs, so stop it first. On Linux and macOS, Sortie may still be starting or stopping.
+
+`sortie stats` reports `unable to open database file (14)` both for a path with no database and for an account that cannot read the file. Check the path first, then run it as the account that runs Sortie.
+
+For what to do about the other refusals of `sortie admin`, see [the command is refused](/guides/recover-access/#the-command-is-refused).
+
+## A Prometheus target is down
+
+The **Targets** page of Prometheus shows the status Sortie answered with.
+
+| Status | Cause | Remedy |
+|---|---|---|
+| `401 Unauthorized` | Sign-in is on and the scrape sends no valid token. | Send a token, or open the metrics. |
+| `403 Forbidden` | A token was sent over plain HTTP to a name or address that is not loopback. | Scrape over HTTPS; see [`insecure_transport`](#insecure_transport-403). |
+| `403 Forbidden` | The scrape has no token and uses a DNS name that `server.allowed_hosts` lacks. | Add the name, as in [`host_not_allowed`](#host_not_allowed-403). |
+
+Before setup, a new installation serves metrics by address and `localhost`, and refuses an unlisted DNS name with `403`. After an upgrade, an installation that keeps its database, leaves `server.allowed_hosts` unset, and has sign-in off still answers any name. A container that lost its database counts as new.
+
+To scrape without a token after setup, set this and restart Sortie. A target scraped by DNS name needs that name in `server.allowed_hosts` too. Anyone who can reach the port can then read the metrics.
+
+```yaml
+server:
+  metrics_anonymous: true
+```
+
+To send a token instead, create a service account for Prometheus and put the token in a file that Prometheus can read:
+
+```bash
+sortie admin service-account create --role viewer prometheus ./WORKFLOW.md
+(umask 077; sortie admin token create --name scrape prometheus ./WORKFLOW.md > sortie-token)
+```
+
+```yaml
+scrape_configs:
+  - job_name: "sortie"
+    authorization:
+      credentials_file: /etc/prometheus/sortie-token
+    static_configs:
+      - targets: ["localhost:7678"]
+```
+
+For a target on another machine, add `scheme: https`.
+
+## Retry now or Check now answers with an error
+
+The dashboard shows `Sortie could not save the request; nothing changed`. The API answers `500` with `retry_not_saved` or `check_not_saved`. The log has the cause:
+
+```
+level=ERROR msg="failed to record retry request" issue_id=1 issue_identifier=TEST-1 principal_id=network auth_method=network_trust error="save requested retry \"1\": save retry entry \"1\": database is locked (5) (SQLITE_BUSY)"
+```
+
+For **Check now** the message is `failed to record reaction check request`. Sortie has to record the request in its database before it acts. For `database is locked`, close the program that holds the database, such as a SQLite shell or a backup job. Otherwise check the free space on the disk and that Sortie's account can write to the database and its directory. Then try again.

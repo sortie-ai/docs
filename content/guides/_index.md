@@ -32,6 +32,15 @@ Step-by-step instructions for configuring, operating, and extending Sortie.
   {{< card link="run-opencode-in-acp-mode" title="OpenCode ACP Mode" subtitle="Run OpenCode under Sortie over ACP." >}}
 {{< /cards >}}
 
+## Users and sign-in
+
+{{< cards >}}
+  {{< card link="set-up-sign-in" title="Set Up Sign-In" subtitle="Create the first administrator in a terminal, service, container, cluster, or over SSH." >}}
+  {{< card link="turn-on-sign-in" title="Turn On Sign-In" subtitle="Upgrade an installation that is already in use and require sign-in without cutting off your scripts or colleagues." >}}
+  {{< card link="manage-users" title="Manage Users" subtitle="Add people, choose their roles, send invite links, and reset passwords." >}}
+  {{< card link="recover-access" title="Recover Access" subtitle="Get back in after a lost link, a forgotten password, or a disabled administrator." >}}
+{{< /cards >}}
+
 ## Operations
 
 {{< cards >}}
