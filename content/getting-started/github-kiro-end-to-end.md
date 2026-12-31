@@ -315,7 +315,7 @@ git log --oneline -5
 You should see the agent's commit at the top:
 
 ```
-a1b2c3d (HEAD -> sortie/7) sortie(7): automated changes
+a1b2c3d (HEAD -> sortie/7, origin/sortie/7) sortie(7): automated changes
 f4e5d6c (grafted, origin/main, origin/HEAD, main) Initial commit
 ```
 

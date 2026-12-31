@@ -344,8 +344,8 @@ git log --oneline -5
 You should see the agent's commit at the top:
 
 ```
-a1b2c3d sortie(PROJ-55): automated changes
-f4e5d6c (origin/main) Initial commit
+a1b2c3d (HEAD -> sortie/PROJ-55, origin/sortie/PROJ-55) sortie(PROJ-55): automated changes
+f4e5d6c (grafted, origin/main, origin/HEAD, main) Initial commit
 ```
 
 Check what the agent produced:

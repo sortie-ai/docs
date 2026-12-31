@@ -204,7 +204,7 @@ You land on **Overview**, signed in. Open the **Account** menu at the top to see
 
 **Ended today** on [Overview](/reference/dashboard/#overview) names both issues with the ending "review". **History** in the side rail lists a finished mock run for each.
 
-Now open the project in GitLab and look at the two issues. Each one carries the `review` label instead of `backlog`, and both are still open, because `review` is not a terminal state. Had the transition targeted `done` or `wontfix`, Sortie would have closed the issue in the same request that swapped the label. Notice a `review` label you never created in the project's label list: GitLab created it when Sortie first named it in a write.
+Now open the project in GitLab and look at the two issues. Each one carries the `review` label instead of `backlog`, and both are still open, because `review` is not a terminal state. Had the transition targeted `done` or `wontfix`, Sortie would also have closed the issue, with a second request after the label swap. Notice a `review` label you never created in the project's label list: GitLab created it when Sortie first named it in a write.
 
 Here is the lifecycle you watched, end to end:
 
@@ -236,5 +236,3 @@ docker rm -f sortie-gitlab-integration
 - [How to connect Sortie to GitLab](/guides/connect-to-gitlab/) scopes candidates with query filters, maps richer state sets, and covers project and group access tokens.
 - The [GitLab adapter reference](/reference/adapter-gitlab/) documents every tracker field, the label-driven state model, the `query_filter` allowlist, and the error mapping.
 - The [WORKFLOW.md reference](/reference/workflow-config/) lists every field and its default value.
-</content>
-</invoke>

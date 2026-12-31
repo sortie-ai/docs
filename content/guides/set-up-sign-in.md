@@ -9,6 +9,10 @@ url: /guides/set-up-sign-in/
 ---
 Create the first administrator of a new installation and sign in to the dashboard. You open a one-time setup link, choose a name and a password, and sign-in is on. If nobody else uses the machine, you can [skip setup](#skip-setup-on-a-machine-only-you-use) instead.
 
+{{< callout type="warning" >}}
+If scripts or people already use your installation, follow [how to turn on sign-in for an existing installation](/guides/turn-on-sign-in/) instead. Creating the administrator turns sign-in on at once, and an API call without a session or a token then gets `401`.
+{{< /callout >}}
+
 Until then the dashboard shows **Sortie is not set up yet**, and the API answers `401`, on the same machine too. The health probes `/livez` and `/readyz` and the metrics at `/metrics` still answer. Sortie works on issues without waiting for setup.
 
 ## Get the setup link

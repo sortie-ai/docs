@@ -23,7 +23,7 @@ Gitea is self-hosted and OpenCode can run against a model you serve yourself, so
     opencode --version
     ```
 
-    You should see a version string. Sortie resolves `opencode` from `PATH` when a session starts, so this confirms the binary it will launch. OpenCode is published on npm as `@opencode/cli`. To install it, follow the [OpenCode CLI docs](https://opencode.ai/docs/cli/).
+    You should see a version string. Sortie resolves `opencode` from `PATH` when a session starts, so this confirms the binary it will launch. OpenCode is published on npm as `@opencode/cli`. If `opencode-ai` is already installed, run `npm uninstall -g opencode-ai` first. Both packages provide the `opencode` command, so keep only one of them installed. To install it, follow the [OpenCode CLI docs](https://opencode.ai/docs/cli/).
 
 - A locally served, OpenAI-compatible model. OpenCode reaches it through a custom provider whose `baseURL` points at your local endpoint, and the workflow below declares that provider. This tutorial calls it `local`, assumes the server listens on `http://localhost:8000/v1`, and names the model `your-model`. Replace both with your own. Confirm the server answers and lists the model:
 
@@ -215,7 +215,7 @@ The remaining entries keep the run self-contained. `OPENCODE_DISABLE_AUTOUPDATE`
 
 #### Inner turn budget
 
-`agent.max_turns: 3` is Sortie's outer budget. It tells the orchestrator how many turns it may send OpenCode for this issue before it gives up or retries later. OpenCode exposes no inner turn field to Sortie, so each Sortie turn lets OpenCode work until it finishes the turn or `turn_timeout_ms`, one hour here, elapses. The same `opencode acp` process serves every turn of the session.
+`agent.max_turns: 3` is Sortie's outer budget. Sortie runs up to that many turns per session. It stops earlier when the agent reports that it is done, or when the issue leaves the active states in Gitea. At the turn limit, Sortie hands the issue off. OpenCode exposes no inner turn field to Sortie, so each Sortie turn lets OpenCode work until it finishes the turn or `turn_timeout_ms`, one hour here, elapses. The same `opencode acp` process serves every turn of the session.
 
 For the health check task, one run is usually enough. The headroom lets the first session read the codebase, write the change, and run tests without racing a short timeout.
 
@@ -315,7 +315,7 @@ git log --oneline -5
 You should see the agent's commit at the top:
 
 ```text
-a1b2c3d (HEAD -> sortie/3) sortie(3): automated changes
+a1b2c3d (HEAD -> sortie/3, origin/sortie/3) sortie(3): automated changes
 f4e5d6c (grafted, origin/main, origin/HEAD, main) Initial commit
 ```
 

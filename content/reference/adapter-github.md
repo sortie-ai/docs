@@ -8,7 +8,7 @@ url: /reference/adapter-github/
 ---
 The GitHub adapter connects Sortie to **GitHub Issues** via the GitHub REST API. It fetches candidate issues from the issues list endpoint (or the search endpoint when `query_filter` is configured), derives Sortie states from issue labels, normalizes responses to the domain issue model, paginates using `Link` header navigation, and maps HTTP errors to Sortie's normalized error categories. Registered under kind `"github"`.
 
-GitHub Enterprise Server is supported. Set `endpoint` to your GHES base URL. The sub-issue (`parent`) and dependency (`blocked_by`) endpoints are available on all GitHub plans. A 404 on the parent endpoint degrades gracefully to `nil`, since there is legitimately no parent. A 404 on the dependency endpoint is treated as a failure instead: see [blocker extraction](#blocker-extraction).
+GitHub Enterprise Server is supported. Set `endpoint` to your GHES REST API root, which ends in `/api/v3`. The sub-issue (`parent`) and dependency (`blocked_by`) endpoints are available on all GitHub plans. A 404 on the parent endpoint degrades gracefully to `nil`, since there is legitimately no parent. A 404 on the dependency endpoint is treated as a failure instead: see [blocker extraction](#blocker-extraction).
 
 See also: [WORKFLOW.md configuration](/reference/workflow-config/) for the full tracker schema, [error reference](/reference/errors/) for all tracker error kinds, [environment variables](/reference/environment/) for `$VAR` expansion behavior.
 
@@ -33,7 +33,7 @@ The adapter reads its configuration from the `tracker` section of the [WORKFLOW.
 
 ### `endpoint`
 
-The GitHub API base URL. The default value is `https://api.github.com`. For GitHub Enterprise Server, set this to your instance's API root (for example, `https://github.mycompany.com`). Surrounding whitespace and trailing slashes are trimmed.
+The GitHub API base URL. The default value is `https://api.github.com`. For GitHub Enterprise Server, set this to your instance's REST API root, including the `/api/v3` path (for example, `https://github.mycompany.com/api/v3`). Sortie does not append the path. Surrounding whitespace and trailing slashes are trimmed.
 
 A present value must parse as an absolute `http` or `https` URL carrying a hostname, with neither a query nor a fragment; anything else is rejected before any client is built, rather than surfacing later as a network error. A port-only value such as `http://:80` has no hostname and is rejected for the same reason. An IPv6 literal must be bracketed (`http://[fd00::1]:3000`, not `http://fd00::1:3000`), since the unbracketed form cannot be told apart from a host with a trailing port.
 

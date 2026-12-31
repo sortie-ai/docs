@@ -197,7 +197,7 @@ The hooks are the Copilot walkthrough's, unchanged: `after_create` clones the re
 
 ### Prompt template
 
-The body after the closing `---` is the Copilot walkthrough's template, unchanged and with nothing specific to Gemini. Its [prompt template section](/getting-started/github-copilot-end-to-end/#prompt-template) explains how it renders.
+The body after the closing `---` is the Copilot walkthrough's template, unchanged and with nothing specific to Gemini. The prompt template guide explains [how the first run, continuation, and retry branches render](/guides/write-prompt-template/#branch-on-first-run-continuation-and-retry).
 
 ### Validate the configuration
 
@@ -301,7 +301,7 @@ git log --oneline -5
 You should see the agent's commit at the top (`grafted` marks the edge of the shallow clone):
 
 ```
-f979781 (HEAD -> sortie/8) sortie(8): automated changes
+f979781 (HEAD -> sortie/8, origin/sortie/8) sortie(8): automated changes
 20cbd65 (grafted, origin/main, origin/HEAD, main) Initial commit
 ```
 

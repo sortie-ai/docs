@@ -207,6 +207,8 @@ The **`claude-code`** section is a pass-through to the Claude Code CLI:
 
 The distinction matters: `agent.max_turns` is how many times Sortie invokes the agent. `claude-code.max_turns` is how many internal steps the agent takes per invocation. Three Sortie turns with 30 internal turns each gives the agent up to 90 total steps to complete the task.
 
+With `bypassPermissions`, Claude Code runs any tool the model picks, its shell included, with your user account's permissions, and nobody reviews the call first. Point this first run at a repository you can afford to lose, and put the agent in a hardened sandbox before you use this setup for real work: the workspace directory does not confine it. [How to use Sortie in Docker](/guides/use-sortie-in-docker/) covers running it in a container as a non-root user.
+
 ### Prompt template
 
 The body after the closing `---` is a Go `text/template` rendered per issue. Template variables like `{{ .issue.identifier }}` are filled with data from Jira.
@@ -323,8 +325,8 @@ git log --oneline -5
 You should see the agent's commit at the top:
 
 ```
-a1b2c3d sortie(PROJ-55): automated changes
-f4e5d6c (origin/main) Initial commit
+a1b2c3d (HEAD -> sortie/PROJ-55, origin/sortie/PROJ-55) sortie(PROJ-55): automated changes
+f4e5d6c (grafted, origin/main, origin/HEAD, main) Initial commit
 ```
 
 Check what the agent produced:

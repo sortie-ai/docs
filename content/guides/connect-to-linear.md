@@ -95,7 +95,7 @@ The names you write do not have to match Linear's casing. At startup Sortie read
 What Sortie does not tolerate is a name no state on the team carries. That fails when the adapter is built, not silently as an empty candidate list:
 
 ```
-level=ERROR msg="failed to construct tracker adapter" error="state \"In Review\" not found in team \"ENG\""
+level=ERROR msg="failed to construct tracker adapter" error="tracker: tracker_payload_error: state \"In Review\" not found in team \"ENG\""
 ```
 
 `In Review` is not one of a new team's default states, so add it to the team in Linear before you reference it here. Keep `handoff_state` out of `active_states`, or Sortie picks the issue up again on the next poll. Keep it out of `terminal_states` too, because a handoff is not a close. `sortie validate` reports either collision as an error, and Sortie refuses to start.
@@ -209,8 +209,8 @@ sortie --dry-run ./WORKFLOW.md
 Before polling, Sortie checks Linear: the credential check, the team-key lookup, and the resolution of every configured state name against the team. Misconfiguration surfaces here, before any agent runs:
 
 ```
-level=ERROR msg="failed to construct tracker adapter" error="unknown team key \"ENG\""
-level=ERROR msg="failed to construct tracker adapter" error="state \"In Review\" not found in team \"ENG\""
+level=ERROR msg="failed to construct tracker adapter" error="tracker: tracker_payload_error: unknown team key \"ENG\""
+level=ERROR msg="failed to construct tracker adapter" error="tracker: tracker_payload_error: state \"In Review\" not found in team \"ENG\""
 ```
 
 An invalid key fails at the same point, carrying Linear's `Authentication required, not authenticated`. When these checks pass, `--dry-run` fetches one page of candidates and reports them without dispatching:

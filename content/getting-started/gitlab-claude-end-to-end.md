@@ -179,7 +179,7 @@ One GitLab detail surfaces right where `before_run` names the branch. `SORTIE_IS
 
 The `agent` and `claude-code` blocks control the agent at different levels.
 
-The **`agent`** block configures the orchestrator's scheduling behavior. `kind: claude-code` selects the Claude Code adapter, registered under the `claude-code` kind, and `command: claude` names the binary it launches. `max_turns: 3` lets Sortie invoke the agent up to three times for this issue; after each turn Sortie re-checks the issue state in GitLab, and a move to a terminal state ends the session. `turn_timeout_ms: 1800000` gives each turn 30 minutes. `max_concurrent_agents: 1` runs one agent at a time, which is all a single issue needs.
+The **`agent`** block configures the orchestrator's scheduling behavior. `kind: claude-code` selects the Claude Code adapter, registered under the `claude-code` kind, and `command: claude` names the binary it launches. `max_turns: 3` lets Sortie run up to three turns per session. It stops earlier when the agent reports that it is done, or when the issue leaves the active states in GitLab. At the turn limit, Sortie hands the issue off. `turn_timeout_ms: 1800000` gives each turn 30 minutes. `max_concurrent_agents: 1` runs one agent at a time, which is all a single issue needs.
 
 The **`claude-code`** block is a pass-through to the CLI. Sortie translates each field into a flag on the `claude` invocation and leaves anything you omit off the command line entirely.
 
@@ -192,6 +192,8 @@ The credentials do different jobs. `SORTIE_GITLAB_TOKEN` authenticates Sortie to
 #### Permission mode
 
 `permission_mode: bypassPermissions` auto-approves all tool calls. It is the value to use for unattended operation, and the only one Sortie accepts. Leaving the field out does not make the session interactive: the adapter falls back to the deprecated `--dangerously-skip-permissions`, which bypasses the same checks. Every other mode, `default` included, can stop and prompt, and an unattended run has nobody to answer, so Sortie refuses it before the run starts rather than letting the session reach the prompt.
+
+With that setting, Claude Code runs any tool the model picks, its shell included, with your user account's permissions, and nobody reviews the call first. Point this first run at a repository you can afford to lose, and put the agent in a hardened sandbox before you use this setup for real work: the workspace directory does not confine it. [How to use Sortie in Docker](/guides/use-sortie-in-docker/) covers running it in a container as a non-root user.
 
 #### Model
 
@@ -297,7 +299,7 @@ git log --oneline -5
 You should see the agent's commit at the top:
 
 ```text
-a1b2c3d (HEAD -> sortie/2) sortie(2): automated changes
+a1b2c3d (HEAD -> sortie/2, origin/sortie/2) sortie(2): automated changes
 f4e5d6c (grafted, origin/main, origin/HEAD, main) Initial commit
 ```
 
@@ -317,7 +319,7 @@ git ls-remote "$SORTIE_REPO_URL" "refs/heads/sortie/2"
 
 You should see a commit hash.
 
-Now open the issue in GitLab. It carries the `review` label, the `backlog` label is gone, and the issue is still open, because `review` is not a terminal state. Had the transition targeted `done` or `wontfix`, Sortie would have closed the issue in the same request that swapped the label.
+Now open the issue in GitLab. It carries the `review` label, the `backlog` label is gone, and the issue is still open, because `review` is not a terminal state. Had the transition targeted `done` or `wontfix`, Sortie would also have closed the issue, with a second request after the label swap.
 
 Neither change shows up as a comment on the issue. GitLab records a label swap and a state change as system notes in the activity feed, and Sortie filters system notes out when it reads an issue's comments, so nothing Sortie did here pollutes the thread an agent would later read.
 

@@ -71,13 +71,13 @@ TOKEN=$(curl -sS \
   | jq -r '.sha1')
 ```
 
-Confirm you captured it:
+Confirm you captured it, without printing the token:
 
 ```bash
-echo "$TOKEN"
+echo "${#TOKEN}"
 ```
 
-You should see a 40-character hex string. A Gitea token has no prefix, so this string is the whole credential.
+You should see `40`, the length of a Gitea token. `0` or `4` means the request returned no token: `jq` prints `null` for a response that carries none.
 
 Create the repository. This one call uses your username and password, because repository creation needs broader access than the token carries. Every call after it uses the token:
 

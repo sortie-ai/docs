@@ -49,11 +49,13 @@ Workers never reach a real turn. Before it starts work on an issue, Sortie opens
 
 The message ends with what the agent itself reported, here Claude Code's answer to a missing `ANTHROPIC_API_KEY`, but it does not name the variable that is missing or wrong. The steps below find it.
 
-1. Verify the variable is set:
+1. Verify the variable is set, without printing it:
 
     ```bash
-    echo "${ANTHROPIC_API_KEY:-(unset)}"
+    echo "${ANTHROPIC_API_KEY:+set}"
     ```
+
+    You should see `set`. A blank line means the variable is unset or empty.
 
 2. For AWS Bedrock or Google Vertex AI, verify all required variables are set. See [environment variables reference](/reference/environment/) for the full list.
 
@@ -304,11 +306,13 @@ Here the tracker refuses Sortie's token. If Sortie refuses a request of yours, f
 
 The API token is wrong, expired, or lacks required permissions. On Jira and GitHub, Sortie does not stop polling on this error. It logs it and retries on the next poll interval, so you will see it repeat until you fix the credential. Gitea, GitLab, and Linear check the token at startup, so there Sortie does not start and logs `failed to construct tracker adapter` with `tracker_auth_error`.
 
-1. Verify the environment variable resolves to a non-empty value:
+1. Verify the environment variable resolves to a non-empty value, without printing it:
 
     ```bash
-    echo "${SORTIE_JIRA_API_KEY:-(unset)}"
+    echo "${SORTIE_JIRA_API_KEY:+set}"
     ```
+
+    You should see `set`. A blank line means the variable is unset or empty.
 
 2. Test the token directly:
 

@@ -128,8 +128,10 @@ tracker:
 Sortie uses the Jira transitions API: it fetches available transitions for the issue, finds one whose target status matches `handoff_state` (case-insensitive), and executes it. If no matching transition exists (because the Jira workflow does not allow it from the current status), Sortie logs a warning:
 
 ```
-level=WARN msg="handoff transition failed, scheduling continuation retry" handoff_state="Human Review" error="tracker: tracker_payload_error: no transition to state \"Human Review\" available for issue PROJ-42"
+level=WARN msg="handoff transition failed, scheduling continuation retry" handoff_state="Human Review" error="tracker: tracker_payload_error: no transition to state \"Human Review\" available for issue 10042"
 ```
+
+The number at the end of the error is Jira's internal issue ID, not the issue key.
 
 Constraints:
 
@@ -263,7 +265,7 @@ Jira enforces rate limits on API calls. Sortie does not throttle client-side; it
 ### Unreachable handoff transition
 
 ```
-level=WARN msg="handoff transition failed, scheduling continuation retry" handoff_state="Human Review" error="tracker: tracker_payload_error: no transition to state \"Human Review\" available for issue PROJ-42"
+level=WARN msg="handoff transition failed, scheduling continuation retry" handoff_state="Human Review" error="tracker: tracker_payload_error: no transition to state \"Human Review\" available for issue 10042"
 ```
 
 The target state isn't reachable from the issue's current status in your Jira workflow. Open the Jira workflow editor and confirm that a transition exists from the expected source status to your `handoff_state`.

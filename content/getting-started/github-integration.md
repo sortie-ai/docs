@@ -35,7 +35,7 @@ Export the token in your shell:
 export SORTIE_GITHUB_TOKEN="ghp_your-token-here"
 ```
 
-No endpoint variable is needed. Sortie defaults to `https://api.github.com`. If you use GitHub Enterprise Server, set `tracker.endpoint` in your workflow file to your instance URL.
+No endpoint variable is needed. Sortie defaults to `https://api.github.com`. If you use GitHub Enterprise Server, set `tracker.endpoint` in your workflow file to the instance's REST API root, which ends in `/api/v3` (for example, `https://github.mycompany.com/api/v3`).
 
 We reference this variable from `WORKFLOW.md` using the `$SORTIE_GITHUB_TOKEN` syntax. Sortie resolves it from the environment at config load time, so the token never appears in the workflow file itself.
 

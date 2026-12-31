@@ -31,13 +31,13 @@ export SORTIE_LINEAR_API_KEY="lin_api_..."
 
 Linear sends this key in the `Authorization` header verbatim, with no `Bearer` prefix. Sortie passes it through unchanged, so the value must be the bare key with no scheme and no surrounding whitespace. We reference it from `WORKFLOW.md` with the `$SORTIE_LINEAR_API_KEY` syntax, so the key never appears in the file itself.
 
-Verify the variable is set:
+Verify the variable is set, without printing the key:
 
 ```bash
-echo "$SORTIE_LINEAR_API_KEY"
+echo "${SORTIE_LINEAR_API_KEY:+set}"
 ```
 
-You should see your key printed back. If the output is blank, re-run the `export` command.
+You should see `set`. If the output is blank, run the `export` command again.
 
 ### Find your team key
 
