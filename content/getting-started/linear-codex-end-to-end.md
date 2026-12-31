@@ -1,12 +1,12 @@
 ---
-title: Run the Full Cycle with Linear and Codex CLI
+title: "Run Codex CLI on Linear Issues, End to End"
 linkTitle: "Linear + Codex End-to-End"
-description: "Tutorial: connect Sortie to Linear and the Codex CLI, clone a repo, let the agent write code, push to a branch, and watch the issue move to Done."
+description: "Tutorial: connect Sortie to Linear and the Codex CLI, clone a repo, let the agent write code, push to a branch, and watch the issue move to In Review."
 author: Sortie AI
 date: 2026-06-15
 weight: 100
 ---
-In this tutorial, we will wire Sortie to a Linear team and the OpenAI Codex CLI, then watch the full automation cycle: Sortie picks up a Linear issue, clones your repository, launches Codex to write and commit code, pushes the result to a branch, and transitions the issue to Done. No manual intervention required.
+In this tutorial, we will wire Sortie to a Linear team and the OpenAI Codex CLI, then watch the full automation cycle: Sortie picks up a Linear issue, clones your repository, launches Codex to write and commit code, pushes the result to a branch, and transitions the issue to In Review. No manual intervention required.
 
 The [Linear integration tutorial](/getting-started/linear-integration/) proved that Sortie can talk to your tracker. This tutorial adds the Codex CLI agent adapter, workspace hooks for git operations, and a prompt template that guides the agent through the task. The agent here is the same one the [Jira + Codex tutorial](/getting-started/jira-codex-end-to-end/) uses. Only the tracker changed.
 
@@ -79,8 +79,9 @@ tracker:
   query_filter: '{"labels": {"some": {"name": {"eq": "agent-ready"}}}}'
   active_states:
     - Todo
-  handoff_state: Done
+  handoff_state: In Review
   terminal_states:
+    - Done
     - Canceled
     - Duplicate
 
@@ -173,7 +174,7 @@ Let's walk through the tracker block and then the parts that were not in the Lin
 
 The `tracker` block is the Linear configuration from the [Linear integration tutorial](/getting-started/linear-integration/). `kind: linear` selects the Linear adapter. `api_key: $SORTIE_LINEAR_API_KEY` resolves the key you exported, which Linear takes verbatim with no `Bearer` prefix. `project: ENG` is your Linear team key, the prefix on issue identifiers, not a Linear project. `active_states` and `terminal_states` are team-scoped workflow-state names, matched against your team's states at startup. `query_filter` keeps Sortie to the `agent-ready` issue you created.
 
-The one change for this tutorial is `handoff_state: Done`. When the agent finishes, Sortie moves the issue to `Done`, the completed state that Linear teams start with. We keep `Done` out of `terminal_states` so the handoff target and the cleanup set stay distinct. For the full Linear `tracker` field set, see the [Linear adapter reference](/reference/adapter-linear/).
+`handoff_state: In Review` is the status you checked for in that tutorial. When the agent finishes, Sortie moves the issue there and leaves it open, so a person reads the branch before anyone marks the issue `Done`. For the full Linear `tracker` field set, see the [Linear adapter reference](/reference/adapter-linear/).
 
 ### Workspace and hooks
 
@@ -276,7 +277,7 @@ level=INFO msg="turn completed" issue_id=a7c4f8e2-1b9d-4e3a-8f2c-6d5e4a3b2c1f is
 level=INFO msg="agent signaled status, exiting worker" issue_id=a7c4f8e2-1b9d-4e3a-8f2c-6d5e4a3b2c1f issue_identifier=ENG-42 session_id=… status=needs-human-review turns_completed=1
 level=INFO msg="running hook" issue_id=a7c4f8e2-1b9d-4e3a-8f2c-6d5e4a3b2c1f issue_identifier=ENG-42 session_id=… hook=after_run workspace=…/workspaces/ENG-42
 level=INFO msg="worker exiting" issue_id=a7c4f8e2-1b9d-4e3a-8f2c-6d5e4a3b2c1f issue_identifier=ENG-42 session_id=… exit_kind=normal turns_completed=1
-level=INFO msg="handoff transition succeeded, releasing claim" issue_id=a7c4f8e2-1b9d-4e3a-8f2c-6d5e4a3b2c1f issue_identifier=ENG-42 session_id=… handoff_state=Done ...
+level=INFO msg="handoff transition succeeded, releasing claim" issue_id=a7c4f8e2-1b9d-4e3a-8f2c-6d5e4a3b2c1f issue_identifier=ENG-42 session_id=… handoff_state="In Review" ...
 level=INFO msg="tick completed" candidates=0 dispatched=0 ... running=0 retrying=0 ...
 ```
 
@@ -290,12 +291,12 @@ Here is the full lifecycle, step by step:
 4. Sortie launched `codex app-server`, initialized the JSON-RPC session, and started a thread.
 5. The Codex agent read the codebase, wrote an implementation, ran tests, and completed the turn.
 6. `after_run` committed the changes and pushed the branch.
-7. Sortie transitioned the Linear issue from `Todo` to `Done`.
+7. Sortie transitioned the Linear issue from `Todo` to `In Review`.
 8. The next poll found zero candidates and went idle.
 
 ### Check the dashboard
 
-On [Overview](/reference/dashboard/#overview), `ENG-42` has moved to **Ended today** with the ending "Done". [History](/reference/dashboard/#history) holds the run with its turns, duration, tokens, and status.
+On [Overview](/reference/dashboard/#overview), `ENG-42` has moved to **Ended today** with the ending "In Review". [History](/reference/dashboard/#history) holds the run with its turns, duration, tokens, and status.
 
 Now press **Ctrl+C** in the terminal to stop Sortie.
 
@@ -331,7 +332,7 @@ git ls-remote git@github.com:yourorg/yourrepo.git "refs/heads/sortie/ENG-42"
 
 You should see a commit hash. The `sortie/ENG-42` branch is on your remote, ready for a pull request.
 
-Open the issue in Linear in your browser. The status reads `Done`. On a board view, the card has moved to the Done column.
+Open the issue in Linear in your browser. The status reads `In Review`. On a board view, the card has moved to the In Review column. The issue stays open, waiting for you to read the branch and decide what happens next.
 
 {{% /steps %}}
 
