@@ -1,5 +1,5 @@
 ---
-title: "Run the Full Cycle with Gemini CLI"
+title: "Run Gemini CLI on GitHub Issues, End to End"
 linkTitle: "GitHub + Gemini CLI End-to-End"
 description: "Tutorial: connect Sortie to GitHub Issues and Gemini CLI over the Agent Client Protocol, clone a repo, let the agent write code, push to a branch, and watch the issue move to review."
 author: Sortie AI

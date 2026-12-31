@@ -1,5 +1,5 @@
 ---
-title: "Run the Full Cycle with Copilot CLI"
+title: "Run Copilot CLI on GitHub Issues, End to End"
 linkTitle: "GitHub + Copilot End-to-End"
 description: "Tutorial: connect Sortie to GitHub Issues and Copilot CLI, clone a repo, let the agent write code, push to a branch, and watch the issue move to review."
 author: Sortie AI

@@ -9,6 +9,8 @@ url: /guides/connect-to-github/
 ---
 This guide configures Sortie to poll issues from a GitHub repository, dispatch agents, and track state through labels. By the end, you'll have a working `WORKFLOW.md` that authenticates against GitHub, maps your issue labels to Sortie states, and reports status changes back to the repo.
 
+For a guided walkthrough of this setup against a live repository, see the [GitHub integration tutorial](/getting-started/github-integration/).
+
 ## Prerequisites
 
 - Sortie installed and on your `PATH` ([installation guide](/getting-started/installation/))

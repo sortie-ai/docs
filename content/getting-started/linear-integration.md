@@ -1,7 +1,7 @@
 ---
-title: Connect Sortie to Linear
+title: Try Sortie with Linear and a Mock Agent
 linkTitle: "Linear Integration"
-description: "Tutorial: connect Sortie to a live Linear team, poll for issues, process them with a mock agent, and watch Sortie update the workflow state automatically."
+description: "Tutorial: a first Sortie trial run on a real Linear team with a mock agent. No coding agent needed; watch the issue's workflow state change."
 author: Sortie AI
 date: 2026-06-15
 weight: 45

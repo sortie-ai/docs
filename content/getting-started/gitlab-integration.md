@@ -1,7 +1,7 @@
 ---
-title: Connect Sortie to GitLab
+title: Try Sortie with GitLab and a Mock Agent
 linkTitle: "GitLab Integration"
-description: "Tutorial: connect Sortie to a GitLab project on GitLab.com or a self-managed instance, poll for issues, process them with a mock agent, and watch Sortie update the label-driven state automatically."
+description: "Tutorial: a first Sortie trial run on a real GitLab project with a mock agent. No coding agent needed; watch the issues' state labels change."
 author: Sortie AI
 date: 2026-08-06
 weight: 48
@@ -233,7 +233,7 @@ docker rm -f sortie-gitlab-integration
 ## Where to go next
 
 - The [GitLab and Claude Code end-to-end tutorial](/getting-started/gitlab-claude-end-to-end/) swaps the mock agent for Claude Code.
-- [Connect Sortie to GitLab](/guides/connect-to-gitlab/) scopes candidates with query filters, maps richer state sets, and covers project and group access tokens.
+- [How to connect Sortie to GitLab](/guides/connect-to-gitlab/) scopes candidates with query filters, maps richer state sets, and covers project and group access tokens.
 - The [GitLab adapter reference](/reference/adapter-gitlab/) documents every tracker field, the label-driven state model, the `query_filter` allowlist, and the error mapping.
 - The [WORKFLOW.md reference](/reference/workflow-config/) lists every field and its default value.
 </content>

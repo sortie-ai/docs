@@ -1,5 +1,5 @@
 ---
-title: Run the Full Cycle with GitLab and Claude Code
+title: "Run Claude Code on GitLab Issues, End to End"
 linkTitle: "GitLab + Claude Code End-to-End"
 description: "Tutorial: connect Sortie to GitLab and the Claude Code CLI, clone a repository, let the agent write code, push a branch, and watch the issue move to a done state."
 author: Sortie AI

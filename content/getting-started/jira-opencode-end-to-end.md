@@ -1,5 +1,5 @@
 ---
-title: Run the Full Cycle with OpenCode CLI
+title: "Run OpenCode on Jira Tickets, End to End"
 linkTitle: "Jira + OpenCode End-to-End"
 description: "Tutorial: connect Sortie to Jira and the OpenCode CLI, clone a repo, let the agent write code, push to a branch, and watch the issue move to In Review."
 author: Sortie AI

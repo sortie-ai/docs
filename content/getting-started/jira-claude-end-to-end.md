@@ -1,5 +1,5 @@
 ---
-title: Run the Full Cycle with Claude Code
+title: "Run Claude Code on Jira Tickets, End to End"
 linkTitle: "Jira + Claude End-to-End"
 description: "Tutorial: connect Sortie to Jira and Claude Code, clone a repo, let the agent write code, push to a branch, and watch the issue move to In Review."
 author: Sortie AI

@@ -1,7 +1,7 @@
 ---
-title: Connect Sortie to Jira Cloud
+title: Try Sortie with Jira Cloud and a Mock Agent
 linkTitle: "Jira Integration"
-description: "Tutorial: connect Sortie to a real Jira Cloud project, poll for issues, process them with a mock agent, and see Sortie update Jira status automatically."
+description: "Tutorial: a first Sortie trial run on a real Jira Cloud project with a mock agent. No coding agent needed; watch the issue move to In Review."
 author: Sortie AI
 date: 2026-03-23
 weight: 30

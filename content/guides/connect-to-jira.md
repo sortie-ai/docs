@@ -9,6 +9,8 @@ url: /guides/connect-to-jira/
 ---
 This guide configures Sortie to poll issues from a Jira project, dispatch agents, and transition issues through your Jira workflow. By the end, you will have a working `WORKFLOW.md` that authenticates against your Jira instance, fetches the right issues, and reports back status changes.
 
+For a guided walkthrough of this setup against a live project, see the [Jira integration tutorial](/getting-started/jira-integration/).
+
 > **Jira Server and Data Center:** This guide walks through the Cloud setup (REST API v3, Basic auth with `email:token`). If you are connecting to a self-hosted Jira Server or Data Center instance, see the [Jira adapter reference](/reference/adapter-jira/#api_version) for v2 configuration, Bearer/PAT authentication, and the `api_version: "2"` field.
 
 ## Prerequisites

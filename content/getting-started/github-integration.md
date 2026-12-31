@@ -1,7 +1,7 @@
 ---
-title: "Connect Sortie to GitHub Issues"
+title: Try Sortie with GitHub Issues and a Mock Agent
 linkTitle: "GitHub Integration"
-description: "Tutorial: connect Sortie to GitHub Issues, poll labeled issues, run a mock agent, and watch Sortie swap labels to hand each issue off for review."
+description: "Tutorial: a first Sortie trial run on a real GitHub repository with a mock agent. No coding agent needed; watch the issue's state label change."
 author: Sortie AI
 date: 2026-03-30
 weight: 40

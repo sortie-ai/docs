@@ -1,5 +1,5 @@
 ---
-title: "Run the Full Cycle with Kiro CLI"
+title: "Run Kiro CLI on GitHub Issues, End to End"
 linkTitle: "GitHub + Kiro End-to-End"
 description: "Tutorial: connect Sortie to GitHub Issues and the Kiro CLI, clone a repo, let the agent write code, push to a branch, open a pull request, and watch the issue transition."
 author: Sortie AI

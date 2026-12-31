@@ -1,7 +1,7 @@
 ---
-title: Connect Sortie to Gitea
+title: Try Sortie with Gitea and a Mock Agent
 linkTitle: "Gitea Integration"
-description: "Tutorial: stand up a local Gitea in a container, connect Sortie to it, poll for issues, process them with a mock agent, and watch Sortie update the label-driven state automatically."
+description: "Tutorial: a first Sortie trial run on a real Gitea in a local container with a mock agent. No coding agent or account needed; watch state labels change."
 author: Sortie AI
 date: 2026-07-16
 weight: 47
@@ -297,7 +297,7 @@ The container, its repository, and every issue and label go with it.
 ## Where to go next
 
 - The [Gitea and OpenCode end-to-end tutorial](/getting-started/gitea-opencode-end-to-end/) swaps the mock agent for the OpenCode CLI, adds workspace hooks, and pushes code to a branch.
-- [Connect Sortie to Gitea](/guides/connect-to-gitea/) scopes candidates with query filters, maps richer state sets, and points Sortie at an existing instance.
+- [How to connect Sortie to Gitea](/guides/connect-to-gitea/) scopes candidates with query filters, maps richer state sets, and points Sortie at an existing instance.
 - [Write a prompt template](/guides/write-prompt-template/) gives a real agent detailed instructions from issue fields, conditionals, and template functions.
 - The [Gitea adapter reference](/reference/adapter-gitea/) documents every tracker field, the label-driven state model, and the error mapping.
 - The [WORKFLOW.md reference](/reference/workflow-config/) lists every field and its default value.

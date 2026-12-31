@@ -9,6 +9,8 @@ url: /guides/connect-to-linear/
 ---
 This guide configures Sortie to poll issues from a Linear team, dispatch agents, and move issues through your team's workflow. By the end you will have a working `WORKFLOW.md` that authenticates against Linear with a personal API key, fetches the right issues, maps your team's states, and reports status changes back.
 
+For a guided walkthrough of this setup against a live team, see the [Linear integration tutorial](/getting-started/linear-integration/).
+
 ## Prerequisites
 
 - Sortie installed and on your `PATH`, with the quick start completed using the file adapter ([quick start](/getting-started/quick-start/))

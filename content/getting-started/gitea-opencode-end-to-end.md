@@ -1,5 +1,5 @@
 ---
-title: Run the Full Cycle with Gitea and OpenCode CLI
+title: "Run OpenCode on Gitea Issues, End to End"
 linkTitle: "Gitea + OpenCode End-to-End"
 description: "Tutorial: connect Sortie to Gitea and the OpenCode CLI, clone a repo, let the agent write code, push to a branch, and hand the issue off to a review state on a fully self-hosted stack."
 author: Sortie AI
