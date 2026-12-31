@@ -103,11 +103,11 @@ Debounce prevents premature dispatch while a reviewer is still commenting. A rev
 ## How the review loop works
 
 1. The agent completes coding and pushes a PR. The `after_run` hook writes `pr_number`, `owner`, `repo`, and `branch` to `.sortie/scm.json`.
-2. On normal worker exit, the orchestrator reads this metadata and creates a pending review reaction. Polling begins on the next reconcile tick.
+2. On normal worker exit, the orchestrator reads this metadata and creates a pending review reaction. Polling begins on the next reconcile tick. Sortie pauses it while a review fix is queued or running, and resumes it when the run ends.
 3. A reviewer requests changes and leaves inline comments. Each forge spells that state differently, and each adapter selects against its own spelling. Comment-only and approving reviews do not trigger the loop.
 4. Sortie detects the comments on its next poll after the debounce window expires.
 5. [Outdated comments](/reference/reactions/#outdated-comments) are dropped unless they can still need an answer, such as a reply written after the code changed. Comments whose author the forge marks as a bot account are dropped too. Gitea carries no bot marker, so nothing is excluded there; see the [Gitea adapter reference](/reference/adapter-gitea/#bot-classification).
-6. Sortie builds a fingerprint from the remaining comment IDs. If this fingerprint was already dispatched, it skips (deduplication).
+6. Sortie builds a fingerprint from the remaining comment IDs. If this fingerprint was already dispatched and no fix run for it has ended since, it skips (deduplication).
 7. Sortie checks whether the set holds a comment that no earlier run of the issue was given. If every comment was given before, for example because a fix made some of them outdated, no turn starts and no budget is spent.
 8. Otherwise Sortie dispatches a continuation turn with all remaining review comments as structured prompt context.
 9. The agent addresses the comments, commits, and pushes fixes.
@@ -151,7 +151,7 @@ For template syntax details, see [Write a prompt template](/guides/write-prompt-
 
 ### Choose between an added block and an exclusive branch
 
-A review-fix run counts every comment it carries as given, whichever prompt it receives, and records that when the run exits normally. The shape of your template decides what else the run receives. An added block, like the one above, sends the work prompt and the comments, on every turn of the run. A branch in an exclusive `{{ if }}` / `{{ else }}` chain sends the comments without the work prompt. The rule is in [built-in reaction prompts](/reference/workflow-config/#built-in-reaction-prompts).
+A review-fix run counts every comment it carries as given, whichever prompt it receives, and records that when the run exits normally. A run that fails, is cancelled, stops `blocked`, or has its handoff withheld records nothing for these comments, so they can start another turn. The shape of your template decides what else the run receives. An added block, like the one above, sends the work prompt and the comments, on every turn of the run. A branch in an exclusive `{{ if }}` / `{{ else }}` chain sends the comments without the work prompt. The rule is in [built-in reaction prompts](/reference/workflow-config/#built-in-reaction-prompts).
 
 ### Give a new run its pending review comments
 
@@ -342,8 +342,11 @@ grep "outdated comments reach no run" sortie.log
 # Debounce active: comments within the window
 grep "review comments within debounce window" sortie.log
 
-# Fingerprint already dispatched: deduplication working
-grep "review comments already dispatched for this fingerprint" sortie.log
+# Comments already acted on, nothing to do (debug level)
+grep "not acting on review comments for this fingerprint" sortie.log
+
+# A park, a budget, or the issue's state holds the fix (debug level)
+grep "issue on hold, deferring" sortie.log
 
 # Turn cap spent and a new comment arrived, escalation triggered
 grep "review fix continuation turns exhausted" sortie.log
@@ -392,6 +395,8 @@ sqlite3 .sortie.db "SELECT comment_id FROM reaction_handoffs WHERE kind='review'
 Rows are never deleted, and the table starts empty after an upgrade, so a comment given before the upgrade can be given once more.
 
 ## Troubleshooting
+
+If a comment is waiting and no review turn starts, see [why no fix starts](/guides/setup-pr-reactions/#a-check-is-red-or-a-comment-is-open-and-no-fix-starts).
 
 ### A reply did not reach the agent
 

@@ -35,7 +35,9 @@ Once activated, Sortie hooks into the worker exit path. After each normal worker
 - **Pending.** Checks are still running. Sortie re-checks on the next tick.
 - **Failing.** At least one check failed. Sortie dispatches a continuation run with failure context injected into the prompt.
 
-The watch is bounded by `watch_window_ms` (default twenty-four hours), measured from the pull request's last recorded commit rather than from when the watch started (a [token limit park](/reference/reactions/#token-limit-parks-hold-fix-reactions) can move that start later). Reaching that age drops the entry with a log warning and no escalation; a value of `0` removes the bound. An entry with a standing escalation is never dropped by the window.
+Sortie pauses the watch while its CI fix is queued or running and resumes it when the run ends. If the same commit is still red, another fix follows while tries remain. If the checks are red and no fix starts, see [why no fix starts](/guides/setup-pr-reactions/#a-check-is-red-or-a-comment-is-open-and-no-fix-starts).
+
+The watch is bounded by `watch_window_ms` (default twenty-four hours), measured from the pull request's last recorded commit rather than from when the watch started (a [hold](/reference/reactions/#held-fix-reactions) or a dropped fix can move that start later). Reaching that age drops the entry with a log warning and no escalation; a value of `0` removes the bound. An entry with a standing escalation is never dropped by the window.
 
 If you don't see CI feedback triggering, check that your `after_run` hook writes `.sortie/scm.json` with `pr_number`, `owner`, `repo`, and `branch` all present. A workspace whose metadata carries a branch but no pull request identity logs `ci watch not seeded: workspace metadata missing pull request identity` at debug level; grep your logs for it to confirm this is the cause.
 
@@ -230,9 +232,9 @@ CI-fix dispatches are distinct from error retries and continuation retries. They
 | Agent success, issue still active | 1 second | `agent.max_sessions` | None |
 | CI failure on pushed branch | 1 second | `reactions.ci_failure.max_retries` | None |
 
-Both `reactions.ci_failure.max_retries` and `agent.max_sessions` are evaluated independently. When either limit is exhausted, its corresponding escalation fires. CI-fix dispatches use a fixed 1-second delay, not exponential backoff, because CI failures are a signal to try fixing code, not a sign of transient infrastructure problems.
+Both `reactions.ci_failure.max_retries` and `agent.max_sessions` are evaluated independently. When `max_retries` is used up, the CI escalation fires. When `max_sessions` is used up, the issue is held, and a waiting CI fix needs [more room than one extra session](/reference/reactions/#failing-checks-and-agentmax_sessions) to start. CI-fix dispatches use a fixed 1-second delay, not exponential backoff, because CI failures are a signal to try fixing code, not a sign of transient infrastructure problems.
 
-If the agent signals `blocked` via `.sortie/status` during a CI-fix run, the orchestrator respects that signal and stops running further CI checks. A CI-fix continuation runs as an ordinary agent session, so it drives the issue's state like any normal dispatch, and the issue is [parked](/concepts/agent-communication/) with the escalation label rather than merely released. For details on the agent-to-orchestrator protocol, see the [agent extensions reference](/reference/agent-extensions/).
+If the agent signals `blocked` via `.sortie/status` during a CI-fix run, the issue is [parked](/concepts/agent-communication/) with the escalation label rather than merely released, because a CI-fix continuation drives the issue's state like any normal dispatch. Sortie keeps reading the checks but [starts no fix](/reference/reactions/#held-fix-reactions) until you release the park. For details on the agent-to-orchestrator protocol, see the [agent extensions reference](/reference/agent-extensions/).
 
 Self-review and CI feedback address different failure classes at different points in the pipeline. Self-review runs inside the worker before exit, catching local issues (test failures, lint errors) with verification commands you configure. CI feedback runs after the worker exits and the code is pushed, catching integration failures reported through the CI provider's status API.
 

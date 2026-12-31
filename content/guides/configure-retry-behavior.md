@@ -41,7 +41,7 @@ When the budget is exhausted, you'll see this in the logs:
 level=WARN msg="effort budget exhausted, blocking re-dispatch" issue_id="PROJ-42" issue_identifier="PROJ-42" reason="session_budget" count=3 max_sessions=3
 ```
 
-The issue now waits for a person. Its [page on the dashboard](/reference/dashboard/#issue-page) shows what each session did.
+The issue now waits for a person. Its [page on the dashboard](/reference/dashboard/#issue-page) shows what each session did. Fixes for its pull request [wait too](/reference/reactions/#held-fix-reactions).
 
 A second ceiling guards cost rather than attempts. When [`agent.max_tokens`](/reference/workflow-config/#agent) is set, Sortie also sums the tokens consumed across the issue's completed sessions before every re-dispatch and blocks the issue once the sum reaches the budget. The effect at that point is identical to session exhaustion: claim released, retry entry dropped, issue left for human review. [`agent.max_cost_usd`](/reference/workflow-config/#agent) does the same for the issue's estimated cost in dollars.
 
@@ -81,6 +81,8 @@ Parking:
 - stops the retry sequence
 - releases Sortie's claim on the issue
 - holds the issue out of dispatch until you release it
+
+While an issue is parked, for this or any other reason, Sortie starts no CI, review, bot review, or merge conflict fix on its pull request. See [held fix reactions](/reference/reactions/#held-fix-reactions).
 
 The label is [`reactions.review_comments.escalation_label`](/reference/reactions/#reactionsreview_comments), falling back to `needs-human` when that block or value is absent. Only the label's name is borrowed: `reactions.review_comments` does not need to be active for this park to use it, and that reaction's own escalation action plays no part here.
 

@@ -330,11 +330,11 @@ The check runs on the next poll tick, not inside the request, and it follows eve
 
 Reactions are useful precisely because they fire while the issue waits for a human. After a successful first run, Sortie transitions the issue to your `handoff_state` (for example, `review`) and releases the worker. Reaction continuations dispatch even while the issue sits in `handoff_state`.
 
-This differs from fresh-work retries (stall recovery and transient agent errors), which dispatch only when the issue is in an `active_state`. Once the issue leaves `handoff_state`, for example when auto-merge moves it toward a terminal state or a human moves it elsewhere, Sortie releases the claim on the next tick and runs no further reactions for it. See the [state machine reference](/reference/state-machine/) for the claim and retry model, and the [reactions reference](/reference/reactions/#state-eligibility) for the eligibility rule.
+This differs from fresh-work retries (stall recovery and transient agent errors), which dispatch only when the issue is in an `active_state`. When the issue reaches a terminal state, Sortie drops its reactions. When a person moves it to another non-terminal state, the fix reactions (CI, review, bot review, and merge conflict) wait. See the [state machine reference](/reference/state-machine/) for the claim and retry model, and the [reactions reference](/reference/reactions/#state-eligibility) for the eligibility rule.
 
 Each kind keeps its own pending entry, fingerprint, and attempt counter. A successful auto-merge, or escalation of any single kind, cleans up only that kind's state and leaves the others on the same issue intact.
 
-One park stops the fix reactions. An issue [parked at a model token limit](/guides/troubleshoot-common-failures/#an-issue-is-parked-at-a-model-token-limit) gets no CI, review, bot review, or merge conflict fix turn until you release it, although `auto_merge` can still merge its pull request.
+While a fix is queued or running, its reaction pauses its watch. When the run ends, Sortie checks the pull request again, and a problem that is still there gets [another try or goes to a person](/reference/reactions/#another-fix-for-the-same-problem). A parked issue gets no fix turn until you release it, although `auto_merge` can still merge its pull request.
 
 ## Verify the setup
 
@@ -376,7 +376,7 @@ On a new installation, both show data only after you [set up sign-in](/guides/se
 
 While Sortie watches a pull request, the status API lists the watch under `pending_reactions` in `GET /api/v1/state`, and under `pending_reactions` of `GET /api/v1/{identifier}` for one issue. Each row names the kind, the `reactions` key that configures it (`config_key`), why it waits (`wait`), when it checks next (`next_poll_at`), the attempts used against the budget (`used_attempts` and `max_attempts`), what the last check saw (`last_check`), `escalated_at` with its `escalation_trigger`, and when the watch ends unless it restarts (`watch_ends_at`). For one issue, `next_outcomes` of `GET /api/v1/{identifier}` also says in plain English what Sortie does next, for example if a check finds CI failing on the pull request before the watch ends.
 
-An issue that only waits on a reaction answers `GET /api/v1/{identifier}` with `status` `"pending_reactions"`. The dashboard shows the watch as a station on [Pipeline](/reference/dashboard/#pipeline) and as a line of the **Pull request** panel on the [issue page](/reference/dashboard/#issue-page). See the [HTTP API reference](/reference/http-api/#get-apiv1state-system-state) for the fields.
+A fix reaction normally has no row while its own fix run is queued or running. An issue that only waits on a reaction answers `GET /api/v1/{identifier}` with `status` `"pending_reactions"`. The dashboard shows the watch as a station on [Pipeline](/reference/dashboard/#pipeline) and as a line of the **Pull request** panel on the [issue page](/reference/dashboard/#issue-page). See the [HTTP API reference](/reference/http-api/#get-apiv1state-system-state) for the fields.
 
 An escalated reaction is also listed in `attention`, together with everything else that needs a person. To read what is waiting on you, with an [API token](/guides/create-api-tokens/#create-a-token) that has the role `viewer` or higher:
 
@@ -422,7 +422,7 @@ A healthy setup shows `result="merged"` climbing as PRs land, with `error` flat.
 
 ### SQLite fingerprints
 
-Every reaction kind stores a fingerprint so it doesn't act twice on the same state across ticks or restarts. Each row is keyed by issue and kind, and what the fingerprint holds differs per kind. Inspect the merge fingerprints:
+Every reaction kind stores a fingerprint so it can tell whether it already acted on a state, across ticks and restarts. Each row is keyed by issue and kind, and what the fingerprint holds differs per kind. Inspect the merge fingerprints:
 
 ```bash
 sqlite3 .sortie.db "SELECT issue_id, kind, dispatched FROM reaction_fingerprints WHERE kind='merge'"
@@ -433,6 +433,25 @@ The merge fingerprint combines the PR head SHA and the review decision, so a new
 `merge_completion` writes a row too, under kind `merge-completion`, holding the merge commit identifier. That row is retained after a successful transition rather than deleted, so do not expect it to disappear once the issue closes: keeping it is what prevents the same merge from being observed again on the next tick.
 
 ## Troubleshooting
+
+### A check is red or a comment is open, and no fix starts
+
+Read the reaction's row in `pending_reactions` (see [dashboard and status API](#dashboard-and-status-api)). Its `wait` value names most reasons:
+
+| What you see | Why | What to do |
+|---|---|---|
+| No row, and a retry or a running session for the reaction | The fix is queued or running. | For a queued retry, read its `error`, which says what it waits for. |
+| `wait` is `parked` | The issue is parked, for any reason. | Release the park so that the issue ends up in `tracker.handoff_state`. If it is there already, remove the parking label. If not, move it there. In another state the fix still does not start. A non-active state holds it as `issue_state`, and an active state starts a new agent run first. |
+| `wait` is `budget` | A per-issue budget ceiling holds the issue. | Raise or remove the ceiling. For failing checks under `agent.max_sessions`, [raising it by one is not enough](/reference/reactions/#failing-checks-and-agentmax_sessions). |
+| `wait` is `issue_state` | The issue is outside `tracker.handoff_state`. | Move it to `tracker.handoff_state`. In an active state it gets a new agent run instead, and that run's normal exit watches the pull request again. |
+| `escalated_at` is set | The reaction handed the problem to you. | [Answer the escalation](#answer-an-escalation). |
+| `wait` is `poll_interval` on a `review` or `bot-review` row that still counts comments | A run was already given them. | Add a new comment. For `review_comments`, put it in a review that requests changes. |
+
+A held fix starts at its next check after the hold ends, which for CI can be five minutes away. [Check now](#check-a-reaction-now) brings it forward. A fix that is already waiting does not use up the watch window. But on a parked or over-budget issue whose pull request has nothing to fix, the window keeps running, and the watch can end before a problem appears. With `workspace.retention_days` above `0`, a hold that lasts longer than that many days also ends the watch. See [held fix reactions](/reference/reactions/#held-fix-reactions) for the exact conditions.
+
+If there is no row and no run, check the logs for `watch window elapsed` or `reaction hold outlasted the workspace retention`. To have Sortie watch the pull request again, move the issue to an active state. This starts a new agent run, which costs money and can change the branch. The watch returns when that run exits normally.
+
+### Other problems
 
 **Auto-merge never merges, even with an approved green PR.** Check the preflight. A failed preflight disables auto-merge for the process; look for `auto_merge skipped: preflight failed`.
 
