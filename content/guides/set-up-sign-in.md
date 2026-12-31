@@ -110,15 +110,15 @@ On your own machine, open an SSH tunnel to the server and leave it running:
 ssh -L 7678:127.0.0.1:7678 you@server
 ```
 
-Get the link on the server in the way that matches how Sortie runs there, then open it in the browser on your own machine. If port `7678` is taken on your machine, use another one, such as `-L 8080:127.0.0.1:7678`, and change the port in the link before you open it.
+Get the link on the server in the way that matches how Sortie runs there, then open it in the browser on your own machine. If port `7678` is taken on your machine, use another one, such as `-L 8080:127.0.0.1:7678`, and change the port in the link before you open it. If only you need access, you can keep [using the tunnel](/guides/open-sortie-to-other-machines/#use-an-ssh-tunnel) after setup.
 
-A link to the server's own address over plain HTTP does not work, because Sortie refuses a setup link and a password sent that way. If people will reach Sortie over HTTPS and that already works, issue the link for the HTTPS address:
+A link to the server's own address over plain HTTP does not work, because Sortie refuses a setup link and a password sent that way. If Sortie already has an HTTPS address that works, issue the link for it:
 
 ```bash
 sortie admin setup-link --base-url https://sortie.example.com
 ```
 
-`--base-url` changes only the address written in the link. Set the same address as `server.public_url` and restart Sortie, so that Sortie accepts the host name and uses it in later links. If a proxy provides HTTPS, list it in `server.trusted_proxies`, and let it send `X-Forwarded-Proto: https`.
+`--base-url` changes only the address written in the link. You can leave it out if `server.public_url` is set. To give other people access, [put a proxy in front of Sortie](/guides/open-sortie-to-other-machines/#put-a-proxy-in-front-of-sortie) or [serve HTTPS from Sortie](/guides/open-sortie-to-other-machines/#serve-https-from-sortie). Both set `server.public_url`, so later links carry the HTTPS address.
 
 ## Create the administrator
 
@@ -128,16 +128,9 @@ It worked when the dashboard opens and the **Account** menu at the top shows you
 
 Keep using the host name that was in the link. A browser treats `127.0.0.1` and `localhost` as separate sites, so signing in on one does not sign you in on the other.
 
-Next, you can [invite other people](/guides/manage-users/).
+Next, you can [invite other people](/guides/manage-users/). If they use other machines, [give them an HTTPS address](/guides/open-sortie-to-other-machines/) first.
 
-Scripts and Prometheus need an API token. These commands create a service account that can only read, and print its token once. Run them the same way you run `sortie admin setup-link`:
-
-```bash
-sortie admin service-account create --role viewer prometheus
-sortie admin token create --name scrape prometheus
-```
-
-The client sends the token as `Authorization: Bearer <token>`. Give a script that changes state its own service account with the role `operator`.
+Scripts that call the API need a token, so [create one for each program](/guides/create-api-tokens/#create-a-token). Prometheus gets `401` from `/metrics` until you [give it a token](/guides/monitor-with-prometheus/#store-a-token-for-prometheus) or [open the metrics](/guides/monitor-with-prometheus/#with-sign-in-on).
 
 ## If there is no link or it does not work
 

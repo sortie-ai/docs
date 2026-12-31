@@ -34,9 +34,9 @@ Monotonically increasing. Apply `rate()` or `increase()` to extract per-second o
 |---|---|---|---|
 | `sortie_tokens_total` | `type`, `model` | Cumulative LLM tokens consumed. `type` is `input`, `output`, `cache_read`, or `cache_write`. The cache types are disjoint subsets of `input`, so summing every label value of `type` double-counts them. `model` is described in [the model label](#the-model-label); a run that spends tokens on several models counts each model's share under that model. A series for a model that has never recorded tokens reports `0`, and a session whose coding agent reported no token usage advances no series. | Coordination |
 | `sortie_agent_runtime_seconds_total` | `model` | Cumulative agent runtime, per [model](#the-model-label). Incremented when a session ends, not while it runs. For live elapsed time, use the `sortie_active_sessions_elapsed_seconds` gauge. | Coordination |
-| `sortie_dispatches_total` | `outcome` | Dispatch attempts. `outcome` is `success` (worker spawned) or `error` (dispatch abandoned before a worker spawned: the selected agent kind or template is unavailable, or the resolved agent settings fail an error-severity check). | Coordination |
+| `sortie_dispatches_total` | `outcome` | Dispatch attempts. `outcome` is `success` (worker spawned) or `error` (dispatch abandoned before a worker spawned: the selected agent kind or template is unavailable, or the resolved agent settings fail an error-severity check). A retry that cannot start is not counted here; it counts in `sortie_retries_total{trigger="timer"}`. | Coordination |
 | `sortie_worker_exits_total` | `exit_type`, `model` | Worker session completions, per [model](#the-model-label). `exit_type` is `normal` (agent finished), `error` (agent or infrastructure failure), `cancelled` (reconciliation or shutdown), or `soft_stop` (the agent wrote a recognized control-file signal; see the [agent extensions reference](/reference/agent-extensions/)). | Coordination |
-| `sortie_retries_total` | `trigger` | Retry scheduling events. `trigger` is `error` (failed attempt), `continuation` (successful turn, more work remains), `timer` (retry timer fired but the retry could not start and was put back), `stall` (stall timeout detected), or `ci_fix` (a CI failure scheduled a fix dispatch). A review, bot review, merge conflict, or label command continuation records no trigger. The same label appears as `trigger` on a [retrying row of the state API](/reference/http-api/#get-apiv1state-system-state). | Coordination |
+| `sortie_retries_total` | `trigger` | Retry scheduling events. `trigger` is `error` (failed attempt, except one counted as `usage_limit`), `usage_limit` (attempt refused by a provider usage limit whose reset time is known and still ahead; the retry is scheduled no earlier than that reset, with the reset capped at 7 days ahead), `continuation` (successful turn, more work remains), `timer` (retry timer fired but the retry could not start and was put back), `stall` (stall timeout detected), or `ci_fix` (a CI failure scheduled a fix dispatch). A review, bot review, merge conflict, or label command continuation records no trigger. The same label appears as `trigger` on a [retrying row of the state API](/reference/http-api/#get-apiv1state-system-state). | Coordination |
 | `sortie_reconciliation_actions_total` | `action` | Reconciliation outcomes per issue checked. `action` is `stop` (issue state no longer active), `cleanup` (terminal state, workspace removed), `keep` (still active, no action), `sweep_cleanup` (terminal state, workspace removed by the periodic sweep), or `sweep_expired` (workspace removed by the sweep's age-based retention bound). | Coordination |
 | `sortie_poll_cycles_total` | `result` | Poll tick outcomes. `result` is `success` (fetched and dispatched), `error` (tracker fetch failed), or `skipped` (preflight validation failed, dispatch skipped). | Coordination |
 | `sortie_tracker_requests_total` | `operation`, `result` | Tracker adapter API calls. Each adapter method increments this independently. The orchestrator never touches it. `operation` includes `fetch_candidates`, `fetch_issue`, `fetch_comments`, `fetch_blockers` (the per-candidate blocker read on GitHub and Gitea), `transition`, `comment`, `add_label`, and `remove_label`. `result` is `success` or `error`. | Integration |
@@ -128,11 +128,11 @@ Prometheus answers aggregate questions: "How many sessions are running?", "What 
 
 The `model` label is the one label whose values Sortie does not define. They are the models your workflow configures, the models earlier runs reported or spent tokens on, and any model an agent reports while running, passed through unchanged and not capped or normalized. The number of series is therefore set by how many distinct models your agents use, not by issues or runs. Each model adds one series per token type, one per exit type, and one runtime counter. See [the model label](#the-model-label).
 
-None of the labels above name the Sortie instance itself: Sortie has no per-instance identifier to put in a metric. Prometheus supplies that separation on the scrape side instead: every series gets an `instance` label (the scraped `host:port`) and a `job` label (the `job_name` from `scrape_configs`), regardless of what the exporter emits. Point one Prometheus at several Sortie processes and those two labels are what let you view each instance separately or sum across all of them. See [how to aggregate metrics across instances](/guides/aggregate-metrics-across-instances/).
+None of the labels above name the Sortie instance itself: Sortie has no per-instance identifier to put in a metric. Prometheus adds that separation when it scrapes. By default, the `instance` label is the target as written in `targets`, with a port only if the target has one, and the `job` label is the `job_name` from `scrape_configs`. A `job` or `instance` label set on the target replaces the default. With several Sortie processes in one Prometheus, `instance` separates them, and a `job` value they share selects them all. See [how to aggregate metrics across instances](/guides/aggregate-metrics-across-instances/).
 
 ## PromQL examples
 
-These queries assume the default 15-second scrape interval. Adjust `rate()` windows if your interval differs. The window should span at least 4 scrape intervals.
+The windows in these queries are 5 minutes or longer, which fits a scrape interval of up to 1 minute, the Prometheus default. With a longer interval, widen them. A window should span at least 4 scrape intervals.
 
 ### Token burn rate
 
@@ -163,13 +163,13 @@ Runtime and exits are both recorded when a session ends, so the ratio is the ave
 sum(rate(sortie_dispatches_total[5m])) by (outcome)
 ```
 
-Dispatches per second by outcome. A sustained non-zero `outcome="error"` rate means workspace preparation or agent spawn is failing. Check structured logs for the root cause.
+Dispatches per second by outcome. A sustained non-zero `outcome="error"` rate means Sortie abandons dispatches before a worker starts, because the selected agent kind or template is unavailable or the agent settings are refused. The log has the cause at `ERROR`. A failure after the dispatch, such as in workspace preparation or agent start, counts in `sortie_worker_exits_total{exit_type="error"}` instead.
 
 To get the error ratio as a percentage:
 
 ```promql
-rate(sortie_dispatches_total{outcome="error"}[5m])
-/ on() sum(rate(sortie_dispatches_total[5m]))
+sum(rate(sortie_dispatches_total{outcome="error"}[5m]))
+/ sum(rate(sortie_dispatches_total[5m]))
 * 100
 ```
 
@@ -315,7 +315,7 @@ Import the JSON file in Grafana via **Dashboards → Import → Upload JSON file
 
 ## Scrape configuration
 
-Add Sortie as a scrape target in `prometheus.yml`:
+This job in `prometheus.yml` fits a Prometheus on the same machine as Sortie, when Sortie uses plain HTTP and serves `/metrics` [without a token](/guides/monitor-with-prometheus/#scrape-without-a-token):
 
 ```yaml
 scrape_configs:
@@ -324,10 +324,10 @@ scrape_configs:
       - targets: ["localhost:7678"]
 ```
 
-Replace `localhost:7678` with the host and port where Sortie's HTTP server is running. Sortie binds to `127.0.0.1` by default. If Prometheus runs on a different machine, pass `--host 0.0.0.0` to Sortie or configure a reverse proxy to make the port reachable.
+Replace `localhost:7678` with the host and port where Sortie's HTTP server is running. Sortie binds to `127.0.0.1` by default. For a Prometheus on another machine, see [Add Sortie as a Prometheus scrape target](/guides/monitor-with-prometheus/#add-sortie-as-a-prometheus-scrape-target) and [Open Sortie to other machines](/guides/open-sortie-to-other-machines/).
 
-To scrape more than one Sortie instance, add more entries to `targets`. See [how to aggregate metrics across instances](/guides/aggregate-metrics-across-instances/) for the full multi-instance pattern and its limits.
+A scrape job sends one token to all of its targets, and each Sortie accepts only its own tokens, so instances scraped with a token need a job each. Instances that serve `/metrics` without a token can share one job. See [how to aggregate metrics across instances](/guides/aggregate-metrics-across-instances/) for the full multi-instance pattern and its limits.
 
 The endpoint also serves `promhttp_metric_handler_requests_total` and `promhttp_metric_handler_errors_total` for scrape self-instrumentation, plus Go runtime metrics (`go_goroutines`, `go_memstats_*`, `process_*`) from the standard process and Go collectors.
 
-For a complete setup walkthrough covering installation, alerting rules, and remote host discovery, see [Monitor with Prometheus](/guides/monitor-with-prometheus/).
+For scraping with or without an API token, finding out why a target is down, importing the Grafana dashboard, and alert expressions, see [Monitor with Prometheus](/guides/monitor-with-prometheus/).

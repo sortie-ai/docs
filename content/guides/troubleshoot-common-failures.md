@@ -420,17 +420,19 @@ Sortie is polling but finds nothing to dispatch. At the default log level this l
 
 First check whether Sortie holds the issue back on purpose. Open **Overview** and read the **Not dispatched** block, or list the held issues from the state endpoint.
 
-The API requests in this section need an API token. With sign-in on, create one on the machine that runs Sortie, as the account that runs it:
+The API requests in this section need an [API token](/guides/create-api-tokens/). With sign-in on, create one on the machine that runs Sortie, as the account that runs it:
 
 ```bash
 sortie admin service-account create --role viewer diagnostics ./WORKFLOW.md
-TOKEN=$(sortie admin token create --name shell diagnostics ./WORKFLOW.md)
+AUTH="Authorization: Bearer $(sortie admin token create --name shell diagnostics ./WORKFLOW.md)"
 ```
 
-With sign-in off, skip this step. `$TOKEN` is then empty, and Sortie treats a `Bearer` header with no token as no credential, so the commands work as written.
+The commands pass `$AUTH` to `curl` on standard input, so that other accounts on the machine can't read the token in the process list. Run them in the same `bash` or `zsh` session.
+
+With sign-in off, skip this step. `$AUTH` is then empty, `curl` sends no `Authorization` header, and the commands work as written.
 
 ```bash
-curl -s -H "Authorization: Bearer $TOKEN" localhost:7678/api/v1/state | jq '.error // (.held[] | {issue_identifier, why: .hold.reason_text, release: .hold.release_text})'
+curl -s -H @- localhost:7678/api/v1/state <<<"$AUTH" | jq '.error // (.held[] | {issue_identifier, why: .hold.reason_text, release: .hold.release_text})'
 ```
 
 If Sortie refuses a request, the command prints the error object instead; see [Sortie answers 401, 403, or 503](#sortie-answers-401-403-or-503).
@@ -461,14 +463,14 @@ An issue listed there is eligible. Its entry says what holds it and what release
 
 9. **The issue is parked.** A parked issue stays in its active tracker state and is skipped on every poll until a person releases it. Check the `parked` list of `GET /api/v1/state`, or `GET /api/v1/{identifier}` for `status: "parked"`; the entry names the reason and the parking label. For `turn_token_limit`, see [an issue is parked at a model token limit](#an-issue-is-parked-at-a-model-token-limit). See [release a parked issue](/guides/configure-retry-behavior/#park-issues-stuck-in-a-loop-of-empty-runs) for how a park lifts.
 
-10. **The running configuration is not the file you edited.** A reload that fails validation keeps the previous configuration in force. Sortie logs the failure and reports it in the `health` block of the state endpoint: `curl -s -H "Authorization: Bearer $TOKEN" localhost:7678/api/v1/state | jq '.error // .health.workflow'` prints the error, the time of the last successful load, and how many loads have failed since. A `status` of `fail` means the process still runs the older file; `/readyz` keeps passing in that case. Run `sortie validate` on the file, fix the error it reports, and the next reload clears the failure. To see what the process applies instead, run `curl -s -H "Authorization: Bearer $TOKEN" localhost:7678/api/v1/state | jq '.error // (.config.tracker.active_states, [.config.dispatch.rules[].name])'`. See the [HTTP API reference](/reference/http-api/#get-apiv1state-system-state) for every `health` and `config` member.
+10. **The running configuration is not the file you edited.** A reload that fails validation keeps the previous configuration in force. Sortie logs the failure and reports it in the `health` block of the state endpoint: `curl -s -H @- localhost:7678/api/v1/state <<<"$AUTH" | jq '.error // .health.workflow'` prints the error, the time of the last successful load, and how many loads have failed since. A `status` of `fail` means the process still runs the older file; `/readyz` keeps passing in that case. Run `sortie validate` on the file, fix the error it reports, and the next reload clears the failure. To see what the process applies instead, run `curl -s -H @- localhost:7678/api/v1/state <<<"$AUTH" | jq '.error // (.config.tracker.active_states, [.config.dispatch.rules[].name])'`. See the [HTTP API reference](/reference/http-api/#get-apiv1state-system-state) for every `health` and `config` member.
 
-11. **The instance spend ceiling was reached.** With `agent.max_daily_cost_usd`, `agent.max_weekly_cost_usd`, or `agent.max_monthly_cost_usd` set, Sortie starts no agent session for any issue once the estimated cost of the UTC day, the UTC week (which starts on Monday at 00:00 UTC), or the UTC month reaches that window's ceiling, and scheduled retries wait with their attempt numbers kept. Every eligible issue shows under **Not dispatched** with the reason "Daily spend ceiling reached", "Weekly spend ceiling reached", or "Monthly spend ceiling reached" and the time left until the window resets. Check the item of the same name under **Needs attention** on the dashboard, `curl -s -H "Authorization: Bearer $TOKEN" localhost:7678/api/v1/state | jq '.error // .spend_ceiling'` for `holds_dispatch` and `resets_at`, or grep your logs for `spend ceiling reached`. Dispatch stays held until every window that has reached its ceiling clears, either because the window resets or because you raise or remove its ceiling. See [how to control agent costs](/guides/control-costs/#cap-what-the-whole-instance-spends).
+11. **The instance spend ceiling was reached.** With `agent.max_daily_cost_usd`, `agent.max_weekly_cost_usd`, or `agent.max_monthly_cost_usd` set, Sortie starts no agent session for any issue once the estimated cost of the UTC day, the UTC week (which starts on Monday at 00:00 UTC), or the UTC month reaches that window's ceiling, and scheduled retries wait with their attempt numbers kept. Every eligible issue shows under **Not dispatched** with the reason "Daily spend ceiling reached", "Weekly spend ceiling reached", or "Monthly spend ceiling reached" and the time left until the window resets. Check the item of the same name under **Needs attention** on the dashboard, `curl -s -H @- localhost:7678/api/v1/state <<<"$AUTH" | jq '.error // .spend_ceiling'` for `holds_dispatch` and `resets_at`, or grep your logs for `spend ceiling reached`. Dispatch stays held until every window that has reached its ceiling clears, either because the window resets or because you raise or remove its ceiling. See [how to control agent costs](/guides/control-costs/#cap-what-the-whole-instance-spends).
 
 12. **An agent provider's usage limit is reached.** Only `claude-code`, `codex` and `agent-client-protocol` produce this hold, the last for a runtime whose refusal it [recognizes](/reference/adapter-agent-client-protocol/#usage-limits), such as Copilot CLI; any other refused session takes the ordinary retry backoff and no issue is held. When the provider refuses a session and reports when the limit resets, **Not dispatched** shows every issue routed to that kind with the reason "Usage limit reached for" the kind and the time left until the reset. A limit on one configured model reads "Usage limit reached for" that model "on" the kind, and issues routed to other agents or models keep dispatching. To confirm, list the entries with `usage_limit` as the reason:
 
     ```bash
-    curl -s -H "Authorization: Bearer $TOKEN" localhost:7678/api/v1/state | jq '.error // (.held[] | select(.hold.reason == "usage_limit") | {issue_identifier, agent_kind: .hold.agent_kind, resets_at: .hold.resets_at})'
+    curl -s -H @- localhost:7678/api/v1/state <<<"$AUTH" | jq '.error // (.held[] | select(.hold.reason == "usage_limit") | {issue_identifier, agent_kind: .hold.agent_kind, resets_at: .hold.resets_at})'
     ```
 
     The issue whose session the provider refused is not in that list; it waits in the retry queue. Nothing in `WORKFLOW.md` lifts the hold. Wait for `resets_at`, or route the issues to another agent kind with a [dispatch rule](/guides/configure-dispatch-rules/). How the wait works is in [wait for a provider usage limit](/guides/configure-retry-behavior/#wait-for-a-provider-usage-limit); the fields are in the [hold object](/reference/http-api/#hold-object).
@@ -543,7 +545,7 @@ Read the message:
 |---|---|
 | `...until setup is complete` | No administrator exists yet. [Set up sign-in](/guides/set-up-sign-in/), or, on a machine that only you use, [skip setup](/guides/set-up-sign-in/#skip-setup-on-a-machine-only-you-use). The dashboard shows **Sortie is not set up yet**. |
 | `This request needs a valid credential.` | Sign in on the dashboard, or send `Authorization: Bearer <token>`. |
-| `This API token is not known here, was revoked, or has expired, or its service account is disabled.` | Ask an administrator for a new token. Check also that you call the Sortie that issued it. |
+| `This API token is not known here, was revoked, or has expired, or its service account is disabled.` | Get a [new token](/guides/create-api-tokens/#create-a-token) from an administrator. Check also that you call the Sortie that issued it. |
 | `...this store does not serve callers without one` | Sign-in is off, and this database does not serve callers without a credential. Set `server.trust_network: true` and restart, or [turn sign-in on](/guides/turn-on-sign-in/#turn-sign-in-off-and-on-again). |
 
 ### `host_not_allowed` (403)
@@ -564,18 +566,18 @@ The request carried a password, a token, a session cookie, or a link, and Sortie
 level=WARN msg="credential refused over insecure transport" peer=127.0.0.1 listed=false x_forwarded_proto=none forwarded=none credential=api_token token_id=4DJJLAG773IT3WWV25RCX2ZC65 remedy="if your proxy sent this, add it with server.trusted_proxies: ['127.0.0.0/8'] and restart Sortie; let the proxy send X-Forwarded-Proto: https; any other client has to use HTTPS"
 ```
 
-- **Behind a proxy that serves HTTPS**, list the address range of the proxy in `server.trusted_proxies`, have the proxy send `X-Forwarded-Proto: https`, and restart Sortie. Until then, every sign-in through the proxy fails with this code.
-- **Without a proxy**, use an `https://` address. Sortie serves HTTPS itself when `server.tls.cert_file` and `server.tls.key_file` are set.
+- **Behind a proxy that serves HTTPS**, [find the address of the proxy](/guides/open-sortie-to-other-machines/#find-the-address-of-the-proxy) and list its range in `server.trusted_proxies`, have the proxy send `X-Forwarded-Proto: https`, and restart Sortie. Until then, every sign-in through the proxy fails with this code.
+- **Without a proxy**, use an `https://` address. Sortie can [serve HTTPS itself](/guides/open-sortie-to-other-machines/#serve-https-from-sortie) when `server.tls.cert_file` and `server.tls.key_file` are set.
 
-A token or password that crossed a network over plain HTTP may have been read on the way, so replace it.
+A token or password that crossed a network over plain HTTP may have been read on the way, so [replace the token](/guides/create-api-tokens/#if-a-token-leaks) or [reset the password](/guides/manage-users/#reset-a-password).
 
 ### `insufficient_role` (403)
 
-The message is `This action needs the operator role.` or names the `admin` role. Your user or service account is known but its role is too low. Ask an administrator to [change the role](/guides/manage-users/). A token issued with a lower role than its account needs to be replaced.
+The message is `This action needs the operator role.` or names the `admin` role. Your user or service account is known but its role is too low. Ask an administrator to change the role of the [user](/guides/manage-users/#change-a-role) or of the [service account](/guides/create-api-tokens/#change-what-a-program-may-do). If the token was issued with a lower role than its account has, ask for another token instead.
 
 ### `origin_required` and `cross_origin_request_rejected` (403)
 
-Sortie could not confirm that a change came from its own dashboard, and nothing changed. `origin_required` means a request with a session cookie had no `Origin` header, which a proxy or a browser extension may remove. A script needs an API token instead of a cookie. `cross_origin_request_rejected` means the origin does not match; a proxy has to pass on the `Host` header the browser sent, port included.
+Sortie could not confirm that a change came from its own dashboard, and nothing changed. `origin_required` means a request with a session cookie had no `Origin` header, which a proxy or a browser extension may remove. A script needs an API token instead of a cookie. `cross_origin_request_rejected` means the origin does not match; a proxy has to pass on the `Host` header the browser sent, port included. [Check the proxy](/guides/open-sortie-to-other-machines/#check-the-proxy) shows how to see the name that Sortie receives.
 
 ### `authentication_unavailable` (503)
 
@@ -634,40 +636,17 @@ For what to do about the other refusals of `sortie admin`, see [the command is r
 
 ## A Prometheus target is down
 
-The **Targets** page of Prometheus shows the status Sortie answered with.
+The **Targets** page of Prometheus shows the status of the answer.
 
 | Status | Cause | Remedy |
 |---|---|---|
-| `401 Unauthorized` | Sign-in is on and the scrape sends no valid token. | Send a token, or open the metrics. |
+| `401 Unauthorized` | The scrape sends a token that is not valid, or sends none while sign-in is on. | [Send a token](/guides/monitor-with-prometheus/#store-a-token-for-prometheus), or [open the metrics](/guides/monitor-with-prometheus/#scrape-without-a-token) to everyone who can reach the port. |
 | `403 Forbidden` | A token was sent over plain HTTP to a name or address that is not loopback. | Scrape over HTTPS; see [`insecure_transport`](#insecure_transport-403). |
-| `403 Forbidden` | The scrape has no token and uses a DNS name that `server.allowed_hosts` lacks. | Add the name, as in [`host_not_allowed`](#host_not_allowed-403). |
+| `403 Forbidden` | The scrape has no token and uses a DNS name that is in neither `server.allowed_hosts` nor `server.public_url`. | Add the name to `server.allowed_hosts`, as in [`host_not_allowed`](#host_not_allowed-403). |
 
-Before setup, a new installation serves metrics by address and `localhost`, and refuses an unlisted DNS name with `403`. After an upgrade, an installation that keeps its database, leaves `server.allowed_hosts` unset, and has sign-in off still answers any name. A container that lost its database counts as new.
+A container that lost its database counts as a new installation, which refuses an unlisted DNS name even if the old one served it.
 
-To scrape without a token after setup, set this and restart Sortie. A target scraped by DNS name needs that name in `server.allowed_hosts` too. Anyone who can reach the port can then read the metrics.
-
-```yaml
-server:
-  metrics_anonymous: true
-```
-
-To send a token instead, create a service account for Prometheus and put the token in a file that Prometheus can read:
-
-```bash
-sortie admin service-account create --role viewer prometheus ./WORKFLOW.md
-(umask 077; sortie admin token create --name scrape prometheus ./WORKFLOW.md > sortie-token)
-```
-
-```yaml
-scrape_configs:
-  - job_name: "sortie"
-    authorization:
-      credentials_file: /etc/prometheus/sortie-token
-    static_configs:
-      - targets: ["localhost:7678"]
-```
-
-For a target on another machine, add `scheme: https`.
+For any other reason on that page, such as a refused connection or a certificate error, see [If the target is down](/guides/monitor-with-prometheus/#if-the-target-is-down). The [Prometheus guide](/guides/monitor-with-prometheus/#set-up-the-scrape) also has the scrape configurations and the permissions of the token file.
 
 ## Retry now or Check now answers with an error
 

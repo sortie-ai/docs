@@ -19,7 +19,7 @@ The commands read `./WORKFLOW.md`. To use another file, put its path after the n
 |---|---|
 | `viewer` | Open the dashboard and read every screen. |
 | `operator` | Everything a viewer can, and use **Acknowledge**, **Retry now**, **Check now**, and **Refresh now**. |
-| `admin` | Everything an operator can, and manage users, service accounts, and API tokens with `sortie admin` or the API. |
+| `admin` | Everything an operator can, and manage users, service accounts, and [API tokens](/guides/create-api-tokens/) with `sortie admin` or the API. |
 
 ## Add a user
 
@@ -73,7 +73,7 @@ If somebody has already used it, your colleague sees **This link no longer works
 - To cut the stranger off at once, [disable the user](#disable-a-user) and create another one under a different name.
 - To keep the name, [reset the password](#reset-a-password). The stranger can still sign in until your colleague uses the new link, so ask them to do it right away.
 
-If the account had the `admin` role, also check `sortie admin user list` and `sortie admin service-account list` for anything you don't recognize. Tokens issued for a service account keep working after you disable the user; `sortie admin token list NAME` shows them.
+If the account had the `admin` role, also check `sortie admin user list` and `sortie admin service-account list` for anything you don't recognize. Tokens issued for a service account keep working after you disable the user; [If a token leaks](/guides/create-api-tokens/#if-a-token-leaks) shows how to find and revoke them.
 
 ## Reset a password
 
@@ -140,35 +140,37 @@ ana    operator  enabled
 maria  admin     enabled
 ```
 
-Disabled users stay in the list. Service accounts have their own list, `sortie admin service-account list`.
+Disabled users stay in the list. [Service accounts](/guides/create-api-tokens/), which programs use, have their own list, `sortie admin service-account list`.
 
 ## Manage users through the API
 
-A script needs a service account with the `admin` role and an API token for it. Your browser's sign-in does not carry over to `curl`. Create both on the server:
+A script needs a service account with the `admin` role and an [API token](/guides/create-api-tokens/#create-a-token) for it. Your browser's sign-in does not carry over to `curl`. Create both on the server:
 
 ```bash
 sortie admin service-account create --role admin user-admin
-TOKEN=$(sortie admin token create --name provisioning --expires-at 2027-06-30T00:00:00Z user-admin)
+(umask 077; sortie admin token create --name provisioning --expires-at 2027-06-30T00:00:00Z user-admin > admin-token)
 ```
 
-The token is shown once, so store it with your other secrets.
+The file `admin-token` holds the token, and only your account can read it. Sortie doesn't show the token again.
 
 {{< callout type="warning" >}}
-This token can do what an administrator does through the API. It can create administrators, issue a reset link for any user, and create more tokens, so whoever holds it can take over any account. Set an expiry and revoke the token with `sortie admin token revoke user-admin TOKEN-ID` if it leaks.
+This token can do what an administrator does through the API. It can create administrators, issue a reset link for any user, and create more tokens, so whoever holds it can take over any account. Set an expiry. If the token leaks, [revoke it and look for access its holder created](/guides/create-api-tokens/#if-a-token-leaks).
 {{< /callout >}}
 
-Calls take the user's ID, not the name. Send the token in the `Authorization` header, then look up the ID:
+Calls take the user's ID, not the name. Look it up, and pass the token to `curl` on standard input, so that other accounts on the machine can't read it in the process list:
 
 ```bash
 SORTIE=http://127.0.0.1:7678
-ID=$(curl -s -H "Authorization: Bearer $TOKEN" $SORTIE/api/v1/users |
+ID=$(printf 'Authorization: Bearer %s\n' "$(cat admin-token)" |
+  curl --fail-with-body -sS -H @- $SORTIE/api/v1/users |
   jq -r '.users[] | select(.name == "ana") | .id')
 ```
 
-From another machine, set `SORTIE` to your HTTPS address. Then issue an invite link:
+From another machine, set `SORTIE` to [the HTTPS address of Sortie](/guides/open-sortie-to-other-machines/). Then issue an invite link:
 
 ```bash
-curl -s -X POST -H "Authorization: Bearer $TOKEN" $SORTIE/api/v1/users/$ID/invite
+printf 'Authorization: Bearer %s\n' "$(cat admin-token)" |
+  curl --fail-with-body -sS -X POST -H @- $SORTIE/api/v1/users/$ID/invite
 ```
 
 ```json

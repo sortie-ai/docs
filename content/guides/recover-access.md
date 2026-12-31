@@ -87,7 +87,7 @@ Sortie accepts a password over HTTPS, or at `localhost`. If Sortie serves plain 
 ssh -L 7678:localhost:7678 you@server
 ```
 
-For a pod, `kubectl port-forward deploy/sortie 7678:7678` does the same. Replace `7678` if Sortie uses another port.
+For a pod, `kubectl port-forward deploy/sortie 7678:7678` does the same. Replace `7678` if Sortie uses another port. If the port is taken on your computer, [Use an SSH tunnel](/guides/open-sortie-to-other-machines/#use-an-ssh-tunnel) shows the command.
 
 ## The setup link is lost
 

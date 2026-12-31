@@ -1,122 +1,230 @@
 ---
 title: "How to Aggregate Metrics Across Multiple Sortie Instances"
 linkTitle: "Aggregate Across Instances"
-description: "See dispatch, token, and cost figures across every Sortie process you run using Prometheus federation or the sortie stats report, from the command line or over HTTP. No new Sortie feature required."
+description: "See runs, tokens, and cost across all your Sortie instances in one Prometheus, or collect a usage report from each of them on a schedule."
 author: Sortie AI
 date: 2026-08-08
 weight: 175
 url: /guides/aggregate-metrics-across-instances/
 ---
-If you run one Sortie process per repository or per team, you do not need a new feature to see totals across them. Two mechanisms already produce that view today, and both work by reading from each instance rather than asking the orchestrator to send anything anywhere.
+Get figures for all your Sortie instances in one place. Choose by what you need:
 
-## Prerequisites
+- For dashboards and alerts, [scrape every instance with one Prometheus](#scrape-every-instance-with-prometheus).
+- For run counts, tokens, and cost over a fixed range, such as a nightly cost report, collect a report from each instance [over HTTP](#collect-reports-over-http) or [from its database file](#collect-reports-from-the-database-file).
 
-- Two or more Sortie instances already running ([run multiple workflows](/guides/run-multiple-workflows/), [orchestrate across repositories](/guides/orchestrate-across-repositories/))
-- Prometheus and Grafana set up for at least one instance ([monitor with Prometheus](/guides/monitor-with-prometheus/)), if you want the live-dashboard path
-- Shell access to each instance's host, if you want the export-pipe path
+You can use both.
 
-## Pull metrics through Prometheus
+## Before you start
 
-Every Sortie instance serves `GET /metrics` on its own port, and Prometheus attaches an `instance` label (the scraped `host:port`) and a `job` label (the `job_name` from your config) to every series it scrapes. Point one Prometheus at several instances and it already holds every `sortie_*` metric broken out per instance and ready to sum across them. Nothing in Sortie changes to make this work. It is a property of how Prometheus scrapes, not a Sortie feature you turn on.
+You need two or more running instances. See [run multiple workflows](/guides/run-multiple-workflows/) or [orchestrate across repositories](/guides/orchestrate-across-repositories/).
 
-Add every instance as a target under the same job:
+Each Sortie has its own accounts, so a token from one instance gets `401` from another. On every instance that requires sign-in, [create a service account with the role `viewer` and a token](/guides/create-api-tokens/#create-a-token). Give Prometheus and the report script separate service accounts, so that you can revoke one without stopping the other.
 
-```yaml
+Sortie refuses a token sent over plain HTTP, unless the address is `localhost` or a loopback address such as `127.0.0.1`. To send a token to an instance on another machine, [give that instance an HTTPS address](/guides/open-sortie-to-other-machines/) first.
+
+## Scrape every instance with Prometheus
+
+[Monitor with Prometheus](/guides/monitor-with-prometheus/) covers the setup for one instance, including the credentials file and its permissions. This section shows what changes with several.
+
+### With a token for each instance
+
+This works before and after sign-in is turned on. A Prometheus scrape job sends one token to all its targets, so give each instance its own job and credentials file:
+
+```yaml {filename="prometheus.yml"}
+scrape_configs:
+  - job_name: "sortie-frontend"
+    scheme: https
+    authorization:
+      credentials_file: /etc/prometheus/tokens/frontend.token
+    static_configs:
+      - targets: ["frontend.example.com"]
+        labels:
+          job: "sortie"
+
+  - job_name: "sortie-backend"
+    scheme: https
+    authorization:
+      credentials_file: /etc/prometheus/tokens/backend.token
+    static_configs:
+      - targets: ["backend.example.com"]
+        labels:
+          job: "sortie"
+```
+
+Each `job_name` has to be unique. The `job` label under `labels` replaces it on the metrics, so `job="sortie"` selects all instances. The `instance` label is the target as you wrote it, here `frontend.example.com` and `backend.example.com`.
+
+If you change a target from `frontend.example.com:7678` to an HTTPS address, its `instance` label changes too, and your graphs show it as a new instance.
+
+### Without tokens
+
+One job can hold all the targets if every instance serves its metrics without a token:
+
+```yaml {filename="prometheus.yml"}
 scrape_configs:
   - job_name: "sortie"
     static_configs:
       - targets:
-          - "frontend.internal:7678"
-          - "backend-api.internal:7678"
-          - "data-service.internal:7678"
-    scrape_interval: 15s
+          - "frontend.example.com:7678"
+          - "backend.example.com:7678"
 ```
 
-See [monitor with Prometheus](/guides/monitor-with-prometheus/) for the single-target basics (binding, firewall rules, and confirming the scrape is live) if you have not set that up yet.
+What an instance needs for this depends on its state:
 
-Once Prometheus is scraping all of them, `instance` is just another label in PromQL. Keep it to compare instances side by side:
+| Instance | What it needs |
+|---|---|
+| Upgraded from version 1.33.0, sign-in is off | Nothing, unless `server.allowed_hosts` is set. Then the list has to contain the name that Prometheus uses. |
+| New installation, not set up yet | The name in `server.allowed_hosts`. A target with an IP address or `localhost` needs no entry. |
+| Sign-in is on | `server.metrics_anonymous: true`, and the name in `server.allowed_hosts` unless the target is an IP address or `localhost`. |
+
+For example, on the first instance:
+
+```yaml {filename="WORKFLOW.md (front matter)"}
+server:
+  metrics_anonymous: true
+  allowed_hosts: ["frontend.example.com"]
+```
+
+Each instance lists its own name. A name that is already in its `server.public_url` needs no second entry. Restart Sortie after you change these keys.
+
+{{< callout type="warning" >}}
+With `metrics_anonymous`, anyone who can reach the port can read the metrics. And while sign-in is off, setting `allowed_hosts` closes every name that is not listed to callers without a password or token, so list all the names your clients use.
+{{< /callout >}}
+
+You can mix both kinds of job in one Prometheus. With `job: "sortie"` on the jobs that send a token, the queries below cover all instances.
+
+### Query one instance or all of them
+
+A sum leaves out an instance that Prometheus cannot scrape, so first list the instances that are down:
+
+```promql
+up{job="sortie"} == 0
+```
+
+For an instance in the result, see [Monitor with Prometheus](/guides/monitor-with-prometheus/).
+
+Compare token use per second between instances:
 
 ```promql
 sum by (instance) (rate(sortie_tokens_total{type=~"input|output"}[1h]))
 ```
 
-Drop it to see the fleet as one number:
+Add all instances together:
 
 ```promql
 sum(rate(sortie_tokens_total{type=~"input|output"}[1h]))
 ```
 
-Keep the `type` filter when you want total consumption. The `cache_read` and `cache_write` series are subsets of `input`, so including them in the sum counts those tokens twice.
+Keep the `type` filter. `cache_read` and `cache_write` are parts of `input`, so without the filter those tokens count twice.
 
-The same pattern works for any counter in the [Prometheus metrics reference](/reference/prometheus-metrics/): dispatch outcomes, retries, tool calls, auto-merge results.
+The same pattern works for every counter in the [Prometheus metrics reference](/reference/prometheus-metrics/).
 
-**The shipped dashboard was not built for this.** [`grafana-dashboard.json`](/downloads/grafana-dashboard.json) carries no instance selector. Point it at a data source scraping several instances and a panel built on a bare metric name (like the active-sessions stat panels) renders one series per instance with no way to isolate one; a panel built on an aggregating query (like the dispatch-outcome time series, which already sums by `outcome`) silently folds every instance into a single line.
+### Adapt the Grafana dashboard
 
-Neither is wrong, and neither is a view designed for the multi-instance case. Add an instance template variable and an explicit `by (instance)` to the panels you want to compare, or keep the stock dashboard per instance and build a small fleet-overview row separately.
+The [Grafana dashboard](/downloads/grafana-dashboard.json) has no instance selector. With several instances in one data source, panels such as **Sessions Running** show one value per instance, all with the same name. Panels such as **Dispatch Outcomes** show the sum of all instances.
 
-## Export stats to your own store
+To select an instance, add a dashboard variable named `instance` with the query `label_values(sortie_build_info, instance)`, and add `instance=~"$instance"` to the metrics in each panel's queries.
 
-`sortie stats --format json` opens the database read-only and emits one self-describing document summarizing runs over a range: counts, success rate, duration percentiles, and, on a full-schema database, token sums, cost, and self-review results. It runs against one instance's database at a time, so you choose the destination, the schedule, and the credential:
+## Collect reports over HTTP
 
-```sh
-sortie stats --format json --since 2026-07-01 --until 2026-08-01 WORKFLOW.md \
-  | curl -sS -X POST -H 'Content-Type: application/json' --data-binary @- \
-      https://metrics.internal.example/sortie
-```
+A report is one JSON document with run counts, success rate, durations, tokens, and cost for a range you choose. The script below requests the last 24 hours from [`GET /api/v1/stats`](/reference/http-api/#get-apiv1stats-run-statistics) on each instance and posts each report to your own endpoint. It works for one instance too.
 
-`--since` and `--until` each accept an RFC3339 timestamp, a plain date (`2026-07-01`), or a duration measured back from now (`24h`); omit both to cover every run on record. Loop the same command over every instance's workflow file to collect from a fleet:
+{{% steps %}}
 
-```sh
-for wf in ~/sortie/frontend/WORKFLOW.md ~/sortie/backend-api/WORKFLOW.md ~/sortie/data-service/WORKFLOW.md; do
-  sortie stats --format json --since 24h "$wf" \
-    | curl -sS -X POST -H 'Content-Type: application/json' --data-binary @- \
-        https://metrics.internal.example/sortie
-done
-```
+### Store a header file for each instance
 
-Run it from cron, a systemd timer, or whatever already schedules jobs in your environment. There is no Sortie feature involved past emitting the document. Scheduling, retries, and authenticating to your endpoint (add a header or query parameter to the `curl` call) are entirely your responsibility, the same as any script you write yourself.
-
-To collect without shell access to the host, request the same document from the instance's HTTP server. [`GET /api/v1/stats`](/reference/http-api/#get-apiv1stats-run-statistics) takes `since` and `until` with the same values as the flags:
+On the machine that runs the script, as the account that runs it, write each token to a file named after the instance. That account needs write access to the directory. The file keeps the token out of the process list.
 
 ```sh
-curl -sS 'http://localhost:7678/api/v1/stats?since=24h' \
-  | curl -sS -X POST -H 'Content-Type: application/json' --data-binary @- \
-      https://metrics.internal.example/sortie
+mkdir -p /etc/sortie-collector
+cd /etc/sortie-collector
+umask 077
+printf 'Authorization: Bearer %s\n' "$FRONTEND_TOKEN" > frontend.header
+printf 'Authorization: Bearer %s\n' "$BACKEND_TOKEN" > backend.header
 ```
 
-The server listens on `127.0.0.1` unless you set `--host`, so a collector on another machine needs an address it can reach. The body carries `workflow_path` and `db_path` and applies no masking, so expose the port only to collectors you trust. The route and the command both read the cost recorded with each run, so they report the same cost for the same range. Cost figures are not rounded to cents.
+### Save the script
 
-A few fields in the envelope matter to whatever receives it:
+List a name and an address for each instance between the `EOF` lines. In this example, `frontend` runs on the same machine as the script and `backend` on another one.
 
-| Field | Why it matters |
+```sh {filename="collect-stats.sh"}
+#!/bin/sh
+receiver=https://metrics.example.com/sortie
+report=$(mktemp) || exit 1
+trap 'rm -f "$report"' EXIT
+failed=0
+
+while read -r name url; do
+  : > "$report"
+  if ! status=$(curl -sS --max-time 60 -o "$report" -w '%{http_code}' \
+      -H "@/etc/sortie-collector/$name.header" "$url/api/v1/stats?since=24h") ||
+      [ "$status" != 200 ]; then
+    echo "$name: no report, HTTP status $status" >&2
+    cat "$report" >&2
+    failed=1
+  elif ! curl -fsS --max-time 60 -o /dev/null -H 'Content-Type: application/json' \
+      --data-binary "@$report" "$receiver?instance=$name"; then
+    echo "$name: the receiver did not accept the report" >&2
+    failed=1
+  fi
+done <<EOF
+frontend http://localhost:7678
+backend https://backend.example.com
+EOF
+
+exit "$failed"
+```
+
+The script posts only an answer with status `200`. If your endpoint needs a credential, add it to the second `curl` command.
+
+### Run it and check the exit status
+
+```sh
+sh collect-stats.sh
+```
+
+No output and exit status `0` mean that every report arrived. If one instance fails, the script goes on with the rest and exits with `1`. With a wrong token for `backend`, it prints:
+
+```text
+backend: no report, HTTP status 401
+{"error":{"code":"authentication_required","message":"This API token is not known here, was revoked, or has expired, or its service account is disabled. An administrator can issue a new one."}}
+```
+
+Then run the script every 24 hours from cron or a systemd timer, and let that job alert you when it fails.
+
+{{% /steps %}}
+
+`since=24h` counts back from the moment of the request. To collect a fixed day, or to repeat a day that failed, use dates such as `since=2026-07-01&until=2026-07-02`. A date means 00:00 UTC, and a run belongs to the range in which it finished.
+
+An upgraded instance with sign-in off also answers without a token. In that case the header file can be empty. A new installation needs a token even before it is set up, unless `server.trust_network` is `true`. `server.metrics_anonymous` does not open this route.
+
+## Collect reports from the database file
+
+On the machine that runs Sortie, `sortie stats` prints the same report from the database file. It needs no token and no HTTP port, and it works beside a running Sortie. Run it as the account that runs Sortie:
+
+```sh
+sortie stats --format json --since 24h /srv/frontend/WORKFLOW.md > report.json &&
+  curl -fsS -H 'Content-Type: application/json' --data-binary @report.json \
+    'https://metrics.example.com/sortie?instance=frontend'
+```
+
+Do not pipe one command into the other. If `sortie stats` failed, the pipe would post an empty body.
+
+On Linux and macOS, a new database is readable only by the account that runs Sortie and by root. Another account gets `unable to open database file`. A database created by version 1.33.0 or earlier keeps its file mode, which often lets other accounts read it while Sortie runs. When Sortie is stopped, `sortie stats` can fail for them.
+
+For several instances on one machine, run the command once for each workflow file, as the account of that instance. If an instance gets its database path from `SORTIE_DB_PATH`, set the same value for its command only. If the variable is set for all of them, every report comes from the same database.
+
+## Combine the reports
+
+Identify an instance by the name you send with the report. `workflow_path` and `db_path` in the report are paths on its own machine, and two containers often have the same ones. They also show your directory names to whoever receives the report.
+
+Add up `runs`, `succeeded`, `tokens`, and `cost_usd` from `summary`, and watch for these fields:
+
+| Field | What to do |
 |---|---|
-| `schema_tier` | `"full"` or `"base"`. On `"base"`, token and cost figures are `null` because the database is missing at least one of the column groups the full report needs, not because the runs cost nothing. Check this before reading a null as a zero. |
-| `summary.tokens_unmeasured_runs` | How many runs in range reported no token usage at all, so the token and cost figures exclude them rather than counting them as zero. A `"full"` report can still carry a null `tokens` when every run in range is unmeasured, which is why the tier alone does not tell a missing figure from an unmeasured one. Each breakdown row carries its own count under the same name. |
-| `warnings` | Non-empty when the report is degraded, for example by a partially migrated database. Tells a clean aggregate from a degraded one. A run that spent tokens and was recorded without a cost, because no rate priced its models when it finished, is counted in `summary.cost_unpriced_runs`, and in the `cost_unpriced_runs` of each breakdown row that holds it. A run whose recorded cost is a lower bound, either because a token class it spent had no rate or because the usage of one of its turns was not fully reported, is included in `cost_usd` at that bound and counted in `summary.cost_partial_runs` and in the `cost_partial_runs` of each breakdown row. `cost_usd` is the whole spend only while both counts and `tokens_unmeasured_runs` are `0`. |
-| `by_model` | A run that spent tokens on several models counts in the row of each one, so the rows' `runs` can add up to more than `summary.runs`. Take totals from `summary`, never by summing these rows. |
-| `workflow_path` | The workflow file this instance loaded when it produced the report. A local filesystem path, useful for identifying the source inside your own network. |
-| `db_path` | The SQLite database the figures came from. The same local-path caveat as `workflow_path` applies once a document leaves the host it was generated on. |
+| `summary.success_rate`, `summary.duration_seconds` | Do not add or average them across instances. Divide the total of `succeeded` by the total of `runs` for the success rate. |
+| `summary.tokens`, `summary.cost_usd` | Unless `summary.runs` is `0`, `null` means unknown, not zero. Your total then leaves this instance out. |
+| `summary.tokens_lower_bound`, `summary.cost_lower_bound` | If one is `true`, the real figure can be higher, and so can your total. |
+| `by_model` | A run that used several models counts in the row of each. Take run totals from `summary`. |
+| `warnings` | If it is not empty, the database lacks some of the figures. The text names what is missing. |
 
-These are the fields a receiver acts on. For the rest of the envelope, field by field, plus the flags, the range-bound grammar, and what puts a report on the `base` tier, see the [`sortie stats` CLI reference](/reference/cli/#stats).
-
-This is the only figures document Sortie produces. Whatever emits it (this pipe today, or a built-in export feature later) carries exactly these figures and nothing divergent: the same population, the same rounding, the same meaning for a null. That is a recorded project constraint, not just today's implementation detail, so anything you build against this envelope keeps working if Sortie ever ships an exporter of its own.
-
-The envelope names no instance beyond `workflow_path` and `db_path`. If you are collecting from several instances into one place, key your receiver off one of those two paths, or give each instance its own destination, before you lose track of which figures came from which process.
-
-## Which one to use
-
-Prometheus gives you a live view suited to dashboards and alerting: "is dispatch failing right now," "is token burn spiking." The `sortie stats` pipe gives you an authoritative, point-in-time accounting document for a range, suited to nightly rollups, cost reports, or feeding a system that is not Prometheus. Nothing stops you from using both: Prometheus for operational health, the stats pipe for the accounting record.
-
-## What this does not give you
-
-Neither mechanism turns your fleet into a managed system. Each instance still serves one workflow, one database, and one tracker project, with no knowledge that any other instance exists. See [the multi-tenant boundary](/concepts/architecture/#what-sortie-does-not-do) for why an instance serves one workflow. The orchestrator pushes nothing to either mechanism; a scraper and a shell pipeline both read from the outside, which is why adding instances never requires touching Sortie itself.
-
-## See also
-
-- [Monitor with Prometheus](/guides/monitor-with-prometheus/) for single-instance scrape setup, alerting queries, and the shipped dashboard
-- [Prometheus metrics reference](/reference/prometheus-metrics/) for every metric, label, and PromQL example
-- [`sortie stats` CLI reference](/reference/cli/#stats) for every flag, field, and exit code of the command behind the export pipe
-- [`GET /api/v1/stats`](/reference/http-api/#get-apiv1stats-run-statistics) for the route that serves the same document over HTTP
-- [Control agent costs](/guides/control-costs/#monitor-spending) for the other places cost and token figures surface
-- [Architecture](/concepts/architecture/#what-sortie-does-not-do) for why cross-instance aggregation does not conflict with one workflow per instance
-- [Security model](/concepts/security/#outbound-data-posture) for what Sortie does and does not send off the host on its own initiative
+The [`sortie stats` reference](/reference/cli/#stats) describes every field.

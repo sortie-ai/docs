@@ -49,11 +49,13 @@ server:
   trusted_proxies: ["127.0.0.1"]
 ```
 
-`public_url` is the address people use, and setup and invite links start with it. `trusted_proxies` is the address from which Sortie sees the proxy connect, so it is not `127.0.0.1` for a proxy on another machine or in another container. The proxy has to pass the `Host` header on and send `X-Forwarded-Proto: https`. If either setting is wrong, Sortie refuses the token and logs `credential refused over insecure transport` with a `remedy` that names the fix.
+`public_url` is the address people use, and setup and invite links start with it. `trusted_proxies` is the address from which Sortie sees the proxy connect, so it is not `127.0.0.1` for a proxy on another machine or in another container. [Find the address of the proxy](/guides/open-sortie-to-other-machines/#find-the-address-of-the-proxy) shows how to look it up.
+
+The proxy has to pass the `Host` header on and send `X-Forwarded-Proto: https`. [Put a proxy in front of Sortie](/guides/open-sortie-to-other-machines/#put-a-proxy-in-front-of-sortie) has the settings for common proxies. If the proxy passes your public name on but is not listed or does not send `X-Forwarded-Proto`, the upgraded Sortie refuses every token and logs `credential refused over insecure transport` with a `remedy`. If the proxy replaces `Host` with `localhost` or a loopback address, Sortie can accept a token that crossed the network over plain HTTP, and logs nothing. So [check the proxy](/guides/open-sortie-to-other-machines/#check-the-proxy) after the upgrade, before you give out tokens.
 
 Point your scripts and scrapers at the HTTPS address now. Version 1.33.0 ignores these keys and keeps working.
 
-If you have no proxy, Sortie can serve HTTPS itself:
+If you have no proxy, Sortie can [serve HTTPS itself](/guides/open-sortie-to-other-machines/#serve-https-from-sortie):
 
 ```yaml {filename="WORKFLOW.md (front matter)"}
 server:
@@ -64,10 +66,10 @@ server:
 ```
 
 {{< callout type="warning" >}}
-Version 1.33.0 ignores `server.tls` and keeps serving plain HTTP. The upgraded Sortie serves HTTPS only on that port, so change every client to `https://` at the moment of the upgrade.
+Version 1.33.0 ignores `server.tls` and keeps serving plain HTTP. The upgraded Sortie serves HTTPS only on that port, so change every client and [health probe](/guides/open-sortie-to-other-machines/#health-checks) to `https://` at the moment of the upgrade.
 {{< /callout >}}
 
-If Prometheus should keep scraping without a token, also set `server.metrics_anonymous: true` now. A scrape by DNS name then needs that name in `server.public_url` or `server.allowed_hosts`. If you set `allowed_hosts`, list every name that your clients use.
+If Prometheus should keep [scraping without a token](/guides/monitor-with-prometheus/#scrape-without-a-token), also set `server.metrics_anonymous: true` now. A scrape by DNS name then needs that name in `server.public_url` or `server.allowed_hosts`. If you set `allowed_hosts`, list every name that your clients use.
 
 ### Stop every running Sortie
 
@@ -110,15 +112,11 @@ The token has the ID <token ID>.
 Sortie does not show it again.
 ```
 
-Store the token in the client's secret store. The client sends it in the `Authorization` header:
+Store the token in the client's secret store, and let the client send it in the header `Authorization: Bearer <token>`. [Create API tokens](/guides/create-api-tokens/#create-a-token) shows how to write a token to a file, limit it, and use it in a CI job. For Prometheus, [add the token to the scrape job](/guides/monitor-with-prometheus/#store-a-token-for-prometheus).
 
-```bash
-curl -H "Authorization: Bearer $TOKEN" https://sortie.example.com/api/v1/state
-```
+Run each client after you change it. Sortie answers `401` to a token it does not know, even while sign-in is off. Do not try the token by hand, because that counts as a use and spoils the next check.
 
-Test each client after you change it. Sortie answers `401` to a token it does not know, even while sign-in is off.
-
-A request has one `Authorization` header, so a script cannot send a proxy password and a token together. If your proxy asks for its own password, let it pass requests whose header starts with `Bearer sortie_sa_` without one. Add this rule only after the upgrade, because version 1.33.0 does not check tokens.
+If your proxy asks for its own password, a script cannot send that password and a token together. [Let the proxy pass requests that carry a token](/guides/open-sortie-to-other-machines/#if-your-proxy-asks-for-a-password), but only after the upgrade, because version 1.33.0 does not check tokens.
 
 ### Check that each token is in use
 
@@ -131,7 +129,7 @@ ID          NAME    ROLE CAP  STATE   EXPIRES  LAST USED
 <token ID>  scrape  none      active  never    2026-12-31T01:32:00Z
 ```
 
-`never` under `LAST USED` means that the client has not sent its token. Fix that before the next step, or the client fails when sign-in turns on. A scraper that `server.metrics_anonymous` serves needs no token.
+`never` under `LAST USED` means that Sortie has not accepted the token from any client yet. The client may not send it, or may send it over plain HTTP. [Check that the program uses it](/guides/create-api-tokens/#check-that-the-program-uses-it) lists the causes. Fix this before you create the administrator, or the client fails when sign-in turns on. A scraper that `server.metrics_anonymous` serves needs no token and stays at `never`.
 
 ### Give each colleague a user account
 
@@ -184,7 +182,7 @@ curl https://sortie.example.com/api/v1/state
 {"error":{"code":"authentication_required","message":"This request needs a valid credential. Sign in on the dashboard, or send an API token in the Authorization header as a bearer token."}}
 ```
 
-The same call with a token returns the state. `/metrics` also needs a token unless `server.metrics_anonymous` is `true`. The health probes `/livez` and `/readyz` stay open.
+The [same call with a token](/guides/create-api-tokens/#send-a-request) returns the state. `/metrics` also needs a token unless `server.metrics_anonymous` is `true`. If Prometheus lost its target, see [If the target is down](/guides/monitor-with-prometheus/#if-the-target-is-down). The health probes `/livez` and `/readyz` stay open.
 
 {{% /steps %}}
 
@@ -208,7 +206,7 @@ Install version 1.33.0 and start it. With the install script:
 curl -sSL https://get.sortie-ai.com/install.sh | sh -s -- --version 1.33.0
 ```
 
-You can leave the new `server` keys in place, and scripts can keep sending their tokens, because version 1.33.0 ignores both. If you added `server.tls`, change your clients back to `http://`. If you changed a proxy to let tokens through without its password, remove that rule first.
+You can leave the new `server` keys in place, and scripts can keep sending their tokens, because version 1.33.0 ignores both. If you added `server.tls`, change your clients back to `http://`. If you changed a proxy to let tokens through without its password, or removed that password, undo the change first, because version 1.33.0 has no sign-in.
 
 ## Turn sign-in off and on again
 
