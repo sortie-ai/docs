@@ -17,9 +17,9 @@ Sortie assumes your coding agent already produces useful results when you run it
 Autonomous coding agents can handle routine engineering tasks (bug fixes, dependency updates, test
 coverage, feature work) when they have good system prompts, appropriate tool permissions,
 and have been tested on representative issues. But running validated agents at scale
-requires AI agent orchestration infrastructure that doesn't exist yet: isolated workspaces, retry logic, state
-reconciliation, tracker integration, cost tracking. Teams build this ad-hoc, poorly, and
-differently each time.
+requires AI agent orchestration infrastructure. It has to give each issue an isolated workspace,
+retry failed runs, keep its state reconciled with the tracker, and track what the agents cost.
+A team that builds this for itself has to maintain all of it alongside its product.
 
 Sortie is that infrastructure.
 
