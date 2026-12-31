@@ -70,7 +70,7 @@ mkdir sortie-linear-codex-e2e && cd sortie-linear-codex-e2e
 
 Create `WORKFLOW.md` with the full configuration. Replace `ENG` with your team key and the git clone URL with your repository:
 
-```jinja {filename="WORKFLOW.md",hl_lines=["33-38","40-44"]}
+```jinja {filename="WORKFLOW.md",hl_lines=["39-44","46-50"]}
 ---
 tracker:
   kind: linear
@@ -94,8 +94,13 @@ hooks:
   after_create: |
     git clone --depth 1 --no-single-branch git@github.com:yourorg/yourrepo.git .
   before_run: |
-    git fetch origin main
-    git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+    set -e
+    git fetch origin
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
+    fi
   after_run: |
     git add -A
     git diff --cached --quiet || \
@@ -172,7 +177,7 @@ The one change for this tutorial is `handoff_state: Done`. When the agent finish
 
 ### Workspace and hooks
 
-`workspace.root: ./workspaces` creates a per-issue workspace directory named after the issue identifier, such as `workspaces/ENG-42/`. The git hooks run at different points of a run: `after_create` clones the repository into the fresh workspace, `before_run` fetches `main` and creates the branch `sortie/ENG-42`, and `after_run` commits any changes and pushes the branch with `--force-with-lease`. The hooks read `SORTIE_ISSUE_IDENTIFIER` to name the branch, and `timeout_ms: 120000` gives each hook two minutes.
+`workspace.root: ./workspaces` creates a per-issue workspace directory named after the issue identifier, such as `workspaces/ENG-42/`. The git hooks run at different points of a run: `after_create` clones the repository into the fresh workspace, `before_run` switches to the branch `sortie/ENG-42`, creating it from `main` on the first run, and `after_run` commits any changes and pushes the branch with `--force-with-lease`. The hooks read `SORTIE_ISSUE_IDENTIFIER` to name the branch, and `timeout_ms: 120000` gives each hook two minutes.
 
 This is the same hook setup as the Jira + Codex tutorial. See its [Workspace and hooks](/getting-started/jira-codex-end-to-end/#workspace-and-hooks) section for the per-hook walk-through, and [how to use hook environment variables](/guides/setup-workspace-hooks/#use-hook-environment-variables) for the complete variable set.
 

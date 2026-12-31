@@ -115,7 +115,7 @@ A comment the agent received but left unaddressed is not sent again when its sib
 
 - The dispatch comes from the poll candidate pass, not from a reaction or a retry. A reopened issue is one case.
 - The kind is configured and has no [`triage` block](#triage-command), since triage decides whether an agent receives the comments.
-- The workspace's `.sortie/scm.json` holds `pr_number` above zero and non-empty `owner`, `repo`, and `branch`. Here `branch` is required for both kinds, although `review_comments` polling does not need it.
+- The workspace's `.sortie/scm.json` holds `pr_number` above zero and non-empty `owner`, `repo`, and `branch`.
 - The pull request holds at least one comment no run was given.
 
 The run then receives every actionable comment through `review_comments` or `bot_review_comments` on its first turn. The comments are used only when the prompt rendered with them contains every line of the prompt rendered without them, in the same order. A template that swaps its text when the variable is set therefore renders its normal prompt, and nothing is recorded as given.
@@ -469,7 +469,7 @@ Bot-authored comments are excluded when the forge marks their author as a bot ac
 | `max_continuation_turns` | integer | `3`      | Hard cap on review-triggered continuations per PR. Must be positive.                       |
 | `watch_window_ms`        | integer | `1800000` | Milliseconds a pending entry is kept (thirty minutes by default), measured from the entry's latest [watch restart](#retry-budgets), or from its creation when it has had none. Must be non-negative and must not exceed `9223372036854` (about 292 years). `0` removes the bound. A standing escalation is never aged out, and neither is an entry [waiting on a required approval](#waiting-on-a-required-approval). |
 
-**Activation:** active when `provider` names a registered SCM adapter. Pull requests are watched for review comments only while this block is present; another reaction kind alone does not start review polling. The agent or an `after_run` hook must write `pr_number` (positive integer), `owner`, and `repo` to `.sortie/scm.json` in the workspace. When any field is missing or zero, review polling is skipped for that workspace with no error.
+**Activation:** active when `provider` names a registered SCM adapter. Pull requests are watched for review comments only while this block is present; another reaction kind alone does not start review polling. The agent or an `after_run` hook must write `pr_number` (positive integer), `owner`, `repo`, and `branch` (all non-empty) to `.sortie/scm.json` in the workspace. When any field is missing or zero, review polling is skipped for that workspace with no error.
 
 **Behavior:** comments newer than `debounce_ms` defer dispatch until the reviewer's batch settles. The fingerprint is the SHA-256 of the sorted actionable comment IDs, which can include [outdated comments](#outdated-comments); an unchanged set is skipped, and a changed set starts a continuation only when it holds a comment no earlier run was given (see [comments already given](#comments-already-given)). Dispatch injects the comments through the `.review_comments` template variable (a list of maps with keys `id`, `file`, `start_line`, `end_line`, `reviewer`, `body`, `outdated`).
 

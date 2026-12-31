@@ -89,35 +89,38 @@ Both `review_comments` and `auto_merge` act on a specific PR, so they need its c
 
 Which fields each kind reads:
 
-- `ci_failure` uses `pr_number`, `owner`, `repo`, and `branch` to seed a CI watch. When any is missing or zero, no watch is seeded for that workspace, logged at debug level.
-- `review_comments` uses `pr_number`, `owner`, and `repo`. When any is missing or zero, review polling is skipped for that workspace with no error.
+- `ci_failure` uses `pr_number`, `owner`, `repo`, and `branch` to seed a CI watch. When any is missing or zero, no watch is seeded for that workspace. A missing pull request number, owner, or repository is logged at debug level when `branch` is present.
+- `review_comments` uses `pr_number`, `owner`, `repo`, and `branch`. When any is missing or zero, review polling is skipped for that workspace with no error.
 - `auto_merge` uses `pr_number`, `owner`, `repo`, and `branch`. The `branch` field is required because branch deletion after merge needs it.
 - `merge_completion` uses `pr_number`, `owner`, and `repo`. It needs no `branch`, because it performs no checkout.
 
 The optional `pushed_at` timestamp (RFC 3339 UTC) lets Sortie reconstruct pending reactions for an open PR after a restart, so feedback survives a process bounce instead of waiting for the next push. Write it from the same hook that pushes. See [Recover work across restarts](/guides/resume-sessions-across-restarts/) for the recovery model.
 
-Here's an `after_run` hook that pushes, opens a PR, and writes every field:
+Here's an `after_run` hook that pushes, opens a PR, and writes every field. It commits whatever the agent left uncommitted, then publishes the branch if it holds commits that `origin/main` lacks, including commits the agent made itself. If the push fails, or the pull request can be neither created nor found, the hook fails without writing the file, and Sortie logs `after_run hook failed`.
 
 ```bash
+set -e
+branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
 git add -A
-git diff --cached --quiet || {
-  git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
-  git push origin "sortie/${SORTIE_ISSUE_IDENTIFIER}" --force-with-lease
+git diff --cached --quiet || git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
+ahead=$(git rev-list --count "origin/main..$branch")
+[ "$ahead" -gt 0 ] || exit 0
+git push origin "$branch" --force-with-lease
 
-  export GH_TOKEN="${SORTIE_GITHUB_TOKEN}"   # hooks do not inherit GH_TOKEN
-  SHA=$(git rev-parse HEAD)
-  PR_URL=$(gh pr create \
-    --repo myorg/myrepo \
-    --head "sortie/${SORTIE_ISSUE_IDENTIFIER}" \
-    --base main \
-    --title "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes" \
-    --body "Automated PR for ${SORTIE_ISSUE_IDENTIFIER}" \
-    2>/dev/null || gh pr view "sortie/${SORTIE_ISSUE_IDENTIFIER}" \
-    --repo myorg/myrepo --json url -q .url 2>/dev/null)
-  PR_NUMBER=$(echo "$PR_URL" | grep -oP '\d+$')
+export GH_TOKEN="${SORTIE_GITHUB_TOKEN}"   # hooks do not inherit GH_TOKEN
+SHA=$(git rev-parse "$branch")
+PR_URL=$(gh pr create \
+  --repo myorg/myrepo \
+  --head "$branch" \
+  --base main \
+  --title "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes" \
+  --body "Automated PR for ${SORTIE_ISSUE_IDENTIFIER}" \
+  || gh pr view "$branch" \
+  --repo myorg/myrepo --json url -q .url)
+PR_NUMBER=$(echo "$PR_URL" | grep -oE '[0-9]+$')
 
-  mkdir -p .sortie
-  cat > .sortie/scm.json <<EOF
+mkdir -p .sortie
+cat > .sortie/scm.json <<EOF
 {
   "branch": "sortie/${SORTIE_ISSUE_IDENTIFIER}",
   "sha": "${SHA}",
@@ -127,7 +130,6 @@ git diff --cached --quiet || {
   "repo": "myrepo"
 }
 EOF
-}
 ```
 
 If `.sortie/scm.json` is absent, has empty required fields, or fails Sortie's directory and symlink checks on the workspace, `.sortie`, or the file itself (rejected for security), the PR-scoped reactions skip that workspace silently.
@@ -460,7 +462,7 @@ sqlite3 .sortie.db "SELECT issue_id, fingerprint, dispatched, updated_at FROM re
 
 **Startup fails with a provider mismatch.** Every active SCM reaction must declare the same `provider`, not just `review_comments` and `auto_merge`. Align them, or remove one. `sortie validate` catches this offline and names the disagreeing kinds.
 
-**Review or merge reactions never start.** Confirm `.sortie/scm.json` carries the fields each kind needs: `pr_number`, `owner`, and `repo` for both, plus `branch` for auto-merge. A missing or zero-valued field skips the kind silently. Verify your `after_run` hook writes the file after opening the PR.
+**Review or merge reactions never start.** Confirm `.sortie/scm.json` carries the fields both kinds need: `pr_number`, `owner`, `repo`, and `branch`. A missing or zero-valued field skips the kind silently. Verify your `after_run` hook writes the file after opening the PR.
 
 ## Related guides
 

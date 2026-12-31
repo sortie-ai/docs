@@ -70,7 +70,7 @@ mkdir sortie-e2e && cd sortie-e2e
 
 Create `WORKFLOW.md` with the full configuration. Replace `PROJ` with your Jira project key and the git clone URL with your repository:
 
-```jinja {filename="WORKFLOW.md",hl_lines=[17,"19-21","25-29",33,"39-42"]}
+```jinja {filename="WORKFLOW.md",hl_lines=["17-18","20-36","38-43","45-48"]}
 ---
 tracker:
   kind: jira
@@ -94,8 +94,13 @@ hooks:
   after_create: |
     git clone --depth 1 --no-single-branch git@github.com:yourorg/yourrepo.git .
   before_run: |
-    git fetch origin main
-    git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+    set -e
+    git fetch origin
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
+    fi
   after_run: |
     git add -A
     git diff --cached --quiet || \
@@ -174,7 +179,7 @@ The hooks run the git commands at different points of a run:
 
 **`after_create`** runs once, when the workspace directory is first created. We clone the repository into it. The `.` at the end of `git clone` tells git to clone into the current directory, which is the workspace. `--depth 1` fetches only the latest commit of each branch for speed. `--no-single-branch` makes git track every branch, not only `main`. Without it, git rejects the second push from the same workspace.
 
-**`before_run`** runs before every agent attempt. It fetches the latest code from `main` and creates (or resets) a branch named `sortie/PROJ-55`. On the first run, this creates the branch. On a retry, it resets the branch to a clean state.
+**`before_run`** runs before every agent attempt. It fetches the remote and switches to the branch `sortie/PROJ-55`, creating it from `main` on the first run. A later run continues on the same branch and first brings in any commits pushed to it, so work that is already on the branch survives. If the workspace and the remote branch each hold commits the other lacks, the hook fails the attempt and overwrites neither side.
 
 **`after_run`** runs after every agent attempt. It stages all changes, commits them if there are any, and pushes the branch. `--force-with-lease` is safe for automation: it pushes only if nobody else modified the remote branch.
 

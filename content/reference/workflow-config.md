@@ -45,11 +45,16 @@ workspace:
 # --- Hooks ------------------------------------------------------------
 hooks:
   after_create: |                     # Runs once, in the freshly created (empty) workspace
-    git clone --depth 1 git@github.com:myorg/myrepo.git .
+    git clone --depth 1 --no-single-branch git@github.com:myorg/myrepo.git .
     go mod download
   before_run: |                       # Runs before each agent attempt
-    git fetch origin main
-    git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+    set -e
+    git fetch origin
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
+    fi
   after_run: |                        # Runs after each agent attempt
     make fmt 2>/dev/null || true
     git add -A
@@ -562,10 +567,16 @@ All other parent variables are stripped. Secrets such as `JIRA_API_TOKEN` or `AW
 ```yaml
 hooks:
   after_create: |
-    git clone --depth 1 git@github.com:myorg/myrepo.git .
+    git clone --depth 1 --no-single-branch git@github.com:myorg/myrepo.git .
     npm ci
   before_run: |
-    git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+    set -e
+    git fetch origin
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
+    fi
   after_run: ./hooks/post-run.sh
   timeout_ms: 120000
 ```
@@ -1135,7 +1146,7 @@ This kind also accepts the common `max_retries` field and validates it like ever
 
 `escalation` must be `"label"`, `"none"`, or the deprecated `"comment"`; other values produce a configuration error. `poll_interval_ms` has a minimum of `30000`; values below are rejected. `max_continuation_turns` must be positive. `watch_window_ms` must be non-negative and must not exceed `9223372036854`. When more than one SCM reaction kind is active, every active kind must name the same `provider`; a mismatch is a fatal startup error.
 
-Review feedback requires `.sortie/scm.json` in the workspace to contain `pr_number` (integer > 0), `owner`, and `repo` fields. The agent or `after_run` hook writes these. When any field is missing or zero, review polling is skipped for that workspace. No error is logged; the feature degrades silently.
+Review feedback requires `.sortie/scm.json` in the workspace to contain `pr_number` (integer > 0), `owner`, `repo`, and `branch` fields. The agent or `after_run` hook writes these. When any field is missing or zero, review polling is skipped for that workspace. No error is logged; the feature degrades silently.
 
 > [!NOTE]
 > Environment variable overrides for `reactions` fields are not supported. Reaction configuration must come from WORKFLOW.md.

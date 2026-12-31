@@ -12,7 +12,7 @@ Review feedback routing closes the outer loop of agent-driven development. When 
 ## Prerequisites
 
 - Sortie running with the GitHub, Gitea, or GitLab tracker adapter, or a registered SCM provider of one of those kinds
-- An agent adapter that creates PRs and writes `pr_number`, `owner`, and `repo` to `.sortie/scm.json` (see [Setup workspace hooks](/guides/setup-workspace-hooks/))
+- An agent adapter that creates PRs and writes `pr_number`, `owner`, `repo`, and `branch` to `.sortie/scm.json` (see [Setup workspace hooks](/guides/setup-workspace-hooks/))
 - An access token with the scope the SCM adapter needs to read reviews: GitHub needs `repo`; see the [Gitea adapter reference](/reference/adapter-gitea/#scopes) and the [GitLab adapter reference](/reference/adapter-gitlab/#scopes) for theirs
 
 ## Activate review feedback
@@ -27,7 +27,7 @@ reactions:
 
 There is no `enabled` flag. Presence of the `reactions.review_comments` block with a `provider` activates the feature; absence disables it.
 
-Once activated, review polling kicks in after each normal worker exit where the workspace's `.sortie/scm.json` contains `pr_number`, `owner`, and `repo`. Sortie only reacts to reviews submitted with the "Request changes" verdict in the forge's review UI, whatever each one calls that state internally. Reviews submitted as "Comment" or "Approve" are ignored. All three `scm.json` fields are required. If any is missing or zero-valued, Sortie skips review polling for that workspace silently. Existing workspaces that predate the feature are unaffected.
+Once activated, review polling kicks in after each normal worker exit where the workspace's `.sortie/scm.json` contains `pr_number`, `owner`, `repo`, and `branch`. Sortie only reacts to reviews submitted with the "Request changes" verdict in the forge's review UI, whatever each one calls that state internally. Reviews submitted as "Comment" or "Approve" are ignored. All of these `scm.json` fields are required. If any is missing or zero-valued, Sortie skips review polling for that workspace silently. Existing workspaces that predate the feature are unaffected.
 
 Your `after_run` hook or agent workflow writes these fields. Here's what `.sortie/scm.json` looks like:
 
@@ -42,7 +42,7 @@ Your `after_run` hook or agent workflow writes these fields. Here's what `.sorti
 }
 ```
 
-The `branch` and `sha` fields drive CI feedback (if configured). The `pr_number`, `owner`, and `repo` fields drive review feedback. Both features read from the same file.
+Review feedback and CI feedback (if configured) read the same file, and both need `pr_number`, `owner`, `repo`, and `branch`.
 
 The optional `pushed_at` field is an ISO-8601/RFC3339 UTC timestamp of the last push. Sortie reads it on startup when it reconstructs handoff-stage pending reactions, so review polling for an open PR survives a restart instead of waiting for the next push or active-state transition. If `pushed_at` is missing, recovery falls back to the agent run's `completed_at` time.
 
@@ -102,7 +102,7 @@ Debounce prevents premature dispatch while a reviewer is still commenting. A rev
 
 ## How the review loop works
 
-1. The agent completes coding and pushes a PR. The `after_run` hook writes `pr_number`, `owner`, and `repo` to `.sortie/scm.json`.
+1. The agent completes coding and pushes a PR. The `after_run` hook writes `pr_number`, `owner`, `repo`, and `branch` to `.sortie/scm.json`.
 2. On normal worker exit, the orchestrator reads this metadata and creates a pending review reaction. Polling begins on the next reconcile tick.
 3. A reviewer requests changes and leaves inline comments. Each forge spells that state differently, and each adapter selects against its own spelling. Comment-only and approving reviews do not trigger the loop.
 4. Sortie detects the comments on its next poll after the debounce window expires.
@@ -157,7 +157,6 @@ A review-fix run counts every comment it carries as given, whichever prompt it r
 
 A new run of an issue that already has a pull request, such as after you reopen the issue, receives the comments no earlier run was given on its first turn, through the same `review_comments` variable. No later poll then starts a turn that repeats them. To set it up:
 
-- Have the hook or agent write `branch` to `.sortie/scm.json` next to `pr_number`, `owner`, and `repo`. Review polling works without `branch`, but a new run gets its comments only when it is present.
 - Leave the `triage` block off the reaction.
 - Write the comments as an added section, like the `{{ if .review_comments }}` block above, with the rest of the prompt unchanged.
 
@@ -184,6 +183,8 @@ For self-review configuration, see [Configure self-review](/guides/configure-sel
 ## Complete example
 
 A full WORKFLOW.md with review feedback, CI feedback, GitHub Issues, and a prompt template that handles both continuation types:
+
+`before_run` runs before every attempt, including the follow-up that a review comment or a CI failure triggers. It keeps the issue branch, creates it from `origin/main` only when neither the workspace nor the remote has it, and fast-forwards it to the remote copy. The follow-up starts from the code in the pull request. A branch reset to `origin/main` would lack that code, and the next push would drop its commits. When the workspace and the remote each hold commits that the other lacks, the hook fails the attempt and overwrites neither side.
 
 ````yaml
 ---
@@ -227,30 +228,38 @@ hooks:
   after_create: |
     git clone --depth 1 --no-single-branch "https://${SORTIE_GITHUB_TOKEN}@github.com/myorg/myrepo.git" .
   before_run: |
-    git fetch origin main
-    git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+    set -e
+    git fetch origin
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
+    fi
   after_run: |
+    set -e
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
     git add -A
-    git diff --cached --quiet || {
-      git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
-      git push origin "sortie/${SORTIE_ISSUE_IDENTIFIER}" --force-with-lease
+    git diff --cached --quiet || git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
+    ahead=$(git rev-list --count "origin/main..$branch")
+    [ "$ahead" -gt 0 ] || exit 0
+    git push origin "$branch" --force-with-lease
 
-      export GH_TOKEN="${SORTIE_GITHUB_TOKEN}"
-      SHA=$(git rev-parse HEAD)
-      PR_URL=$(gh pr create \
-        --repo myorg/myrepo \
-        --head "sortie/${SORTIE_ISSUE_IDENTIFIER}" \
-        --base main \
-        --title "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes" \
-        --body "Automated PR for ${SORTIE_ISSUE_IDENTIFIER}" \
-        2>/dev/null || gh pr view \
-        --repo myorg/myrepo \
-        "sortie/${SORTIE_ISSUE_IDENTIFIER}" \
-        --json url -q .url 2>/dev/null)
-      PR_NUMBER=$(echo "$PR_URL" | grep -oP '\d+$')
+    export GH_TOKEN="${SORTIE_GITHUB_TOKEN}"
+    SHA=$(git rev-parse "$branch")
+    PR_URL=$(gh pr create \
+      --repo myorg/myrepo \
+      --head "$branch" \
+      --base main \
+      --title "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes" \
+      --body "Automated PR for ${SORTIE_ISSUE_IDENTIFIER}" \
+      || gh pr view \
+      --repo myorg/myrepo \
+      "$branch" \
+      --json url -q .url)
+    PR_NUMBER=$(echo "$PR_URL" | grep -oE '[0-9]+$')
 
-      mkdir -p .sortie
-      cat > .sortie/scm.json <<EOF
+    mkdir -p .sortie
+    cat > .sortie/scm.json <<EOF
     {
       "branch": "sortie/${SORTIE_ISSUE_IDENTIFIER}",
       "sha": "${SHA}",
@@ -260,7 +269,6 @@ hooks:
       "repo": "myrepo"
     }
     EOF
-    }
   timeout_ms: 120000
 
 db_path: .sortie.db
@@ -316,7 +324,7 @@ Resuming turn {{ .run.turn_number }}/{{ .run.max_turns }}.
 {{ end }}
 ````
 
-The `after_run` hook creates a PR (or finds the existing one), extracts the PR number, and writes all required fields to `.sortie/scm.json`. This populates the data that both CI feedback and review feedback need.
+When the branch holds commits that `origin/main` lacks, whether the agent or the hook made them, the `after_run` hook pushes it, creates a PR (or finds the existing one), extracts the PR number, and writes all required fields to `.sortie/scm.json`. A failed push fails the hook before it writes the file. This populates the data that both CI feedback and review feedback need.
 
 ## Verify review feedback
 

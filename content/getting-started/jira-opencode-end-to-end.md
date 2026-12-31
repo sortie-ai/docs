@@ -73,7 +73,7 @@ mkdir sortie-opencode-e2e && cd sortie-opencode-e2e
 
 Create `WORKFLOW.md` with the full configuration. Replace `PROJ` with your Jira project key and the git clone URL with your repository:
 
-```jinja {filename="WORKFLOW.md",hl_lines=["33-45"]}
+```jinja {filename="WORKFLOW.md",hl_lines=["38-50"]}
 ---
 tracker:
   kind: jira
@@ -97,8 +97,13 @@ hooks:
   after_create: |
     git clone --depth 1 --no-single-branch git@github.com:yourorg/yourrepo.git .
   before_run: |
-    git fetch origin main
-    git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+    set -e
+    git fetch origin
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
+    fi
   after_run: |
     git add -A
     git diff --cached --quiet || \
@@ -173,7 +178,7 @@ This file should feel familiar if you finished the Claude tutorial. The tracker,
 
 ### Workspace and hooks
 
-Nothing changes here. `workspace.root` still gives each Jira issue its own clone, and the hooks still clone the repository, create a clean branch, commit the agent's work, and push it upstream. If you want the full hook-by-hook walkthrough and the hook environment variable table, read the [workspace and hooks section in the Claude Code tutorial](/getting-started/jira-claude-end-to-end/#workspace-and-hooks).
+Nothing changes here. `workspace.root` still gives each Jira issue its own clone, and the hooks still clone the repository, switch to the issue's branch, commit the agent's work, and push it upstream. If you want the full hook-by-hook walkthrough and the hook environment variable table, read the [workspace and hooks section in the Claude Code tutorial](/getting-started/jira-claude-end-to-end/#workspace-and-hooks).
 
 ### Agent configuration
 

@@ -127,32 +127,34 @@ CI feedback needs credentials, a repository to query, and a ref to check. You do
 
 Once the watch is seeded, the orchestrator resolves the pull request's current head itself, through the SCM adapter, on every poll, rather than reading a ref recorded once. The `pushed_at` timestamp is used only by startup recovery for handoff-stage issues. It determines whether a previously pushed branch is still fresh enough to re-poll after a restart. If absent, recovery falls back to the agent run's `completed_at` time. See [Recover work across restarts](/guides/resume-sessions-across-restarts/) for the recovery model.
 
-Here's an `after_run` hook that pushes, opens a pull request, and writes the SCM metadata:
+Here's an `after_run` hook that pushes, opens a pull request, and writes the SCM metadata. It commits whatever the agent left uncommitted, then publishes the branch if it holds commits that `origin/main` lacks, including commits the agent made itself. If the push fails, or the pull request can be neither created nor found, the hook fails without writing the file, and Sortie logs `after_run hook failed`.
 
 ```bash
+set -e
+branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
 git add -A
-git diff --cached --quiet || {
-  git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
-  git push origin "sortie/${SORTIE_ISSUE_IDENTIFIER}" --force-with-lease
+git diff --cached --quiet || git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
+ahead=$(git rev-list --count "origin/main..$branch")
+[ "$ahead" -gt 0 ] || exit 0
+git push origin "$branch" --force-with-lease
 
-  export GH_TOKEN="${SORTIE_GITHUB_TOKEN}"   # hooks do not inherit GH_TOKEN
-  SHA=$(git rev-parse HEAD)
-  PR_URL=$(gh pr create \
-    --repo myorg/myrepo \
-    --head "sortie/${SORTIE_ISSUE_IDENTIFIER}" \
-    --base main \
-    --title "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes" \
-    --body "Automated PR for ${SORTIE_ISSUE_IDENTIFIER}" \
-    2>/dev/null || gh pr view "sortie/${SORTIE_ISSUE_IDENTIFIER}" \
-    --repo myorg/myrepo --json url -q .url 2>/dev/null)
-  PR_NUMBER=$(echo "$PR_URL" | grep -oP '\d+$')
-  PUSHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+export GH_TOKEN="${SORTIE_GITHUB_TOKEN}"   # hooks do not inherit GH_TOKEN
+SHA=$(git rev-parse "$branch")
+PR_URL=$(gh pr create \
+  --repo myorg/myrepo \
+  --head "$branch" \
+  --base main \
+  --title "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes" \
+  --body "Automated PR for ${SORTIE_ISSUE_IDENTIFIER}" \
+  || gh pr view "$branch" \
+  --repo myorg/myrepo --json url -q .url)
+PR_NUMBER=$(echo "$PR_URL" | grep -oE '[0-9]+$')
+PUSHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
-  mkdir -p .sortie
-  cat > .sortie/scm.json <<EOF
+mkdir -p .sortie
+cat > .sortie/scm.json <<EOF
 {"branch":"sortie/${SORTIE_ISSUE_IDENTIFIER}","sha":"${SHA}","pushed_at":"${PUSHED_AT}","pr_number":${PR_NUMBER:-0},"owner":"myorg","repo":"myrepo"}
 EOF
-}
 ```
 
 If `.sortie/scm.json` is absent, is missing the pull request identity, or fails Sortie's directory and symlink checks on the workspace, `.sortie`, or the file itself (rejected for security), CI feedback is skipped for that run.
@@ -242,6 +244,8 @@ Unattended CI recovery follows the pull request's head for as long as the watch 
 
 A full WORKFLOW.md with CI feedback, GitHub Issues, branch-per-issue hooks, and a prompt template that renders CI failure context:
 
+`before_run` runs before every attempt, including the follow-up that a CI failure triggers. It keeps the issue branch, creates it from `origin/main` only when neither the workspace nor the remote has it, and fast-forwards it to the remote copy. The follow-up starts from the code in the pull request. A branch reset to `origin/main` would lack that code, and the next push would drop its commits. When the workspace and the remote each hold commits that the other lacks, the hook fails the attempt and overwrites neither side.
+
 ````yaml
 ---
 tracker:
@@ -277,31 +281,38 @@ hooks:
   after_create: |
     git clone --depth 1 --no-single-branch "https://${SORTIE_GITHUB_TOKEN}@github.com/myorg/myrepo.git" .
   before_run: |
-    git fetch origin main
-    git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+    set -e
+    git fetch origin
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
+    fi
   after_run: |
+    set -e
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
     git add -A
-    git diff --cached --quiet || {
-      git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
-      git push origin "sortie/${SORTIE_ISSUE_IDENTIFIER}" --force-with-lease
+    git diff --cached --quiet || git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
+    ahead=$(git rev-list --count "origin/main..$branch")
+    [ "$ahead" -gt 0 ] || exit 0
+    git push origin "$branch" --force-with-lease
 
-      export GH_TOKEN="${SORTIE_GITHUB_TOKEN}"
-      SHA=$(git rev-parse HEAD)
-      PR_URL=$(gh pr create \
-        --repo myorg/myrepo \
-        --head "sortie/${SORTIE_ISSUE_IDENTIFIER}" \
-        --base main \
-        --title "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes" \
-        --body "Automated PR for ${SORTIE_ISSUE_IDENTIFIER}" \
-        2>/dev/null || gh pr view "sortie/${SORTIE_ISSUE_IDENTIFIER}" \
-        --repo myorg/myrepo --json url -q .url 2>/dev/null)
-      PR_NUMBER=$(echo "$PR_URL" | grep -oP '\d+$')
-      PUSHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    export GH_TOKEN="${SORTIE_GITHUB_TOKEN}"
+    SHA=$(git rev-parse "$branch")
+    PR_URL=$(gh pr create \
+      --repo myorg/myrepo \
+      --head "$branch" \
+      --base main \
+      --title "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes" \
+      --body "Automated PR for ${SORTIE_ISSUE_IDENTIFIER}" \
+      || gh pr view "$branch" \
+      --repo myorg/myrepo --json url -q .url)
+    PR_NUMBER=$(echo "$PR_URL" | grep -oE '[0-9]+$')
+    PUSHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
-      mkdir -p .sortie
-      printf '{"branch":"sortie/%s","sha":"%s","pushed_at":"%s","pr_number":%s,"owner":"myorg","repo":"myrepo"}' \
-        "${SORTIE_ISSUE_IDENTIFIER}" "${SHA}" "${PUSHED_AT}" "${PR_NUMBER:-0}" > .sortie/scm.json
-    }
+    mkdir -p .sortie
+    printf '{"branch":"sortie/%s","sha":"%s","pushed_at":"%s","pr_number":%s,"owner":"myorg","repo":"myrepo"}' \
+      "${SORTIE_ISSUE_IDENTIFIER}" "${SHA}" "${PUSHED_AT}" "${PR_NUMBER:-0}" > .sortie/scm.json
   timeout_ms: 120000
 
 db_path: .sortie.db

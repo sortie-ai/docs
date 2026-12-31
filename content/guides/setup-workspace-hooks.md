@@ -71,7 +71,7 @@ Because `after_create` failure is fatal, a failed clone prevents the agent from 
 
 ## Create a branch before each run
 
-`before_run` fires before every agent attempt. Use it to set up a clean branch so each attempt starts from the latest upstream code:
+`before_run` fires before every agent attempt. If nothing from an earlier attempt has to survive, use it to start each one from the latest upstream code:
 
 ```yaml
 hooks:
@@ -80,21 +80,28 @@ hooks:
     git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
 ```
 
-`git checkout -B` creates or resets the branch. On the first run, it creates `sortie/PROJ-42`. On a retry, it resets that branch to the latest `main`, discarding the failed attempt's changes. This gives each attempt a clean starting point.
+`git checkout -B` creates or resets the branch. On the first run, it creates `sortie/PROJ-42`. On every later run, it resets that branch to the latest `main`, dropping the commits earlier attempts made on it.
 
-If your workflow needs to preserve changes across retries, skip the reset and merge instead:
+> [!WARNING]
+> Do not use this hook once the branch is pushed and later runs add to it: with a pull request open and CI feedback, review feedback, or another follow-up run enabled, or with continuation runs that build on earlier commits. The reset removes the earlier commits from the local branch, and a later force push removes them from the pull request. Use the hook below.
 
-```yaml {hl_lines=[4]}
+This hook keeps the issue branch:
+
+```yaml
 hooks:
   before_run: |
-    git fetch origin main
-    if [ "$SORTIE_ATTEMPT" -gt 0 ]; then
-      git checkout "sortie/${SORTIE_ISSUE_IDENTIFIER}"
-      git merge origin/main --no-edit || git merge --abort
-    else
-      git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+    set -e
+    git fetch origin
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
     fi
 ```
+
+It creates the branch from `main` only when neither the workspace nor the remote has it, and brings in commits that others pushed to it. If the workspace and the remote branch each hold commits the other lacks, the hook fails the attempt instead of discarding either side. It needs a clone that tracks every branch, as the `--no-single-branch` clone above does.
+
+To also merge new commits from `main` on each run, remove `--depth 1` from the clone, so git can find the history the two branches share, and add `git merge origin/main --no-edit || git merge --abort` as the last line. A conflicting merge is abandoned and the run continues on the branch as it was.
 
 ## Commit and format after each run
 
@@ -126,7 +133,7 @@ hooks:
     fi
 ```
 
-The commit stays in the workspace for the next attempt, and the push happens only after a `succeeded` attempt. A run started with [`--once`](/reference/cli/#--once) sets the variable the same way.
+The push happens only after a `succeeded` attempt. Otherwise the commit stays in the workspace, and the next attempt builds on it if `before_run` [keeps the issue branch](#create-a-branch-before-each-run). A run started with [`--once`](/reference/cli/#--once) sets the variable the same way.
 
 ## Clean up on workspace removal
 
@@ -239,7 +246,7 @@ A timed-out hook is treated the same as a failure: fatal for `after_create` and 
 
 ## Put it all together
 
-Here is a complete hooks configuration for a Go project tracked in Jira:
+Here is a complete hooks configuration for a Go project tracked in Jira. It starts every run from `main`; if you push the branch and open pull requests, replace `before_run` with the hook that [keeps the issue branch](#create-a-branch-before-each-run).
 
 ```yaml {hl_lines=[2,5,8,12]}
 hooks:

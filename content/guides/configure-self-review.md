@@ -208,7 +208,9 @@ Your hook can read the summary and include it in a PR description or comment. Th
 
 ## Complete example
 
-A full WORKFLOW.md with self-review, CI feedback, GitHub Issues, branch-per-issue hooks, and a prompt template. Self-review runs tests and linters before exit; the `after_run` hook pushes code, creates a PR, and attaches the review summary when available.
+A full WORKFLOW.md with self-review, CI feedback, GitHub Issues, branch-per-issue hooks, and a prompt template. Self-review runs tests and linters before exit; the `after_run` hook pushes the branch when it holds commits that `origin/main` lacks, creates a PR or finds the existing one, and records it in `.sortie/scm.json`. A PR that the hook creates carries the review summary in its body when one is available; an existing PR keeps its body. Sortie watches CI only when the file holds `branch`, `pr_number`, `owner`, and `repo`. When the hook can neither create nor find the PR, it fails without writing the file, and Sortie logs the output of `gh` with the failure.
+
+`before_run` runs before every attempt, including the follow-up that a CI failure triggers. It keeps the issue branch, creates it from `origin/main` only when neither the workspace nor the remote has it, and fast-forwards it to the remote copy. The follow-up starts from the code in the pull request. A branch reset to `origin/main` would lack that code, and the next push would drop its commits. When the workspace and the remote each hold commits that the other lacks, the hook fails the attempt and overwrites neither side.
 
 ````yaml {hl_lines=["23-31"]}
 ---
@@ -254,44 +256,57 @@ hooks:
   after_create: |
     git clone --depth 1 --no-single-branch "https://${SORTIE_GITHUB_TOKEN}@github.com/myorg/myrepo.git" .
   before_run: |
-    git fetch origin main
-    git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+    set -e
+    git fetch origin
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
+    fi
   after_run: |
+    set -e
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
     git add -A
-    git diff --cached --quiet || {
-      git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
-      git push origin "sortie/${SORTIE_ISSUE_IDENTIFIER}" --force-with-lease
+    git diff --cached --quiet || git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
+    ahead=$(git rev-list --count "origin/main..$branch")
+    [ "$ahead" -gt 0 ] || exit 0
+    git push origin "$branch" --force-with-lease
 
-      SHA=$(git rev-parse HEAD)
-      PUSHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-      mkdir -p .sortie
-      printf '{"branch":"sortie/%s","sha":"%s","pushed_at":"%s"}' \
-        "${SORTIE_ISSUE_IDENTIFIER}" "${SHA}" "${PUSHED_AT}" > .sortie/scm.json
+    export GH_TOKEN="${SORTIE_GITHUB_TOKEN}"
+    SHA=$(git rev-parse "$branch")
 
-      # Include self-review summary in PR body when available.
-      PR_BODY="Automated changes for ${SORTIE_ISSUE_IDENTIFIER}."
-      if [ "${SORTIE_SELF_REVIEW_STATUS}" = "passed" ] && \
-         [ -f "${SORTIE_SELF_REVIEW_SUMMARY_PATH}" ]; then
-        REVIEW_SUMMARY=$(cat "${SORTIE_SELF_REVIEW_SUMMARY_PATH}")
-        PR_BODY="${PR_BODY}
+    # Include self-review summary in PR body when available.
+    PR_BODY="Automated changes for ${SORTIE_ISSUE_IDENTIFIER}."
+    if [ "${SORTIE_SELF_REVIEW_STATUS}" = "passed" ] && \
+       [ -f "${SORTIE_SELF_REVIEW_SUMMARY_PATH}" ]; then
+      REVIEW_SUMMARY=$(cat "${SORTIE_SELF_REVIEW_SUMMARY_PATH}")
+      PR_BODY="${PR_BODY}
 
     ${REVIEW_SUMMARY}"
-      elif [ "${SORTIE_SELF_REVIEW_STATUS}" = "cap_reached" ] && \
-           [ -f "${SORTIE_SELF_REVIEW_SUMMARY_PATH}" ]; then
-        REVIEW_SUMMARY=$(cat "${SORTIE_SELF_REVIEW_SUMMARY_PATH}")
-        PR_BODY="${PR_BODY}
+    elif [ "${SORTIE_SELF_REVIEW_STATUS}" = "cap_reached" ] && \
+         [ -f "${SORTIE_SELF_REVIEW_SUMMARY_PATH}" ]; then
+      REVIEW_SUMMARY=$(cat "${SORTIE_SELF_REVIEW_SUMMARY_PATH}")
+      PR_BODY="${PR_BODY}
 
     > **Warning:** Self-review hit the iteration cap without passing.
 
     ${REVIEW_SUMMARY}"
-      fi
+    fi
 
-      gh pr create \
-        --title "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes" \
-        --body "${PR_BODY}" \
-        --base main \
-        --head "sortie/${SORTIE_ISSUE_IDENTIFIER}" 2>/dev/null || true
-    }
+    # gh's stderr stays visible: Sortie logs it when the hook fails.
+    PR_URL=$(gh pr create \
+      --repo myorg/myrepo \
+      --head "$branch" \
+      --base main \
+      --title "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes" \
+      --body "${PR_BODY}" || gh pr view "$branch" \
+      --repo myorg/myrepo --json url -q .url)
+    PR_NUMBER=$(echo "$PR_URL" | grep -oE '[0-9]+$')
+    PUSHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+    mkdir -p .sortie
+    printf '{"branch":"sortie/%s","sha":"%s","pushed_at":"%s","pr_number":%s,"owner":"myorg","repo":"myrepo"}' \
+      "${SORTIE_ISSUE_IDENTIFIER}" "${SHA}" "${PUSHED_AT}" "${PR_NUMBER}" > .sortie/scm.json
   timeout_ms: 120000
 
 db_path: .sortie.db

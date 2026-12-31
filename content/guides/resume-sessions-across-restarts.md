@@ -103,16 +103,20 @@ hooks:
   after_create: |
     git clone git@github.com:acme/backend.git .
   before_run: |
+    set -e
     git fetch origin
-    git checkout "sortie/$SORTIE_ISSUE_IDENTIFIER" 2>/dev/null ||
-      git checkout -b "sortie/$SORTIE_ISSUE_IDENTIFIER" origin/main
+    branch="sortie/$SORTIE_ISSUE_IDENTIFIER"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
+    fi
   after_run: |
     git add -A
     git diff --cached --quiet || git commit -m "sortie: $SORTIE_ISSUE_IDENTIFIER"
     git push origin HEAD
 ```
 
-After a restart the workspace exists, so `after_create` is skipped. `before_run` stays on the issue's branch, and `after_run` commits and pushes what the session produced.
+After a restart the workspace exists, so `after_create` is skipped. `before_run` stays on the issue's branch and brings in commits that others pushed to it, and `after_run` commits and pushes what the session produced. If the workspace and the remote branch each hold commits the other lacks, `before_run` fails the attempt instead of discarding either side.
 
 See [Set Up Workspace Hooks](/guides/setup-workspace-hooks/) for more patterns.
 

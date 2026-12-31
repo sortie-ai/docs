@@ -169,17 +169,22 @@ Sortie runs the agent over SSH, but hooks still run on the Sortie machine. Each 
 # WORKFLOW.md (front matter excerpt)
 hooks:
   before_run: |
+    set -e
+    branch="sortie/$SORTIE_ISSUE_IDENTIFIER"
     if [ -n "$SORTIE_SSH_HOST" ]; then
       ssh "$SORTIE_SSH_HOST" "mkdir -p \"$SORTIE_WORKSPACE\" && cd \"$SORTIE_WORKSPACE\" &&
         { test -d .git || git clone git@github.com:acme/backend.git .; } &&
         git fetch origin &&
-        { git checkout sortie/$SORTIE_ISSUE_IDENTIFIER 2>/dev/null ||
-          git checkout -b sortie/$SORTIE_ISSUE_IDENTIFIER origin/main; }"
+        { git checkout $branch 2>/dev/null || git checkout -b $branch origin/main; } &&
+        { ! git rev-parse --verify --quiet refs/remotes/origin/$branch >/dev/null ||
+          git merge --ff-only origin/$branch; }"
     else
       test -d .git || git clone git@github.com:acme/backend.git .
       git fetch origin
-      git checkout "sortie/$SORTIE_ISSUE_IDENTIFIER" 2>/dev/null ||
-        git checkout -b "sortie/$SORTIE_ISSUE_IDENTIFIER" origin/main
+      git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+      if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+        git merge --ff-only "origin/$branch"
+      fi
     fi
   after_run: |
     save='git add -A && { git diff --cached --quiet || git commit -m "sortie: automated changes"; } && git push origin HEAD'
@@ -195,7 +200,7 @@ hooks:
   timeout_ms: 120000
 ```
 
-The clone sits in `before_run` because a later session of the same issue can run on another host, where `after_create` does not run again. Without `ssh_hosts`, `SORTIE_SSH_HOST` is absent and the `else` branches run, so one `WORKFLOW.md` works locally and remotely.
+The clone sits in `before_run` because a later session of the same issue can run on another host, where `after_create` does not run again. The `git merge --ff-only` brings in what a session on another host pushed, so a host that worked on the issue earlier does not continue from an old copy of the branch. Without `ssh_hosts`, `SORTIE_SSH_HOST` is absent and the `else` branches run, so one `WORKFLOW.md` works locally and remotely.
 
 ## Start Sortie and verify
 

@@ -73,7 +73,7 @@ mkdir sortie-gemini-e2e && cd sortie-gemini-e2e
 
 Create `WORKFLOW.md` with the configuration below. Replace `yourorg/yourrepo` in both places it appears: the tracker project and the clone URL.
 
-```jinja {filename="WORKFLOW.md",hl_lines=["33-34",37]}
+```jinja {filename="WORKFLOW.md",hl_lines=["38-39",42]}
 ---
 tracker:
   kind: github
@@ -96,8 +96,13 @@ hooks:
   after_create: |
     git clone --depth 1 --no-single-branch git@github.com:yourorg/yourrepo.git .
   before_run: |
-    git fetch origin main
-    git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+    set -e
+    git fetch origin
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
+    fi
   after_run: |
     git add -A
     git diff --cached --quiet || \
@@ -188,7 +193,7 @@ The limits that bound this run sit in the file either way: `max_turns: 3` caps t
 
 ### Workspace and hooks
 
-The hooks are the Copilot walkthrough's, unchanged: `after_create` clones the repository, `before_run` cuts a `sortie/<issue>` branch from `origin/main`, and `after_run` commits what the agent left and pushes the branch. Nothing in this file opens a pull request. The [workspace and hooks section of the Copilot walkthrough](/getting-started/github-copilot-end-to-end/#workspace-and-hooks) covers the hook lifecycle and the variables hooks receive.
+The hooks are the Copilot walkthrough's, unchanged: `after_create` clones the repository, `before_run` switches to the `sortie/<issue>` branch, creating it from `origin/main` on the first run, and `after_run` commits what the agent left and pushes the branch. Nothing in this file opens a pull request. The workspace hooks guide covers [when each hook fires](/guides/setup-workspace-hooks/#understand-when-each-hook-fires) and [the environment variables hooks receive](/guides/setup-workspace-hooks/#use-hook-environment-variables).
 
 ### Prompt template
 
@@ -356,7 +361,7 @@ We ran the complete Sortie lifecycle with Gemini CLI on GitHub Issues, from a la
 
 - **Poll**: Sortie watched GitHub for issues labeled `backlog`.
 - **Clone**: The `after_create` hook cloned the repository into a per-issue workspace.
-- **Branch**: The `before_run` hook created a clean feature branch.
+- **Branch**: The `before_run` hook created a feature branch.
 - **Code**: Gemini CLI, driven over the Agent Client Protocol, wrote the endpoint and its test.
 - **Push**: The `after_run` hook committed the change and pushed the branch.
 - **Handoff**: Sortie moved the issue to its `review` state.

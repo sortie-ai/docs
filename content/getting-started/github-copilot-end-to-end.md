@@ -71,7 +71,7 @@ mkdir sortie-github-e2e && cd sortie-github-e2e
 
 Create `WORKFLOW.md` with the full configuration. Replace `yourorg/yourrepo` with your actual repository:
 
-```jinja {filename="WORKFLOW.md",hl_lines=[3,4,"33-34"]}
+```jinja {filename="WORKFLOW.md",hl_lines=[3,4,"38-39"]}
 ---
 tracker:
   kind: github
@@ -94,8 +94,13 @@ hooks:
   after_create: |
     git clone --depth 1 --no-single-branch git@github.com:yourorg/yourrepo.git .
   before_run: |
-    git fetch origin main
-    git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+    set -e
+    git fetch origin
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
+    fi
   after_run: |
     git add -A
     git diff --cached --quiet || \
@@ -185,7 +190,7 @@ Before it starts work on an issue, Sortie opens a short-lived session and sends 
 
 ### Workspace and hooks
 
-The hooks work the same way as in the Claude Code tutorial: `after_create` clones the repo, `before_run` creates a branch from `origin/main`, and `after_run` commits and pushes. For a detailed walkthrough of the hook lifecycle and environment variables, see the [hooks section in the Claude Code tutorial](/getting-started/jira-claude-end-to-end/#workspace-and-hooks).
+The hooks work the same way as in the Claude Code tutorial: `after_create` clones the repo, `before_run` switches to the issue's branch, creating it from `origin/main` on the first run, and `after_run` commits and pushes. For a detailed walkthrough of the hook lifecycle and environment variables, see the [hooks section in the Claude Code tutorial](/getting-started/jira-claude-end-to-end/#workspace-and-hooks).
 
 ### Prompt template
 

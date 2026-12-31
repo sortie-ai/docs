@@ -83,7 +83,7 @@ mkdir sortie-kiro-e2e && cd sortie-kiro-e2e
 
 Create `WORKFLOW.md` with the configuration below. Replace `yourorg/yourrepo` with your repository everywhere it appears: the tracker project, the clone URL, and the pull-request target.
 
-```jinja {filename="WORKFLOW.md",hl_lines=["40-41"]}
+```jinja {filename="WORKFLOW.md",hl_lines=["47-48"]}
 ---
 tracker:
   kind: github
@@ -106,20 +106,27 @@ hooks:
   after_create: |
     git clone --depth 1 --no-single-branch git@github.com:yourorg/yourrepo.git .
   before_run: |
-    git fetch origin main
-    git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+    set -e
+    git fetch origin
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
+    fi
   after_run: |
+    set -e
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
     git add -A
-    git diff --cached --quiet || {
-      git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
-      git push origin "sortie/${SORTIE_ISSUE_IDENTIFIER}" --force-with-lease
-      gh pr create \
-        --repo yourorg/yourrepo \
-        --head "sortie/${SORTIE_ISSUE_IDENTIFIER}" \
-        --base main \
-        --fill \
-        2>/dev/null || true
-    }
+    git diff --cached --quiet || git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
+    ahead=$(git rev-list --count "origin/main..$branch")
+    [ "$ahead" -gt 0 ] || exit 0
+    git push origin "$branch" --force-with-lease
+    gh pr create \
+      --repo yourorg/yourrepo \
+      --head "$branch" \
+      --base main \
+      --fill \
+      2>/dev/null || true
   timeout_ms: 120000
 
 agent:
@@ -206,13 +213,13 @@ Budgeting works differently from an agent that reports tokens. Kiro CLI reports 
 
 ### Workspace and hooks
 
-The workspace and hooks behave as they did in the Copilot tutorial. `workspace.root` gives each issue its own clone; `after_create` clones the repository, `before_run` cuts a clean branch from `origin/main`, and `after_run` commits and pushes.
+The workspace and hooks behave as they did in the Copilot tutorial. `workspace.root` gives each issue its own clone; `after_create` clones the repository, `before_run` switches to the issue's branch, creating it from `origin/main` on the first run, and `after_run` commits and pushes.
 
-The one addition here is the `gh pr create` line in `after_run`. It opens the pull request after the push, using the `gh` CLI you signed in to for the integration tutorial. On a later run the pull request already exists, so `gh` fails and `|| true` ignores it. The `--fill` flag takes the title and body from the commit. For the hook lifecycle and the environment variables hooks receive, see the [workspace and hooks section of the Copilot tutorial](/getting-started/github-copilot-end-to-end/#workspace-and-hooks).
+This `after_run` adds two things. First, it publishes the branch only when it holds commits that `origin/main` lacks, whether the hook or the agent made them, so a run that produced none pushes nothing. `set -e` stops the hook at a failed commit or push. Second, `gh pr create` opens the pull request after the push, using the `gh` CLI you signed in to for the integration tutorial. On a later run the pull request already exists, so `gh` fails and `|| true` ignores it. The `--fill` flag takes the title and body from the commits. The workspace hooks guide covers [when each hook fires](/guides/setup-workspace-hooks/#understand-when-each-hook-fires) and [the environment variables hooks receive](/guides/setup-workspace-hooks/#use-hook-environment-variables).
 
 ### Prompt template
 
-The body after the closing `---` is a Go `text/template` rendered per issue, branching on first run, continuation, and retry. It is agent-agnostic: the same template drove Copilot, Codex, and OpenCode, and it is unchanged here. The `#{{ .issue.identifier }}` prefix uses GitHub's `#7` convention. For the full walkthrough of the branches and template functions, see the [prompt template section of the Copilot tutorial](/getting-started/github-copilot-end-to-end/#prompt-template).
+The body after the closing `---` is a Go `text/template` rendered per issue, branching on first run, continuation, and retry. It is agent-agnostic: the same template drove Copilot, Codex, and OpenCode, and it is unchanged here. The `#{{ .issue.identifier }}` prefix uses GitHub's `#7` convention. The prompt template guide explains [the first run, continuation, and retry branches](/guides/write-prompt-template/#branch-on-first-run-continuation-and-retry) and [the template functions](/guides/write-prompt-template/#use-the-built-in-functions).
 
 ### Validate the configuration
 
@@ -366,7 +373,7 @@ We ran the complete Sortie lifecycle with Kiro CLI on GitHub Issues, from a labe
 
 - **Poll**: Sortie watched GitHub for issues labeled `backlog`.
 - **Clone**: The `after_create` hook cloned the repository into a per-issue workspace.
-- **Branch**: The `before_run` hook created a clean feature branch.
+- **Branch**: The `before_run` hook created a feature branch.
 - **Code**: Kiro CLI, driven in ACP mode, read the codebase, wrote an implementation, and ran tests.
 - **Push**: The `after_run` hook committed, pushed, and opened the pull request.
 - **Handoff**: Sortie moved the issue to its `review` state.

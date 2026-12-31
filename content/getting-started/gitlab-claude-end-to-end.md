@@ -69,7 +69,7 @@ mkdir sortie-gitlab-claude-e2e && cd sortie-gitlab-claude-e2e
 
 Create `WORKFLOW.md` with the full configuration:
 
-```jinja {filename="WORKFLOW.md",hl_lines=["32-37","39-43"]}
+```jinja {filename="WORKFLOW.md",hl_lines=["37-42","44-48"]}
 ---
 tracker:
   kind: gitlab
@@ -92,8 +92,13 @@ hooks:
   after_create: |
     git clone --depth 1 --no-single-branch "$SORTIE_REPO_URL" .
   before_run: |
-    git fetch origin main
-    git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+    set -e
+    git fetch origin
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
+    fi
   after_run: |
     git add -A
     git diff --cached --quiet || \
@@ -166,7 +171,7 @@ One tracker detail is worth stating where you set the states. `handoff_state: re
 
 ### Workspace and hooks
 
-Nothing about the hooks is Claude-Code-specific. `workspace.root` gives each GitLab issue its own clone under `./workspaces/`, and the hooks clone the repository, cut a clean branch, commit the agent's work, and push it upstream. For the hook-by-hook walkthrough, read the [workspace and hooks section of the Jira + Claude Code tutorial](/getting-started/jira-claude-end-to-end/#workspace-and-hooks); for the complete hook environment variable set, see [how to use hook environment variables](/guides/setup-workspace-hooks/#use-hook-environment-variables).
+Nothing about the hooks is Claude-Code-specific. `workspace.root` gives each GitLab issue its own clone under `./workspaces/`, and the hooks clone the repository, switch to the issue's branch, commit the agent's work, and push it upstream. For the hook-by-hook walkthrough, read the [workspace and hooks section of the Jira + Claude Code tutorial](/getting-started/jira-claude-end-to-end/#workspace-and-hooks); for the complete hook environment variable set, see [how to use hook environment variables](/guides/setup-workspace-hooks/#use-hook-environment-variables).
 
 One GitLab detail surfaces right where `before_run` names the branch. `SORTIE_ISSUE_IDENTIFIER` for GitLab is the project-scoped `iid`, a bare number, so the branch comes out as `sortie/2` rather than `sortie/PROJ-55` as it would on Jira. That is the same number GitLab shows as `#2` inside the project. GitLab's fully qualified display form for the same issue is `group/project#2`, but the identifier Sortie stores, logs, and hands to your hooks is the `iid` alone.
 
@@ -326,7 +331,7 @@ We ran the complete Sortie lifecycle with the Claude Code CLI on top of the GitL
 
 - **Poll**: Sortie watched GitLab for open issues carrying the `backlog` label.
 - **Clone**: The `after_create` hook cloned the repository into a per-issue workspace.
-- **Branch**: The `before_run` hook created a clean feature branch named from the issue's `iid`.
+- **Branch**: The `before_run` hook created a feature branch named from the issue's `iid`.
 - **Code**: Claude Code read the codebase, wrote an implementation, and ran tests.
 - **Push**: The `after_run` hook committed and pushed the branch to GitLab.
 - **Handoff**: Sortie moved the issue to `review` and released it for a human.

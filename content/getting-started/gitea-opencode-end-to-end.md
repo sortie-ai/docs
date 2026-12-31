@@ -71,7 +71,7 @@ mkdir sortie-gitea-opencode-e2e && cd sortie-gitea-opencode-e2e
 
 Create `WORKFLOW.md` with the full configuration:
 
-```jinja {filename="WORKFLOW.md",hl_lines=["33-57"]}
+```jinja {filename="WORKFLOW.md",hl_lines=["38-62"]}
 ---
 tracker:
   kind: gitea
@@ -95,8 +95,13 @@ hooks:
   after_create: |
     git clone --depth 1 --no-single-branch "$SORTIE_REPO_URL" .
   before_run: |
-    git fetch origin main
-    git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+    set -e
+    git fetch origin
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
+    fi
   after_run: |
     git add -A
     git diff --cached --quiet || \
@@ -182,7 +187,7 @@ One tracker detail is worth stating where you set the states. `handoff_state: re
 
 ### Workspace and hooks
 
-Nothing about the hooks is OpenCode-specific. `workspace.root` gives each Gitea issue its own clone, and the hooks clone the repository, cut a clean branch, commit the agent's work, and push it upstream.
+Nothing about the hooks is OpenCode-specific. `workspace.root` gives each Gitea issue its own clone, and the hooks clone the repository, switch to the issue's branch, commit the agent's work, and push it upstream.
 
 One detail follows from Gitea being both your tracker and your git host: `$SORTIE_REPO_URL` points at the same instance you poll, and the Gitea access token doubles as the HTTP push password. For the hook-by-hook walkthrough and the hook environment variables, read the [workspace and hooks section of the Claude Code tutorial](/getting-started/jira-claude-end-to-end/#workspace-and-hooks).
 
@@ -340,7 +345,7 @@ We ran the complete Sortie lifecycle with OpenCode, driven in ACP mode, on top o
 
 - **Poll**: Sortie watched Gitea for open issues in the `backlog` state.
 - **Clone**: The `after_create` hook cloned the repository into a per-issue workspace.
-- **Branch**: The `before_run` hook created a clean feature branch.
+- **Branch**: The `before_run` hook created a feature branch.
 - **Code**: OpenCode read the codebase, wrote an implementation, and ran tests.
 - **Push**: The `after_run` hook committed and pushed the branch to Gitea.
 - **Handoff**: Sortie moved the issue to `review` and released it for a human.
