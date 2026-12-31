@@ -1,5 +1,9 @@
 name = "docs"
 compatibility_date = "2026-04-02"
+# The production domain is attached in the Cloudflare dashboard, not here.
+workers_dev = false
+# Explicit so that pull request previews do not follow workers_dev off.
+preview_urls = true
 
 [assets]
 directory = "./public"
