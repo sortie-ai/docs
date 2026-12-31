@@ -31,7 +31,7 @@ Sortie expects credentials in `email:token` format, where `email` is the address
 
 ### Set environment variables
 
-Export two variables in your shell. Replace the placeholder values with your own:
+Export the endpoint and the credential in your shell. Replace the placeholder values with your own:
 
 ```bash
 export SORTIE_JIRA_ENDPOINT="https://yourcompany.atlassian.net"
@@ -111,7 +111,7 @@ A few things to notice:
 - `polling.interval_ms: 30000` sets the poll interval to 30 seconds. After each cycle, Sortie waits this long before checking Jira again.
 
 > [!WARNING]
-> `In Review` has to exist in your project's workflow, and a transition to it has to be reachable from `To Do`. Not every Jira project template ships an `In Review` status, so check under **Project settings → Workflows** before you run Sortie. If the status is missing or unreachable, the agent still runs, but the handoff fails and Sortie retries it on every poll cycle. Any status name works here as long as it appears in neither `active_states` nor `terminal_states`.
+> `In Review` has to exist in your project's workflow, and a transition to it has to be reachable from `To Do`. Not every Jira project template ships an `In Review` status, so check under **Project settings → Workflows** before you run Sortie. If the status is missing or unreachable, the agent still runs, but the handoff fails and Sortie runs the agent on the issue again. Any status name works here as long as it appears in neither `active_states` nor `terminal_states`.
 
 ### Validate the configuration
 
@@ -140,7 +140,7 @@ This should print `0`.
 If something is wrong, you get a diagnostic. For example, a missing colon in the API key produces:
 
 ```
-config.tracker.api_key: api_key must be in email:token format
+error: tracker.api_key.jira_cloud_format: tracker.api_key has no colon, but the endpoint is Jira Cloud, which requires an email:token api_key
 ```
 
 Fix any reported errors before continuing.
@@ -156,12 +156,12 @@ sortie --dry-run ./WORKFLOW.md
 You should see output similar to:
 
 ```
-level=INFO msg="sortie dry-run starting" version=0.x.x workflow_path=/home/you/sortie-jira/WORKFLOW.md
-level=INFO msg="dry-run: candidate" issue_id=12345 issue_identifier=PROJ-42 title="Test Sortie integration" state="To Do" would_dispatch=true global_slots_available=1 state_slots_available=1 priority=3
-level=INFO msg="dry-run: complete" candidates_fetched=1 would_dispatch=1 ineligible=0 max_concurrent_agents=1
+level=INFO msg="sortie dry-run starting" version=1.x.x workflow_path=/home/you/sortie-jira/WORKFLOW.md
+level=INFO msg="dry-run: candidate" issue_id=12345 issue_identifier=PROJ-42 title="Test Sortie integration" state="To Do" would_dispatch=true global_slots_available=10 state_slots_available=10 priority=3
+level=INFO msg="dry-run: complete" candidates_fetched=1 would_dispatch=1 ineligible=0 max_concurrent_agents=10
 ```
 
-Look at three things:
+Check these:
 
 1. **`candidates_fetched=1`** confirms that Sortie reached Jira and found your issue.
 2. **`would_dispatch=true`** means the issue passes all dispatch filters.
@@ -176,11 +176,11 @@ If `candidates_fetched=0`, check that:
 If the command fails with a 401 error, your API token is invalid or expired. Test it directly:
 
 ```bash
-curl -s -u "$SORTIE_JIRA_API_KEY" \
-  "$SORTIE_JIRA_ENDPOINT/rest/api/3/myself" | head -5
+printf 'user = "%s"\n' "$SORTIE_JIRA_API_KEY" |
+    curl --fail-with-body -sS -K - "$SORTIE_JIRA_ENDPOINT/rest/api/3/myself"
 ```
 
-A successful response shows your user profile. A 401 means the token needs to be regenerated.
+A successful response shows your user profile. A 401 means you need a new token.
 
 ### Run for real
 
@@ -190,22 +190,28 @@ Start Sortie:
 sortie ./WORKFLOW.md
 ```
 
-You should see output like this (the `tick completed` lines carry more fields than shown here):
+You should see output like this, with timestamps, many fields, and some lines left out. The last line arrives about 30 seconds after the first tick.
 
 ```
-level=INFO msg="sortie starting" version=0.x.x workflow_path=/home/you/sortie-jira/WORKFLOW.md
+level=INFO msg="sortie starting" version=1.x.x workflow_path=/home/you/sortie-jira/WORKFLOW.md server_addr=127.0.0.1:7678
 level=INFO msg="database path resolved" db_path=/home/you/sortie-jira/.sortie.db
 level=INFO msg="sortie started"
+level=INFO msg="http server listening" addr=127.0.0.1:7678 transport=http
+No administrator exists. Create one with this link. It works once, and the next start replaces it.
+http://127.0.0.1:7678/ui/setup#<setup-token>
+level=INFO msg="issue dispatched" issue_id=12345 issue_identifier=PROJ-42 agent_kind=mock ...
 level=INFO msg="tick completed" candidates=1 dispatched=1 ... running=1 retrying=0 ...
 level=INFO msg="workspace prepared" issue_id=12345 issue_identifier=PROJ-42 workspace=…/PROJ-42
 level=INFO msg="agent credential verified" issue_id=12345 issue_identifier=PROJ-42 duration_ms=…
 level=INFO msg="agent session started" issue_id=12345 issue_identifier=PROJ-42 session_id=mock-session-001
-level=INFO msg="turn started" issue_id=12345 issue_identifier=PROJ-42 turn_number=1 max_turns=1
-level=INFO msg="turn completed" issue_id=12345 issue_identifier=PROJ-42 turn_number=1 max_turns=1
-level=INFO msg="worker exiting" issue_id=12345 issue_identifier=PROJ-42 exit_kind=normal turns_completed=1
-level=INFO msg="handoff transition succeeded, releasing claim" issue_id=12345 issue_identifier=PROJ-42 handoff_state="In Review"
+level=INFO msg="turn started" issue_id=12345 issue_identifier=PROJ-42 ... turn_number=1 max_turns=1
+level=INFO msg="turn completed" issue_id=12345 issue_identifier=PROJ-42 ... turn_number=1 max_turns=1
+level=INFO msg="worker exiting" issue_id=12345 issue_identifier=PROJ-42 ... exit_kind=normal turns_completed=1
+level=INFO msg="handoff transition succeeded, releasing claim" issue_id=12345 issue_identifier=PROJ-42 ... handoff_state="In Review" ...
 level=INFO msg="tick completed" candidates=0 dispatched=0 ... running=0 retrying=0 ...
 ```
+
+You do not need the setup link in the middle of the output. It creates the administrator account for the web dashboard and the API, and this tutorial stays in the terminal and Jira.
 
 Here is what happened, step by step:
 
@@ -227,7 +233,7 @@ Open your issue in the browser. The status should now read "In Review." If you u
 If the status did not change and you see this in the logs:
 
 ```
-level=WARN msg="handoff transition failed, scheduling continuation retry" handoff_state="In Review" error="tracker: tracker_payload_error: no transition to state \"In Review\" available for issue PROJ-42"
+level=WARN msg="handoff transition failed, scheduling continuation retry" ... handoff_state="In Review" ... error="tracker: tracker_payload_error: no transition to state \"In Review\" available for issue 12345"
 ```
 
 This means the Jira workflow does not allow a direct transition from the issue's current status to "In Review." Sortie uses the Jira transitions API, which respects your project's workflow rules. The target status must exist and be reachable from the issue's current position in the workflow.
@@ -244,7 +250,7 @@ To fix this:
 
 We connected Sortie to a live Jira Cloud instance and ran the full orchestration cycle against a real issue. Sortie polled Jira for issues matching our label filter, dispatched a mock agent session, and handed the issue off to "In Review" via the Jira API. The mock agent stood in for a real coding agent so we could verify the tracker integration in isolation.
 
-The production workflow file you wrote here is nearly complete. To move from testing to real automation, replace `agent.kind: mock` with `agent.kind: claude-code` and configure the agent section for your environment. The tracker configuration stays the same.
+To run a real coding agent, replace `agent.kind: mock` with its kind, such as `claude-code`, and configure the agent section for your environment. The tracker section stays the same.
 
 What happens next:
 

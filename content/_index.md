@@ -64,6 +64,12 @@ Sortie watches this file, polls Jira for matching issues, creates an isolated wo
 
 Swap `agent.kind: claude-code` for [`codex`](/reference/adapter-codex/) or the generic [`agent-client-protocol`](/reference/adapter-agent-client-protocol/) kind, which runs [Copilot CLI](/guides/run-copilot-cli-in-acp-mode/), [Kiro CLI](/guides/run-kiro-cli-in-acp-mode/) and [OpenCode](/guides/run-opencode-in-acp-mode/), and the rest of the file stays the same. Supported trackers: [GitHub Issues](/reference/adapter-github/), [GitLab Issues](/reference/adapter-gitlab/), [Gitea Issues](/reference/adapter-gitea/), [Linear](/reference/adapter-linear/) and [Jira](/reference/adapter-jira/). Changes to the workflow are applied without restart.
 
+## Where to start
+
+- New to Sortie? Follow the [Quick Start](/getting-started/quick-start/), which needs no tracker account.
+- Before you use the dashboard or API of a new installation, [set up sign-in](/guides/set-up-sign-in/) or choose to skip it there.
+- To upgrade an installation that is already in use, follow [how to turn on sign-in](/guides/turn-on-sign-in/).
+
 ## Links
 
 - [Changelog](/changelog/): release history

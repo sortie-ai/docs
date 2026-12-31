@@ -9,11 +9,11 @@ url: /guides/triage-reactions-before-dispatch/
 ---
 Not every signal a reaction picks up needs a coding agent. A failing job that only ever fails for reasons outside the pull request wants a person, not a fix attempt. A conflict that a plain rebase clears wants a rebase. A `triage` command lets you make that call yourself, in a script, before Sortie spends a session on it.
 
-The command runs in the issue workspace the moment the reaction finds something new to act on, and answers one of three things: `handled` (the subject is dealt with, keep watching), `escalate` (a person is needed now), or `dispatch-agent` (proceed as usual). Anything that goes wrong falls back to `dispatch-agent`, so a broken script costs one warning and one agent turn.
+The command runs in the issue workspace the moment the reaction finds something new to act on, and gives one of these answers: `handled` (the subject is dealt with, keep watching), `escalate` (a person is needed now), or `dispatch-agent` (proceed as usual). Anything that goes wrong falls back to `dispatch-agent`, so a broken script costs one warning and one agent turn.
 
 ## Prerequisites
 
-- A working reaction of one of the four kinds that accept the block: `ci_failure`, `review_comments`, `bot_review`, or `merge_conflicts`. See [set up PR reactions](/guides/setup-pr-reactions/) for the shared machinery.
+- A working reaction of a kind that accepts the block: `ci_failure`, `review_comments`, `bot_review`, or `merge_conflicts`. See [set up PR reactions](/guides/setup-pr-reactions/) for the shared machinery.
 - A workspace that already exists for the issue. Sortie does not create one for a triage run, so the reaction must be watching a pull request an agent produced from that workspace.
 - `jq`, or another way to read JSON, on the orchestrator host. Triage scripts inherit the same restricted environment as workspace hooks, so anything the script calls has to be reachable through `PATH`.
 
@@ -128,13 +128,13 @@ When something goes wrong, `completed` is a WARN instead, and carries the reason
 level=WARN msg="reaction triage completed" issue_id=10432 issue_identifier=MT-649 reaction_kind=ci fingerprint=5c1f0b7a9d3e46281af7c40b9e2d6538ca10b7f4 disposition=dispatch-agent elapsed_ms=30004 fallback=timeout hook_output="triaging ci on 5c1f0b7a9d3e46281af7c40b9e2d6538ca10b7f4"
 ```
 
-Grep for `reaction triage` to see all of it at once:
+Search the log of your running Sortie for `reaction triage` to see all of it at once. If you keep the log in `sortie.log`:
 
 ```bash
-sortie ./WORKFLOW.md 2>&1 | grep "reaction triage"
+grep "reaction triage" sortie.log
 ```
 
-For `bot_review`, a `handled` answer also shows without the log. The **Pull request** panel of the issue's [page](/reference/dashboard/#issue-page) reads "handled" for the reaction, and `last_check` of its row in `GET /api/v1/state` carries `"handled": true` ([field reference](/reference/http-api/#field-notes)). Both survive a restart, and both go away when the bot review's comments change.
+For `bot_review`, a `handled` answer also shows without the log. The **Pull request** panel of the issue's [page](/reference/dashboard/#issue-page) reads "handled" for the reaction, and `last_check` of its row in `GET /api/v1/state` carries `"handled": true` ([field reference](/reference/http-api/#field-notes), and the call takes an [API token](/guides/create-api-tokens/#create-a-token)). Both survive a restart, and both go away when the bot review's comments change.
 
 ## Answer `handled` only when you mean it
 
@@ -163,7 +163,7 @@ else
 fi
 ```
 
-Two properties make this safe, and both are worth copying into any script that writes:
+These properties make it safe, and they are worth copying into any script that writes:
 
 **It survives being killed at any instruction.** Sortie kills the command and everything it started when `timeout_ms` elapses, when a new commit changes the subject underneath it, when the episode ends, and at shutdown. The `git rebase --abort` on entry means a run killed mid-rebase leaves nothing for the next one to trip over.
 
@@ -184,10 +184,12 @@ A command that exits on its own is cleaned up the same way: Sortie terminates an
 
 **`fallback=exit_status` on a script that seems to work.** `set -e` plus a command that legitimately returns non-zero, such as a `grep` that matches nothing, ends the script before it writes. Guard those calls with `|| true`.
 
-**The command never runs at all.** Check that the block is under one of the four kinds that accept it, and that Sortie was restarted after the edit. [`sortie validate`](/reference/cli/#validate) rejects a `triage` block under any other reaction kind before dispatch. To see whether the running process has the block, read `triage` from its configuration; `false` means it started without one:
+**The command never runs at all.** Check that the block is under a kind that accepts it, and that Sortie was restarted after the edit. [`sortie validate`](/reference/cli/#validate) rejects a `triage` block under any other reaction kind before dispatch. To see whether the running process has the block, read `triage` from its configuration with an [API token](/guides/create-api-tokens/#create-a-token) from the file `sortie-token`; the role `viewer` is enough. `false` means it started without one, and a refused call prints its error code and message:
 
 ```bash
-curl -s http://localhost:7678/api/v1/state | jq '.config.reactions.ci_failure.triage'
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl --fail-with-body -sS -H @- http://127.0.0.1:7678/api/v1/state |
+  jq '.error // .config.reactions.ci_failure.triage'
 ```
 
 **The reaction escalated on a spent budget without running the script.** `review_comments` and `bot_review` check their continuation-turn cap before triage, so a new comment that arrives with the budget already gone escalates without invoking the command. A set that holds no comment an earlier run was given neither escalates nor runs the script, on a spent budget or not. `ci_failure` and `merge_conflicts` run the command first. The [reactions reference](/reference/reactions/#retry-budgets) has the exact rule.

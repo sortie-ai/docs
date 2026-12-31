@@ -25,7 +25,7 @@ The release binary is statically linked and needs no runtime libraries on the ta
 
 ## Plan Sortie's connections
 
-Allow the destinations your workflow names, plus the price list download described below, rather than a fixed list of public vendor hosts:
+Allow the destinations your workflow names, plus the price list download and any agent quota request listed below, rather than a fixed list of public vendor hosts:
 
 | Surface | Destination to make reachable |
 |---|---|
@@ -33,6 +33,7 @@ Allow the destinations your workflow names, plus the price list download describ
 | SCM and CI reactions | The provider APIs selected by the workflow's reactions. The top-level `github:`, `gitea:`, and `gitlab:` pass-through blocks can override their endpoints; when the tracker kind matches, those providers can reuse the tracker configuration. |
 | Operator notifications | The Slack, Discord, Telegram, or webhook destinations enabled under `notifications`. Omit unused destinations. See [notification routing](/guides/route-notifications/). |
 | Model price list | `raw.githubusercontent.com`, on by default and named by no tracker, forge, or notification key. See below. |
+| Quota of Copilot and Gemini agents | Sortie asks the vendor when a turn ends. For [Copilot](/reference/agent-client-protocol-copilot/) that is `api.github.com`, unless `COPILOT_PROVIDER_BASE_URL` is set. For [Gemini CLI](/reference/agent-client-protocol-gemini/) signed in with Google it is `cloudcode-pa.googleapis.com`, or the address in `CODE_ASSIST_ENDPOINT`. |
 
 Sortie has no automatic update check and sends no telemetry. Its dashboard assets are embedded in the binary and do not need an external CDN. The coding agent and workspace hooks have their own network requirements, described below.
 
@@ -50,7 +51,16 @@ Pick one of three:
 
 See [`price_table`](/reference/workflow-config/#price_table) and the [runtime download](/reference/workflow-config/#runtime-download) rules for validation and the copy kept beside the database.
 
-Inbound access is a separate choice: the HTTP server serves the dashboard, JSON API, `/metrics`, and health probes, and tracker webhooks are optional. Bind and expose only what operators need. See the [HTTP API reference](/reference/http-api/) and [security model](/concepts/security/) before exposing a listener beyond the host.
+## Decide who reaches the dashboard and API
+
+Sortie listens on `127.0.0.1` by default, so only its own machine reaches it. On a new installation, the dashboard data and the API answer only to a signed-in user or a valid API token. Before the first administrator exists, they answer `401`. The health probes stay open, and `/metrics` does until that administrator exists. An installation upgraded from 1.33.0 or earlier stays open until you [turn sign-in on](/guides/turn-on-sign-in/).
+
+[Set up sign-in](/guides/set-up-sign-in/) and use it without internet access. Users, passwords, and tokens are kept in Sortie's database, and no outside identity service is involved.
+
+Other machines need HTTPS, because Sortie refuses a password or token that they send over plain HTTP. You can [use an SSH tunnel](/guides/open-sortie-to-other-machines/#use-an-ssh-tunnel), [put a proxy in front](/guides/open-sortie-to-other-machines/#put-a-proxy-in-front-of-sortie), or [serve HTTPS from Sortie](/guides/open-sortie-to-other-machines/#serve-https-from-sortie). Inside a closed network:
+
+- A certificate from your private certificate authority works. Install the authority's certificate on each computer whose browser or script connects.
+- A name that exists only in your internal DNS works. Put it in the certificate and set `server.public_url` to the address, such as `https://sortie.internal:7678`, so that setup links carry it and Sortie accepts it.
 
 ## Point adapters at internal services
 
@@ -70,11 +80,11 @@ Configure reaction-provider overrides as well as the tracker if those reactions 
 
 Sortie's HTTP clients use Go's standard transport. Set `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY` in the environment of the Sortie process when a proxy is required. Include internal hosts that should be reached directly in `NO_PROXY`. These are transport environment variables, not `WORKFLOW.md` keys.
 
-There is no Sortie-specific custom CA bundle setting. Install the internal certificate authority in the host's trust store. On Linux, Go also supports `SSL_CERT_FILE` and `SSL_CERT_DIR` for certificate locations. Keep TLS verification enabled; a proxy route does not make an untrusted certificate valid.
+For Sortie's outgoing connections, there is no setting for a custom CA bundle. Install the internal certificate authority in the host's trust store. On Linux, Go also supports `SSL_CERT_FILE` and `SSL_CERT_DIR` for certificate locations. Keep TLS verification enabled; a proxy route does not make an untrusted certificate valid.
 
 ## Prepare the agent host and workspace hooks
 
-Sortie launches a coding-agent CLI as a subprocess, locally or over SSH. It does not call a model API itself. Install that CLI on the agent host and configure its model endpoint using the CLI's own supported configuration. Verify the agent independently inside the restricted network before asking Sortie to schedule it.
+Sortie launches a coding-agent CLI as a subprocess, locally or over SSH. It does not call a model itself. Install that CLI on the agent host and configure its model endpoint using the CLI's own supported configuration. Verify the agent independently inside the restricted network before asking Sortie to schedule it.
 
 Locally launched agents inherit Sortie's process environment, including proxy and model-endpoint variables. An SSH worker uses its remote environment plus the variables Sortie explicitly carries. Runtime credential variables can be carried automatically; other names need `ssh_pass_env`, and `ssh_disallow_pass_env` prevents Sortie from carrying a name. Do not assume local proxy or model settings automatically reach an SSH worker. See [remote environment handling](/guides/scale-agents-with-ssh/#give-the-remote-agent-its-credentials).
 
@@ -84,7 +94,7 @@ Workspace hooks that clone or fetch repositories need the forge reachable from t
 
 ## Keep local state writable and validate first
 
-The SQLite database uses `db_path`, defaulting to `.sortie.db` next to `WORKFLOW.md`; it needs no network service. Workspaces use `workspace.root`. Give the process writable paths for both and follow the [persistence guidance](/concepts/persistence/) when arranging backups.
+The SQLite database is at `db_path`, by default `.sortie.db` next to `WORKFLOW.md`, and needs no network service. On Linux and macOS, only its owner can read a database that Sortie creates. It holds the users and tokens, and Sortie keeps [files beside it](/reference/authentication/#files-beside-the-database). Workspaces use `workspace.root`. Give the process writable paths for both and follow the [persistence guidance](/concepts/persistence/) when arranging backups.
 
 On the restricted host, start with:
 
@@ -102,3 +112,4 @@ Before the first run, provide:
 - The internal CA in the relevant host trust stores.
 - The agent CLI and a model endpoint reachable from its host.
 - Writable database and workspace paths, plus any internal dependency mirrors the workflow needs.
+- An HTTPS certificate and name, if people or scripts connect from other machines without a tunnel.

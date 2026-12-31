@@ -5,9 +5,15 @@ author: Sortie AI
 date: 2026-03-26
 weight: 10
 ---
-This guide covers every supported way to install sortie on your machine.
-Pick the method that fits your setup, verify the installation, and you're
-ready to go.
+Install Sortie with any of the methods below, then [verify the installation](#verify-the-installation).
+
+## Upgrade an existing installation
+
+{{< callout type="warning" >}}
+Before you run an upgrade command, stop every running Sortie, including services and `sortie --once` jobs, and [copy the database](/guides/turn-on-sign-in/#copy-the-database). Once a newer release has opened the database, an older one can refuse to start on it, and the copy is your way back.
+{{< /callout >}}
+
+Then upgrade the way you installed, and start Sortie again. Check the [changelog](/changelog/) for anything the release removes, because a workflow that still names it can fail at start. Sign-in stays off on an upgraded installation until you turn it on. [How to Turn On Sign-In](/guides/turn-on-sign-in/) covers the whole upgrade from 1.33.0, including the way back.
 
 ## Install Script (macOS and Linux)
 
@@ -38,26 +44,26 @@ curl -sSL https://get.sortie-ai.com/install.sh | sh -s -- --help
 
 | Flag | Variable | Effect |
 |---|---|---|
-| `-v`, `--version <version>` | `SORTIE_VERSION` | Pin a specific release (e.g. `1.21.0`). Without it, the latest release is used. |
+| `-v`, `--version <version>` | `SORTIE_VERSION` | Pin a specific release (e.g. `1.34.0`). Without it, the latest release is used. |
 | `-d`, `--install-dir <dir>` | `SORTIE_INSTALL_DIR` | Override the install directory. |
 | `--no-verify` | `SORTIE_NO_VERIFY=1` | Skip SHA-256 checksum verification (not recommended). |
-| `-b`, `--binary <path>` | — | Install a binary already on disk instead of downloading one. |
-| `-f`, `--force` | — | Reinstall even when that release is already in the target directory. |
-| `-h`, `--help` | — | Print the option list and exit. |
+| `-b`, `--binary <path>` | None | Install a binary already on disk instead of downloading one. |
+| `-f`, `--force` | None | Reinstall even when that release is already in the target directory. |
+| `-h`, `--help` | None | Print the option list and exit. |
 
 For example, install a specific version to a custom directory:
 
 ```bash
 curl -sSL https://get.sortie-ai.com/install.sh | sh -s -- \
-  --version 1.21.0 --install-dir /opt/bin
+  --version 1.34.0 --install-dir /opt/bin
 ```
 
 The same thing with environment variables, which is the only form available
 when you cannot pass arguments:
 
 ```bash
-SORTIE_VERSION=1.21.0 SORTIE_INSTALL_DIR=/opt/bin \
-  curl -sSL https://get.sortie-ai.com/install.sh | sh
+curl -sSL https://get.sortie-ai.com/install.sh |
+  SORTIE_VERSION=1.34.0 SORTIE_INSTALL_DIR=/opt/bin sh
 ```
 
 ### GitHub Actions
@@ -98,14 +104,14 @@ Set these as environment variables before running the one-liner:
 
 | Variable | Effect |
 |---|---|
-| `SORTIE_VERSION` | Pin a specific release (e.g. `1.21.0`). Without it, the latest release is used. |
+| `SORTIE_VERSION` | Pin a specific release (e.g. `1.34.0`). Without it, the latest release is used. |
 | `SORTIE_INSTALL_DIR` | Override the install directory. |
 | `SORTIE_NO_VERIFY` | Set to `1` to skip SHA-256 checksum verification (not recommended). |
 
 For example, install a specific version to a custom directory:
 
 ```powershell
-$env:SORTIE_VERSION = '1.21.0'
+$env:SORTIE_VERSION = '1.34.0'
 $env:SORTIE_INSTALL_DIR = 'C:\tools\sortie'
 irm 'https://get.sortie-ai.com/install.ps1' | iex
 ```
@@ -141,14 +147,11 @@ brew install --cask sortie-ai/tap/sortie
 
 ## Docker
 
-Sortie provides a Docker image at `ghcr.io/sortie-ai/sortie`.
-
-See our guide on using [Sortie in Docker](/guides/use-sortie-in-docker/) for more details.
+The Docker image is `ghcr.io/sortie-ai/sortie`. To run it, follow [How to use Sortie in Docker](/guides/use-sortie-in-docker/).
 
 ## Download from GitHub Releases
 
-If you prefer to download and install manually, grab the archive directly from
-GitHub.
+To install by hand, download a release archive from GitHub.
 
 {{% steps %}}
 
@@ -163,10 +166,33 @@ GitHub.
 | Windows | x86_64 | `sortie_VERSION_windows_amd64.zip` |
 | Windows | ARM64 | `sortie_VERSION_windows_arm64.zip` |
 
-### Download and extract
+### Download the archive
 
-Go to the [Releases page](https://github.com/sortie-ai/sortie/releases) and
-download the asset matching your platform.
+Go to the [Releases page](https://github.com/sortie-ai/sortie/releases) and download the asset for your platform and the `checksums.txt` file of the same release.
+
+### Verify the checksum (recommended)
+
+**Linux:**
+
+```bash
+sha256sum -c checksums.txt --ignore-missing
+```
+
+**macOS:**
+
+```bash
+shasum -a 256 -c checksums.txt --ignore-missing
+```
+
+**Windows (PowerShell):**
+
+```powershell
+(Get-FileHash sortie_VERSION_windows_amd64.zip -Algorithm SHA256).Hash
+```
+
+Compare the output with the matching line in `checksums.txt`.
+
+### Extract the archive
 
 **macOS / Linux:**
 
@@ -180,25 +206,6 @@ tar -xzf sortie_VERSION_linux_amd64.tar.gz
 Expand-Archive sortie_VERSION_windows_amd64.zip -DestinationPath .
 ```
 
-### Verify the checksum (recommended)
-
-Each release includes a `checksums.txt` file. Download it alongside the
-archive and verify the SHA-256 hash.
-
-**macOS / Linux:**
-
-```bash
-sha256sum -c checksums.txt --ignore-missing
-```
-
-**Windows (PowerShell):**
-
-```powershell
-(Get-FileHash sortie_VERSION_windows_amd64.zip -Algorithm SHA256).Hash
-```
-
-Compare the output against the matching line in `checksums.txt`.
-
 The `sortie.exe` inside each Windows archive is signed; see the [Code signing policy](/code-signing-policy/).
 
 ### Move the binary to your PATH
@@ -206,7 +213,7 @@ The `sortie.exe` inside each Windows archive is signed; see the [Code signing po
 **macOS / Linux:**
 
 ```bash
-install -m 755 sortie /usr/local/bin/sortie
+sudo install -m 755 sortie /usr/local/bin/sortie
 ```
 
 **Windows:**
@@ -219,7 +226,7 @@ Environment Variables**.
 
 ## Go Install
 
-If you have Go 1.26+ installed, you can install directly from source:
+With Go 1.26.12 or later, you can install from source:
 
 ```bash
 go install github.com/sortie-ai/sortie/cmd/sortie@latest
@@ -231,13 +238,13 @@ sure that directory is on your `PATH`.
 To pin a version:
 
 ```bash
-go install github.com/sortie-ai/sortie/cmd/sortie@v1.0.0
+go install github.com/sortie-ai/sortie/cmd/sortie@v1.34.0
 ```
 
 ## Build from Source
 
 For development or when you need a custom build. Requires
-[Git](https://git-scm.com/) and [Go](https://go.dev/dl/) 1.26+.
+[Git](https://git-scm.com/), [Go](https://go.dev/dl/) 1.26.12 or later, and `make`.
 
 {{% steps %}}
 
@@ -259,14 +266,14 @@ This produces a `sortie` binary in the repository root.
 ### Move the binary to your PATH
 
 ```bash
-install -m 755 sortie /usr/local/bin/sortie
+sudo install -m 755 sortie /usr/local/bin/sortie
 ```
 
 {{% /steps %}}
 
 ## Verify the Installation
 
-Confirm sortie is installed and on your `PATH`:
+Confirm Sortie is installed and on your `PATH`:
 
 ```bash
 sortie --version
@@ -275,8 +282,10 @@ sortie --version
 You should see output like:
 
 ```
-sortie 0.x.x (commit: xxxxxxx, built: yyyy-mm-dd, go1.26.x, linux/amd64)
+sortie 1.x.x (commit: xxxxxxx, built: yyyy-mm-ddThh:mm:ssZ, go1.26.x, linux/amd64)
 ```
+
+A binary from `go install` reports `dev` as the version and `unknown` as the commit and build date.
 
 ## Troubleshooting
 
@@ -285,16 +294,6 @@ retry the cask install:
 
 ```bash
 brew update
-brew install --cask sortie-ai/tap/sortie
-```
-
-**Coming from the old Homebrew formula**: Older releases were distributed as a
-formula. Recent Homebrew migrates you to the cask on `brew update`; if
-`brew install sortie-ai/tap/sortie` still resolves to the formula or warns that
-it is deprecated, switch explicitly:
-
-```bash
-brew remove sortie
 brew install --cask sortie-ai/tap/sortie
 ```
 
@@ -331,3 +330,4 @@ Delete the file and download again. If the problem persists, open an
 ## Next steps
 
 - [Quick start](/getting-started/quick-start/): run Sortie end-to-end against local issues, with no coding agent to install
+- [Set up sign-in](/guides/set-up-sign-in/): create the administrator of a new installation before you use the dashboard or API

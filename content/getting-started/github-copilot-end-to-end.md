@@ -8,7 +8,7 @@ weight: 60
 ---
 In this tutorial, we will wire Sortie to GitHub Issues and the Copilot CLI, clone a repository, let the agent write and commit code, push the result to a branch, and move the issue to review. The entire stack is GitHub-native. No Jira, no Claude Code, no Anthropic API key.
 
-The GitHub integration tutorial proved that Sortie can talk to your issue tracker. This tutorial adds three new pieces: a real agent (Copilot CLI), workspace hooks for git operations, and a prompt template that guides the agent through the task.
+The GitHub integration tutorial proved that Sortie can talk to your issue tracker. This tutorial adds a real agent (Copilot CLI), workspace hooks for git operations, and a prompt template that guides the agent through the task.
 
 If you already have a Sortie configuration for Copilot CLI that you want to update, see [how to run Copilot CLI in ACP mode](/guides/run-copilot-cli-in-acp-mode/) instead.
 
@@ -24,7 +24,7 @@ If you already have a Sortie configuration for Copilot CLI that you want to upda
 
     You should see a version string. If the command is not found, see the [Copilot CLI installation guide](https://docs.github.com/en/copilot/using-github-copilot/using-github-copilot-in-the-command-line).
 
-- GitHub authentication for Copilot CLI. The CLI resolves its own credential: a login it stored on the machine, or a token in `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, or `GITHUB_TOKEN`. Sortie confirms that credential actually works before it starts work on an issue, rather than only checking that a variable is set; see [authentication: one token, two jobs](#authentication-one-token-two-jobs). If you have signed in to Copilot CLI on this machine, you are set. Otherwise export a token. Copilot CLI accepts a fine-grained personal access token with the Copilot Requests permission, and rejects a classic token (`ghp_`), which is what the GitHub integration tutorial has you create. To reuse the tracker token for both jobs, it has to be a fine-grained one; with a classic tracker token, sign in to Copilot CLI instead or export a separate fine-grained token. The [environment reference](/reference/environment/#agent-runtime-variables) has the details. Reusing a fine-grained tracker token looks like this:
+- A GitHub credential for Copilot CLI. A login stored on the machine works, and so does a token in `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, or `GITHUB_TOKEN`. If you have signed in to Copilot CLI here, you are set. A token has to be a fine-grained personal access token with the Copilot Requests permission, because Copilot CLI rejects a classic token (`ghp_`). The GitHub integration tutorial has you create a classic one, so with that token, sign in to Copilot CLI or create a separate fine-grained token. If your tracker token is fine-grained and has the permission, reuse it:
 
     ```bash
     export GITHUB_TOKEN="$SORTIE_GITHUB_TOKEN"
@@ -179,9 +179,9 @@ Where the Claude Code tutorial sets `permission_mode: bypassPermissions`, this r
 
 ### Authentication: one token, two jobs
 
-`SORTIE_GITHUB_TOKEN` authenticates Sortie to the GitHub API. `GITHUB_TOKEN` (or `GH_TOKEN`, or `COPILOT_GITHUB_TOKEN`) authenticates Copilot CLI to GitHub's AI backend. They can be the same token when it is a fine-grained one, as the prerequisites explain. If you ran the `export GITHUB_TOKEN="$SORTIE_GITHUB_TOKEN"` command from the prerequisites, both are already set.
+`SORTIE_GITHUB_TOKEN` authenticates Sortie to the GitHub API. `GITHUB_TOKEN` (or `GH_TOKEN`, or `COPILOT_GITHUB_TOKEN`) authenticates Copilot CLI. They can be the same token when it is a fine-grained one.
 
-Before it starts work on an issue, Sortie opens a short-lived session of its own and sends one request through Copilot CLI to confirm the credential actually answers, rather than only checking that a variable is set. A missing or rejected credential stops the run immediately with Copilot CLI's own message about it, instead of failing partway through the first turn. See [credential verification](/reference/workflow-config/#credential-verification) for the mechanism every agent kind shares.
+Before it starts work on an issue, Sortie opens a short-lived session and sends one request through Copilot CLI. A missing or rejected credential stops the run there, with Copilot CLI's own message. See [credential verification](/reference/workflow-config/#credential-verification).
 
 ### Workspace and hooks
 
@@ -189,7 +189,7 @@ The hooks work the same way as in the Claude Code tutorial: `after_create` clone
 
 ### Prompt template
 
-The template body is a Go `text/template` rendered per issue. It branches on three conditions: first run, continuation, and retry. The `#{{ .issue.identifier }}` prefix uses the `#` convention because GitHub Issues are referenced as `#5`, not `PROJ-55`.
+The template body is a Go `text/template` rendered per issue. It branches on first run, continuation, and retry. The `#{{ .issue.identifier }}` prefix uses the `#` convention because GitHub Issues are referenced as `#5`, not `PROJ-55`.
 
 ### Validate the configuration
 
@@ -215,52 +215,67 @@ Start Sortie:
 sortie ./WORKFLOW.md
 ```
 
-You should see output similar to this (timestamps and IDs will differ, and the `tick completed` lines carry more fields than shown here):
+You should see output similar to this. Timestamps, IDs, and paths will differ, and some lines and fields are left out:
 
 ```
-level=INFO msg="sortie starting" version=0.x.x workflow_path=/home/you/sortie-github-e2e/WORKFLOW.md
+level=INFO msg="sortie starting" version=1.x.x workflow_path=/home/you/sortie-github-e2e/WORKFLOW.md server_addr=127.0.0.1:7678
 level=INFO msg="database path resolved" db_path=/home/you/sortie-github-e2e/.sortie.db
-level=INFO msg="http server listening" addr=127.0.0.1:7678
 level=INFO msg="sortie started"
+level=INFO msg="http server listening" addr=127.0.0.1:7678 transport=http
+No administrator exists. Create one with this link. It works once, and the next start replaces it.
+http://127.0.0.1:7678/ui/setup#<setup-token>
 level=INFO msg="tick completed" candidates=1 dispatched=1 ... running=1 retrying=0 ...
 level=INFO msg="running hook" issue_id=5 issue_identifier=5 hook=after_create workspace=…/workspaces/5
 level=INFO msg="running hook" issue_id=5 issue_identifier=5 hook=before_run workspace=…/workspaces/5
 level=INFO msg="workspace prepared" issue_id=5 issue_identifier=5 workspace=…/workspaces/5
 level=INFO msg="agent credential verified" issue_id=5 issue_identifier=5 duration_ms=…
 level=INFO msg="agent session started" issue_id=5 issue_identifier=5 session_id=…
-level=INFO msg="turn started" issue_id=5 issue_identifier=5 turn_number=1 max_turns=3
+level=INFO msg="turn started" issue_id=5 issue_identifier=5 session_id=… turn_number=1 max_turns=3
 ```
 
-The `agent credential verified` line is Sortie proving your GitHub token works, in a short-lived session of its own, before it starts the working session below it. The agent is now working. A Copilot CLI session typically takes 3–10 minutes depending on the task complexity and model. The agent reads files, writes code, and runs tests. Each action appears as events in the log at `debug` level.
+`agent credential verified` means your GitHub credential works. The agent is now working, which typically takes 3 to 10 minutes.
 
-Notice that issue identifiers are bare numbers (`5`, not `#5` or `PROJ-55`). The GitHub adapter uses the issue number for both the issue ID and the issue identifier.
+### Create the administrator
 
-When the agent finishes, you will see:
+The GitHub integration tutorial did not need the setup link. This one opens the dashboard, so use the link now, while the agent works. Your new directory has a new database, and it has no administrator yet.
+
+Open the link from your terminal in a browser. Enter a name and a password of 15 to 256 characters, then select **Create administrator**. The dashboard opens, and the **Account** menu at the top shows your name. If the link does not work, see [how to get the setup link](/guides/set-up-sign-in/#get-the-setup-link).
+
+### Watch the run finish
+
+Leave Sortie running and go back to the terminal. When the agent finishes, you will see:
 
 ```
-level=INFO msg="turn completed" issue_id=5 issue_identifier=5 turn_number=1 max_turns=3
-level=INFO msg="running hook" issue_id=5 issue_identifier=5 hook=after_run workspace=…/workspaces/5
-level=INFO msg="worker exiting" issue_id=5 issue_identifier=5 exit_kind=normal turns_completed=1
-level=INFO msg="handoff transition succeeded, releasing claim" issue_id=5 issue_identifier=5 handoff_state=review
+level=INFO msg="turn completed" issue_id=5 issue_identifier=5 session_id=… turn_number=1 max_turns=3
+level=INFO msg="agent signaled status, exiting worker" issue_id=5 issue_identifier=5 session_id=… status=needs-human-review turns_completed=1
+level=INFO msg="running hook" issue_id=5 issue_identifier=5 session_id=… hook=after_run workspace=…/workspaces/5
+level=INFO msg="worker exiting" issue_id=5 issue_identifier=5 session_id=… exit_kind=normal turns_completed=1
+level=INFO msg="handoff transition succeeded, releasing claim" issue_id=5 issue_identifier=5 session_id=… handoff_state=review target_state=review no_change_declared=false
 level=INFO msg="tick completed" candidates=0 dispatched=0 ... running=0 retrying=0 ...
 ```
 
-Here is the full lifecycle, step by step:
+`agent signaled status` means the agent reported its work ready for review, so Sortie did not start another turn. Without that signal, you see more turns, up to three.
+
+Here is the full lifecycle:
 
 1. Sortie polled GitHub and found issue #5 with a `backlog` label.
 2. `after_create` cloned the repository into `workspaces/5/`.
 3. `before_run` created the branch `sortie/5` from `origin/main`.
-4. Sortie verified the credential in a session of its own, then Copilot CLI started the working session and worked on the task.
-5. The agent completed the turn and exited.
+4. Sortie verified the credential, then started Copilot CLI on the task.
+5. The agent finished the work.
 6. `after_run` committed the changes and pushed the branch.
 7. Sortie removed the `backlog` label and added `review`, leaving the issue open for a human.
-8. The next poll found zero candidates and went idle.
+8. The next poll found nothing to do.
 
-Press **Ctrl+C** to stop Sortie.
+### Check the dashboard
+
+Return to the browser tab. Keep `127.0.0.1` in the address, as in the link. [Overview](/reference/dashboard/#overview) lists issue `5` under **Ended today** with the ending "review". Its run, with turns, duration, and status, is on [History](/reference/dashboard/#history).
+
+Press **Ctrl+C** in the terminal to stop Sortie.
 
 ### Verify the results
 
-Three things should be visible now: the code in the workspace, the branch on the remote, and the issue state in GitHub.
+Now look at what the run left in the workspace, on the remote, and on GitHub.
 
 ### Check the workspace
 
@@ -274,8 +289,8 @@ git log --oneline -5
 You should see the agent's commit at the top:
 
 ```
-a1b2c3d sortie(5): automated changes
-f4e5d6c (origin/main) Initial commit
+a1b2c3d (HEAD -> sortie/5) sortie(5): automated changes
+f4e5d6c (grafted, origin/main, origin/HEAD, main) Initial commit
 ```
 
 Check what the agent produced:
@@ -304,13 +319,9 @@ Open the issue in the browser, or check from the command line:
 gh issue view 5 --repo yourorg/yourrepo
 ```
 
-Verify three things: the issue is still open, the `backlog` label is gone, and the `review` label is present. Handoff parks the issue for a human rather than finishing it, so closing it is a call you make after reading the branch.
+The issue is still open, the `backlog` label is gone, and `review` is present. Closing it is your call after you read the branch.
 
-If the label did not change: review the Sortie logs for error messages and confirm your token has `repo` scope.
-
-### Check the dashboard
-
-Open `http://127.0.0.1:7678/` in a browser while Sortie is running. [Overview](/reference/dashboard/#overview) lists issue `5` under **Ended today** with the ending "review", which matches the label you just checked. Its completed run, with turns, duration, and status, is on [History](/reference/dashboard/#history).
+If the label did not change, look for the error in the Sortie log and confirm that your token can write issues.
 
 {{% /steps %}}
 

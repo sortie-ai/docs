@@ -87,7 +87,7 @@ A further case withholds the transition rather than skipping it: when the worksp
 
 On completion or failure, Sortie can also post a brief comment to the issue summarizing the session outcome: duration, turns completed, whether a retry is scheduled. Those comments, and the other messages Sortie sends, are off until you subscribe a destination to the events, so success and failure exits are chosen independently. See [how to route Sortie's events](/guides/route-notifications/).
 
-And `agent.max_sessions` provides a hard ceiling as defense-in-depth: after N completed sessions for the same issue, the orchestrator releases the claim regardless of what the tracker says.
+And `agent.max_sessions` provides a hard ceiling as defense-in-depth: after N completed sessions for the same issue, the orchestrator releases the claim regardless of what the tracker says. A run that ended on a provider usage limit does not count.
 
 The token budget, `agent.max_tokens`, is its sibling, with one structural difference. A session ceiling can only be crossed between sessions, so checking it where the next dispatch is decided is enough.
 

@@ -11,7 +11,7 @@ By default, Sortie dispatches every issue with one agent (`agent.kind`) and one 
 
 Use them when bug fixes need a different prompt than documentation tasks, when frontend and backend issues should go to different agents, or when routine work belongs on a cheaper model and hard work on a stronger one.
 
-This guide shows you how to set up rules from zero, starting with a two-rule label split, then routing by model and by title, adding the other match types as you need them, and chaining rules into stages that hand an issue from one agent step to the next.
+This guide shows you how to set up rules from zero, starting with a label split, then routing by model and by title, adding the other match types as you need them, and chaining rules into stages that hand an issue from one agent step to the next.
 
 ## Prerequisites
 
@@ -155,7 +155,7 @@ Match the surrounding style. Do not change code behavior.
 
 Run `sortie validate WORKFLOW.md`. It exits `0` when both templates find the block. The WORKFLOW.md body and the default template can call `issue-context` the same way.
 
-Two mistakes are easy to make:
+Watch for these mistakes:
 
 - Pass `.` in the call. `{{ template "issue-context" }}` hands the block no data, so `validate` accepts it and the run fails when the template renders, with `nil data; no entry for key "issue"`.
 - Select only partial files. A pattern that also picks up a prompt template, such as `./*/*.md`, stops the workflow from loading, because a partial may hold nothing but blocks.
@@ -217,7 +217,7 @@ An issue labeled `routine` runs on the cheap model with the default reasoning le
 
 The values are the runtime's to judge. Sortie passes `model` and `effort` through unchanged and does not check them against a list, so a misspelled model fails when the agent starts, not when the workflow loads. Which levels `effort` accepts depends on the model; each [agent adapter reference](/reference/workflow-config/#adapter-pass-through-configuration) names the flag the level rides on.
 
-Two overlay behaviors matter when you build on this example:
+These overlay behaviors matter when you build on this example:
 
 - A key you write in a rule replaces the inherited value whole. A list such as `allowed_tools` is replaced, not extended.
 - `null` removes an inherited key, so the agent kind falls back to its own default. Suppose the top-level block sets `effort: medium` and a rule sets only a cheaper `model`. The rule would ask the cheaper model for a level chosen for another one, and `sortie validate` warns with `agent.effort.inherited`. Write `effort: null` in the rule to clear the level, or write the level the cheaper model should use.
@@ -294,7 +294,7 @@ Sortie reads the title when the issue is first dispatched. Renaming the issue af
 
 ## Match on type, priority, identifier, or assignee
 
-The `match` block accepts six keys: the five below and [`title`](#route-by-issue-title). A rule matches when every key present in its block matches (AND across keys). Within a single key, a list matches when any entry matches (OR within a key).
+The `match` block accepts the keys below and [`title`](#route-by-issue-title). A rule matches when every key present in its block matches (AND across keys). Within a single key, a list matches when any entry matches (OR within a key).
 
 ```yaml
 dispatch:
@@ -317,7 +317,7 @@ dispatch:
       template: ./prompts/frontend.md
 ```
 
-Two keys use glob matching, two use case-insensitive exact matching, and one takes a numeric predicate:
+Each key matches in its own way:
 
 - `labels` and `identifier` use glob patterns (`*`, `?`, `[set]`).
 - `issue_type` and `assignee` use case-insensitive equality. A glob like `Bug*` does not expand here.
@@ -342,7 +342,7 @@ When no rule matches, Sortie resolves the agent and template through a fallback 
 2. `dispatch.default.agent` or `dispatch.default.template`.
 3. The top-level `agent.kind`, and the WORKFLOW.md Markdown body for the template.
 
-You have two ways to express a catch-all. Use `dispatch.default`:
+To express a catch-all, use `dispatch.default`:
 
 ```yaml
 dispatch:
@@ -373,7 +373,7 @@ A catch-all rule must come after every other rule that has no `stage`. A catch-a
 
 A stage chain runs one issue through several rules in turn, each with its own agent kind, settings, and template, and moves the issue from one rule to the next after each successful run, with no person in between. For when a chain helps and when one rule is the better choice, see [Stage chains](/concepts/stage-chains/).
 
-The example below is a two-stage chain. A `specify` stage writes a specification and a plan into a file, then an `implement` stage reads that file and writes the code.
+In the example below, a `specify` stage writes a specification and a plan into a file, then an `implement` stage reads that file and writes the code.
 
 ### Write the chain
 
@@ -442,7 +442,7 @@ Write the code and its tests. Do not edit the specification.
 
 `.stage.previous` names the stage whose hop placed the issue here, and it is empty when a person applied the label, so the template can tell the agent which happened. `.stage.current` is the name of the staged rule that runs. Both render on every template, chained or not. The [`.stage` reference](/reference/workflow-config/#stage) lists its fields.
 
-Two settings can make the file disappear or keep the chain from moving:
+These settings can make the file disappear or keep the chain from moving:
 
 - `hooks.before_run` runs before every stage, while `hooks.after_create` runs only when the workspace is first created. A `before_run` script that deletes untracked files, such as `git clean -fdx`, deletes the specification before `implement` reads it.
 - When the workspace is a Git work tree, write the file outside `.sortie/` and outside paths the repository ignores. Under the default `tracker.handoff_evidence: observed`, Sortie ignores those paths when it checks the workspace for work, and a run that made no commit and changed no other file is not a success: the stage is retried instead of advancing. See [handoff evidence](/reference/state-machine/#handoff-evidence).
@@ -480,7 +480,7 @@ dispatch:
 
 The rule a `next` names must carry `stage`, but the first rule of a chain does not have to. To start the chain from a label your team already uses, replace `stage: stage-specify` with `match: { labels: ["feature"] }`. A person then labels the issue `feature` once, and Sortie applies the stage labels from there. To use the first stage to stop issues too vague to act on before the main stage runs, see [Check that an issue is ready](/guides/check-issue-readiness/).
 
-Every stage runs its own session, so an issue needs at least four sessions to get through this chain. `agent.max_sessions`, `agent.max_tokens`, and `agent.max_cost_usd` count every stage of the issue. If you set `agent.max_sessions`, make it at least the number of stages in the longest chain; `sortie validate` warns with `dispatch.next.max_sessions` when it is smaller.
+Every stage runs its own session, so an issue needs a session for each stage to get through this chain. `agent.max_sessions`, `agent.max_tokens`, and `agent.max_cost_usd` count every stage of the issue. If you set `agent.max_sessions`, make it at least the number of stages in the longest chain; `sortie validate` warns with `dispatch.next.max_sessions` when it is smaller.
 
 ### Place an issue on a stage or send it back
 
@@ -496,7 +496,7 @@ Moving a stage label while the issue stays active does not reset the count. Leav
 
 ### Confirm the issue advanced
 
-Run `sortie validate WORKFLOW.md`, start Sortie, and label a test issue `stage-specify`. After the `specify` run succeeds:
+Run `sortie validate WORKFLOW.md`, start Sortie, and label a test issue `stage-specify`. The log records need no sign-in. For the API calls and dashboard views below, a new installation needs you to [set up sign-in](/guides/set-up-sign-in/) first, and each API call takes an [API token](/guides/create-api-tokens/#create-a-token). After the `specify` run succeeds:
 
 - The issue carries `stage-implement` instead of `stage-specify` and is still in its active state.
 - The log has a `stage hop made` record with `source_rule=specify`, `target_rule=implement`, and the `hop_count`. Within one poll interval, the next run's `issue dispatched` record carries `rule_name=implement`.

@@ -13,10 +13,10 @@ Sortie removes the label once it accepts the command, so the label works as a on
 
 ## Prerequisites
 
-- A working Sortie PR flow on GitHub: your agent or an `after_run` hook opens a PR and writes `pr_number`, `owner`, and `repo` to `.sortie/scm.json` in the workspace. The review command needs no `branch`; the fix command checks out the PR head branch, so `.sortie/scm.json` must carry a non-empty `branch` for a fix command to be armed. See [Set up PR reactions](/guides/setup-pr-reactions/) and [Setup workspace hooks](/guides/setup-workspace-hooks/).
+- A working Sortie PR flow on GitHub, GitLab, or Gitea (the commands below are for GitHub): your agent or an `after_run` hook opens a PR and writes `pr_number`, `owner`, and `repo` to `.sortie/scm.json` in the workspace. The review command needs no `branch`; the fix command checks out the PR head branch, so `.sortie/scm.json` must carry a non-empty `branch` for a fix command to be armed. See [Set up PR reactions](/guides/setup-pr-reactions/) and [Setup workspace hooks](/guides/setup-workspace-hooks/).
 - SCM credentials in the orchestrator's process environment. A review session runs no workspace hooks, so a credential provisioned only by a setup hook (for example a git credential helper written during `after_create`) is unavailable to it. Expose the token in the environment Sortie runs in. See [Connect to GitHub](/guides/connect-to-github/).
 - Write access to the repository to create the two labels.
-- The triage role or higher for anyone who applies a command label. GitHub gates label application on the triage role.
+- On GitHub, the triage role or higher for anyone who applies a command label.
 
 ## Create the command labels
 
@@ -149,10 +149,12 @@ grep "label-fix dispatched" sortie.log
 
 If none of those apply, check the logs for a repeating warning about the label-event read on that PR: an entry the forge serves with an unreadable timestamp fails the whole read, and Sortie retries it indefinitely without dispatching anything.
 
-**The label stays on the PR after a poll interval.** Another run holds the issue, such as a CI fix or the other label command, queued or running. Sortie keeps the command and starts it once that run ends, and the label disappears then. To confirm, read the wait of the command's pending reaction (`label-review` for the review command):
+**The label stays on the PR after a poll interval.** Another run holds the issue, such as a CI fix or the other label command, queued or running. Sortie keeps the command and starts it once that run ends, and the label disappears then. To confirm, read the wait of the command's pending reaction, `label-fix` or `label-review`. Send an [API token](/guides/create-api-tokens/#create-a-token) with the role `viewer` or higher from the file `sortie-token`, and replace `649` with your issue number. A refused call prints its error code and message:
 
 ```bash
-curl -s http://localhost:7678/api/v1/MT-649 | jq '.pending_reactions[] | select(.kind == "label-fix") | .wait'
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl --fail-with-body -sS -H @- http://127.0.0.1:7678/api/v1/649 |
+  jq '.error // (.pending_reactions[] | select(.kind == "label-fix") | .wait)'
 ```
 
 `"retry_slot"` means the command waits for that run. Remove the label to cancel it.

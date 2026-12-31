@@ -15,7 +15,7 @@ We use the mock agent on purpose. The quick start taught you how Sortie works wi
 - Sortie installed and on your `PATH` ([installation guide](/getting-started/installation/))
 - [Quick start](/getting-started/quick-start/) completed
 - A GitHub repository you control (personal or org)
-- A GitHub personal access token with `repo` scope
+- The [GitHub CLI](https://cli.github.com/) (`gh`), signed in, to create labels and an issue
 
 {{% steps %}}
 
@@ -23,15 +23,13 @@ We use the mock agent on purpose. The quick start taught you how Sortie works wi
 
 Sortie authenticates with the GitHub API using a Bearer token. You need a personal access token (PAT): either a [classic token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-personal-access-token-classic) or a [fine-grained token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token).
 
-For a **classic token**, select the `repo` scope. For a **fine-grained token**, grant Issues read/write and Contents read permissions on your target repository.
+For a **classic token**, select the `repo` scope. For a **fine-grained token**, grant the Issues read and write permission on your target repository.
 
 Copy the token. You cannot view it again after closing the page.
 
-Unlike Jira's `email:token` format, the GitHub token is the raw string by itself: no colon, no email prefix.
-
 ### Set environment variables
 
-Export one variable in your shell:
+Export the token in your shell:
 
 ```bash
 export SORTIE_GITHUB_TOKEN="ghp_your-token-here"
@@ -41,17 +39,17 @@ No endpoint variable is needed. Sortie defaults to `https://api.github.com`. If 
 
 We reference this variable from `WORKFLOW.md` using the `$SORTIE_GITHUB_TOKEN` syntax. Sortie resolves it from the environment at config load time, so the token never appears in the workflow file itself.
 
-Verify the variable is set:
+Verify the variable is set, without printing the token:
 
 ```bash
-echo "$SORTIE_GITHUB_TOKEN"
+echo "${SORTIE_GITHUB_TOKEN:+set}"
 ```
 
-You should see your token printed back. If the output is blank, re-run the `export` command.
+You should see `set`. If the output is blank, run the `export` command again.
 
 ### Prepare state labels
 
-GitHub Issues has only two native states: open and closed. Sortie maps richer workflow states through labels. Create four labels in your repository:
+GitHub Issues has only two native states: open and closed. Sortie maps richer workflow states through labels. Create these labels in your repository:
 
 | Label | Purpose |
 |---|---|
@@ -177,12 +175,12 @@ sortie --dry-run ./WORKFLOW.md
 You should see output similar to:
 
 ```
-level=INFO msg="sortie dry-run starting" version=0.x.x workflow_path=/home/you/sortie-github/WORKFLOW.md
-level=INFO msg="dry-run: candidate" issue_id=1 issue_identifier=1 title="Test Sortie integration" state=backlog would_dispatch=true global_slots_available=1 state_slots_available=1
-level=INFO msg="dry-run: complete" candidates_fetched=1 would_dispatch=1 ineligible=0 max_concurrent_agents=1
+level=INFO msg="sortie dry-run starting" version=1.x.x workflow_path=/home/you/sortie-github/WORKFLOW.md
+level=INFO msg="dry-run: candidate" issue_id=1 issue_identifier=1 title="Test Sortie integration" state=backlog would_dispatch=true global_slots_available=10 state_slots_available=10
+level=INFO msg="dry-run: complete" candidates_fetched=1 would_dispatch=1 ineligible=0 max_concurrent_agents=10
 ```
 
-Look at three things:
+Check these:
 
 1. **`candidates_fetched=1`** confirms that Sortie reached GitHub and found your issue.
 2. **`would_dispatch=true`** means the issue passes all dispatch filters.
@@ -199,11 +197,11 @@ If `candidates_fetched=0`, check that:
 If the command fails with a 401 error, your token is invalid or expired. Test it directly:
 
 ```bash
-curl -s -H "Authorization: Bearer $SORTIE_GITHUB_TOKEN" \
-  "https://api.github.com/user" | head -5
+printf 'Authorization: Bearer %s\n' "$SORTIE_GITHUB_TOKEN" |
+    curl --fail-with-body -sS -H @- https://api.github.com/user
 ```
 
-A successful response shows your GitHub username. A 401 means the token needs to be regenerated.
+A successful response shows your GitHub username. A 401 means you need a new token.
 
 ### Run for real
 
@@ -213,22 +211,28 @@ Start Sortie:
 sortie ./WORKFLOW.md
 ```
 
-You should see output like this (the `tick completed` lines carry more fields than shown here; only the ones relevant to this walkthrough are called out):
+You should see output like this, with timestamps, many fields, and some lines left out. The last line arrives about 30 seconds after the first tick.
 
 ```
-level=INFO msg="sortie starting" version=0.x.x workflow_path=/home/you/sortie-github/WORKFLOW.md
+level=INFO msg="sortie starting" version=1.x.x workflow_path=/home/you/sortie-github/WORKFLOW.md server_addr=127.0.0.1:7678
 level=INFO msg="database path resolved" db_path=/home/you/sortie-github/.sortie.db
 level=INFO msg="sortie started"
+level=INFO msg="http server listening" addr=127.0.0.1:7678 transport=http
+No administrator exists. Create one with this link. It works once, and the next start replaces it.
+http://127.0.0.1:7678/ui/setup#<setup-token>
+level=INFO msg="issue dispatched" issue_id=1 issue_identifier=1 agent_kind=mock ...
 level=INFO msg="tick completed" candidates=1 dispatched=1 ... running=1 retrying=0 ...
 level=INFO msg="workspace prepared" issue_id=1 issue_identifier=1 workspace=…/1
 level=INFO msg="agent credential verified" issue_id=1 issue_identifier=1 duration_ms=…
 level=INFO msg="agent session started" issue_id=1 issue_identifier=1 session_id=mock-session-001
-level=INFO msg="turn started" issue_id=1 issue_identifier=1 turn_number=1 max_turns=1
-level=INFO msg="turn completed" issue_id=1 issue_identifier=1 turn_number=1 max_turns=1
-level=INFO msg="worker exiting" issue_id=1 issue_identifier=1 exit_kind=normal turns_completed=1
-level=INFO msg="handoff transition succeeded, releasing claim" issue_id=1 issue_identifier=1 handoff_state=review
+level=INFO msg="turn started" issue_id=1 issue_identifier=1 ... turn_number=1 max_turns=1
+level=INFO msg="turn completed" issue_id=1 issue_identifier=1 ... turn_number=1 max_turns=1
+level=INFO msg="worker exiting" issue_id=1 issue_identifier=1 ... exit_kind=normal turns_completed=1
+level=INFO msg="handoff transition succeeded, releasing claim" issue_id=1 issue_identifier=1 ... handoff_state=review ...
 level=INFO msg="tick completed" candidates=0 dispatched=0 ... running=0 retrying=0 ...
 ```
+
+`No administrator exists` is expected on a first start. The link under it is where you would create your sign-in for the web dashboard and the API, and the labels change whether or not you open it.
 
 Here is what happened, step by step:
 
@@ -251,7 +255,7 @@ Open the issue in the browser, or check from the command line:
 gh issue view 1 --repo owner/repo
 ```
 
-Verify three things:
+Check that:
 
 - The issue is still **open**.
 - The `backlog` label is **gone**.
@@ -259,7 +263,7 @@ Verify three things:
 
 Notice that the issue did not close. Handoff parks the issue for a human instead of finishing it, so closing stays a decision someone makes after reading the work.
 
-If the label did not change: review the Sortie logs for error messages and confirm your token has `repo` scope.
+If the label did not change, look for errors in the Sortie log and confirm that your token can write issues.
 
 {{% /steps %}}
 
@@ -269,7 +273,7 @@ We connected Sortie to a live GitHub repository and ran the full orchestration c
 
 The key difference from Jira: GitHub has no native workflow states beyond open and closed, so Sortie manages state entirely through labels. More flexible, because there is no workflow to configure on the tracker side. The `active_states` labels still have to exist first, since an issue can only carry a label someone already created.
 
-The workflow file you wrote here is nearly complete for production. To move from testing to real automation, replace `agent.kind: mock` with `agent.kind: claude-code` and configure the agent section. The tracker configuration stays the same.
+To run a real coding agent, replace `agent.kind: mock` with its kind, such as `claude-code`, and configure the agent section. The tracker section stays the same.
 
 What happens next:
 

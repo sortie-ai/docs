@@ -165,8 +165,11 @@ Calls take the user's ID, not the name. Look it up, and pass the token to `curl`
 SORTIE=http://127.0.0.1:7678
 ID=$(printf 'Authorization: Bearer %s\n' "$(cat admin-token)" |
   curl --fail-with-body -sS -H @- $SORTIE/api/v1/users |
-  jq -r '.users[] | select(.name == "ana") | .id')
+  jq -r '.error // (.users[] | select(.name == "ana") | .id)')
+echo "$ID"
 ```
+
+If `echo` prints an error instead of an ID, the call was refused.
 
 From another machine, set `SORTIE` to [the HTTPS address of Sortie](/guides/open-sortie-to-other-machines/). Then issue an invite link:
 

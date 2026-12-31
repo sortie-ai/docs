@@ -373,7 +373,7 @@ A healthy setup shows `sortie_self_review_sessions_total{final_verdict="pass"}` 
 
 ### Run history
 
-Each run that went through self-review stores the full review audit trail as JSON in the `review_metadata` column of the `run_history` table: per-iteration diff size, verification results (exit codes, stdout, stderr), verdicts, and parse errors. The column is `NULL` when self-review was not configured or did not run. The dashboard and the status API do not show it; read it from the SQLite database directly:
+Each run that went through self-review stores the full review audit trail as JSON in the `review_metadata` column of the `run_history` table: per-iteration diff size, verification results (exit codes, stdout, stderr), verdicts, and parse errors. The column is `NULL` when self-review was not configured or did not run. The dashboard and the status API do not show it; read it from the SQLite database directly. On Linux and macOS, only the account that runs Sortie can read a database file that Sortie created, so run the command as that account:
 
 ```bash
 sqlite3 .sortie.db "SELECT review_metadata FROM run_history WHERE review_metadata IS NOT NULL ORDER BY started_at DESC LIMIT 1" | python3 -m json.tool

@@ -8,7 +8,7 @@ weight: 45
 ---
 In this tutorial, we will connect Sortie to a live Linear team, watch it discover an issue in one of the active states, process it through a mock agent, and verify that Linear reflects the state change. By the end, you will have a working Linear integration that polls, dispatches, and hands off, without touching a real coding agent.
 
-We use the mock agent on purpose. The quick start taught you how Sortie works with local files. This tutorial isolates the next variable, a real issue tracker. Once Linear works, swapping in a real agent is a one-line change.
+We use the mock agent on purpose. The quick start taught you how Sortie works with local files. This tutorial isolates the next variable, a real issue tracker. Once Linear works, swapping in a real agent is one config change.
 
 ## Prerequisites
 
@@ -46,6 +46,8 @@ The team key is the uppercase prefix Linear puts on every issue in the team, the
 ### Create a test issue
 
 So that Sortie picks up exactly one issue, create a single test issue in your team. Give it any title, leave its status as `Todo`, and add a label named `agent-ready`. We will filter on that label so Sortie ignores everything else in the team.
+
+Also check that your team has a status named `In Review`, because a new team may not have one. If it is missing, add it under the **Started** category in the [team's status settings](https://linear.app/docs/issue-property#issue-status).
 
 ### Write the workflow file
 
@@ -95,8 +97,8 @@ A few things to notice:
 - `$SORTIE_LINEAR_API_KEY` resolves from the environment variable we set earlier. Linear takes the key verbatim, with no `Bearer` prefix.
 - `tracker.project: ENG` is your Linear team key, the identifier prefix, not a Linear project.
 - `query_filter` is a raw Linear `IssueFilter` fragment. This one keeps Sortie to issues carrying the `agent-ready` label, ANDed with the team and state constraints.
-- `active_states` and `terminal_states` are team-scoped workflow-state names. Sortie matches them against your team's states case-insensitively at startup, so `todo` and `Todo` both resolve. The values here are the states a new Linear team ships with.
-- `handoff_state: In Review` moves the issue to your team's `In Review` state after the mock agent finishes. Your team needs an `In Review` state for this. Most teams have one; if yours does not, add it in your team's workflow settings in Linear.
+- `active_states` and `terminal_states` are team-scoped workflow-state names. Sortie matches them against your team's states case-insensitively at startup, so `todo` and `Todo` both resolve. The values here are Linear's default statuses.
+- `handoff_state: In Review` moves the issue to your team's `In Review` state after the mock agent finishes. You checked for this status when you created the issue.
 - `agent.kind: mock` uses the built-in mock agent. It simulates a session without launching any subprocess or modifying files.
 - `max_turns: 1` limits each mock session to a single turn, enough to prove the flow works.
 - `polling.interval_ms: 30000` polls Linear every 30 seconds.
@@ -115,13 +117,13 @@ This runs offline. It parses the front matter, compiles the prompt template, and
 warning: agent.kind.no_tool_channel: agent kind "mock" has no tool execution channel: Sortie's tools are neither advertised nor callable for it
 ```
 
-That is the mock agent being honest: it launches no process, so Sortie's own agent tools cannot reach it, and the first-turn prompt does not offer them. A warning leaves the configuration valid and the exit code `0`; it disappears once you swap in a real coding agent.
+The mock agent launches no process, so Sortie's own agent tools cannot reach it. A warning leaves the configuration valid, and the warning goes away with a real coding agent.
 
 ```bash
 echo $?
 ```
 
-This should print `0`. The checks that need Linear itself, that your key works, that the team exists, and that every state name is a real state on the team, run when you start Sortie in the next step and stop startup before the first poll if anything is wrong.
+This should print `0`. When you start Sortie, it also checks your key, your team, and every state name against Linear. If one of them is wrong, Sortie stops before the first poll.
 
 ### Run Sortie
 
@@ -131,48 +133,44 @@ Start Sortie:
 sortie ./WORKFLOW.md
 ```
 
-You should see output like this (the `tick completed` lines carry more fields than shown here):
+You should see output like this. Each log line starts with a timestamp. Your terminal shows more lines than these, and most carry more fields.
 
 ```
-level=INFO msg="sortie starting" version=0.x.x workflow_path=/home/you/sortie-linear/WORKFLOW.md
+level=INFO msg="sortie starting" version=1.x.x workflow_path=/home/you/sortie-linear/WORKFLOW.md server_addr=127.0.0.1:7678
 level=INFO msg="database path resolved" db_path=/home/you/sortie-linear/.sortie.db
-level=INFO msg="http server listening" addr=127.0.0.1:7678
 level=INFO msg="sortie started"
+level=INFO msg="http server listening" addr=127.0.0.1:7678 transport=http
+No administrator exists. Create one with this link. It works once, and the next start replaces it.
+http://127.0.0.1:7678/ui/setup#<setup-token>
+level=INFO msg="issue dispatched" issue_id=a7c4f8e2-1b9d-4e3a-8f2c-6d5e4a3b2c1f issue_identifier=ENG-42 agent_kind=mock ...
 level=INFO msg="tick completed" candidates=1 dispatched=1 ... running=1 retrying=0 ...
-level=INFO msg="workspace prepared" issue_id=a7c4f8e2-1b9d-4e3a-8f2c-6d5e4a3b2c1f issue_identifier=ENG-42 workspace=…/ENG-42
-level=INFO msg="agent credential verified" issue_id=a7c4f8e2-1b9d-4e3a-8f2c-6d5e4a3b2c1f issue_identifier=ENG-42 duration_ms=…
-level=INFO msg="agent session started" issue_id=a7c4f8e2-1b9d-4e3a-8f2c-6d5e4a3b2c1f issue_identifier=ENG-42 session_id=mock-session-001
-level=INFO msg="turn started" issue_id=a7c4f8e2-1b9d-4e3a-8f2c-6d5e4a3b2c1f issue_identifier=ENG-42 turn_number=1 max_turns=1
-level=INFO msg="turn completed" issue_id=a7c4f8e2-1b9d-4e3a-8f2c-6d5e4a3b2c1f issue_identifier=ENG-42 turn_number=1 max_turns=1
-level=INFO msg="worker exiting" issue_id=a7c4f8e2-1b9d-4e3a-8f2c-6d5e4a3b2c1f issue_identifier=ENG-42 exit_kind=normal turns_completed=1
-level=INFO msg="handoff transition succeeded, releasing claim" issue_id=a7c4f8e2-1b9d-4e3a-8f2c-6d5e4a3b2c1f issue_identifier=ENG-42 handoff_state="In Review"
+level=INFO msg="workspace prepared" issue_id=a7c4f8e2-1b9d-4e3a-8f2c-6d5e4a3b2c1f issue_identifier=ENG-42 ... workspace=…/ENG-42
+level=INFO msg="agent credential verified" issue_id=a7c4f8e2-1b9d-4e3a-8f2c-6d5e4a3b2c1f issue_identifier=ENG-42 ... duration_ms=…
+level=INFO msg="agent session started" issue_id=a7c4f8e2-1b9d-4e3a-8f2c-6d5e4a3b2c1f issue_identifier=ENG-42 ... session_id=mock-session-001
+level=INFO msg="turn started" issue_id=a7c4f8e2-1b9d-4e3a-8f2c-6d5e4a3b2c1f issue_identifier=ENG-42 ... turn_number=1 max_turns=1
+level=INFO msg="turn completed" issue_id=a7c4f8e2-1b9d-4e3a-8f2c-6d5e4a3b2c1f issue_identifier=ENG-42 ... turn_number=1 max_turns=1
+level=INFO msg="worker exiting" issue_id=a7c4f8e2-1b9d-4e3a-8f2c-6d5e4a3b2c1f issue_identifier=ENG-42 ... exit_kind=normal turns_completed=1
+level=INFO msg="handoff transition succeeded, releasing claim" issue_id=a7c4f8e2-1b9d-4e3a-8f2c-6d5e4a3b2c1f issue_identifier=ENG-42 ... handoff_state="In Review"
 level=INFO msg="tick completed" candidates=0 dispatched=0 ... running=0 retrying=0 ...
 ```
 
-Here is what happened, step by step:
+The first `tick completed` line reports `candidates=1`, your `agent-ready` issue in `Todo`. After the handoff the issue is in `In Review`, which is not an active state, so a later line reports `candidates=0` and Sortie goes idle.
 
-1. Sortie loaded `WORKFLOW.md`, resolved the environment variable, and connected to Linear. The construction preflight checked the key, the team key, and every state name against your team.
-2. The first poll found one candidate, your `agent-ready` issue in `Todo`, and dispatched it.
-3. Sortie created a workspace directory and started a mock agent session.
-4. The mock agent ran one turn and exited normally.
-5. Sortie resolved the `In Review` state to its team-scoped id and moved the issue there through the Linear API.
-6. The next poll found zero candidates. The issue is in `In Review`, which is not an active state, so Sortie went idle.
-
-Notice the second `tick completed` line: `candidates=0`. The issue left the active states, so Sortie has nothing left to process.
-
-Your `issue_id` is the Linear UUID and `issue_identifier` is the `ENG-` key. If your team does not have an `In Review` state, Sortie stops at startup before polling:
+Your `issue_id` is the Linear UUID and `issue_identifier` is the `ENG-` key. If your team has no `In Review` status, Sortie stops at startup with this line:
 
 ```
-level=ERROR msg="failed to construct tracker adapter" error="state \"In Review\" not found in team \"ENG\""
+level=ERROR msg="failed to construct tracker adapter" error="tracker: tracker_payload_error: state \"In Review\" not found in team \"ENG\""
 ```
 
-Add an `In Review` state to your team's workflow in Linear, then run again.
+Add the status in Linear, then run Sortie again. Otherwise, leave Sortie running.
 
-Press **Ctrl+C** to stop Sortie.
+### Open the dashboard
+
+The mock run is already over, and the dashboard has kept its record. To see it, create the administrator of this new Sortie. Click or copy the setup link from your terminal, the line that starts with `http://127.0.0.1:7678/ui/setup#`. Choose a name and a password of 15 to 256 characters and select **Create administrator**.
+
+[Overview](/reference/dashboard/#overview) opens, and your test issue is listed under **Ended today** with the ending "In Review". Use `127.0.0.1` for this dashboard from now on, since your browser keeps a separate sign-in for `localhost`. If the link is lost or refused, [get another one](/guides/set-up-sign-in/#get-the-setup-link).
 
 ### Verify the results
-
-While Sortie is running, open the dashboard at `127.0.0.1:7678`, which opens [Overview](/reference/dashboard/#overview). Sortie serves it there by default, with no configuration required. While the mock session runs, the test issue sits under **Active** with the **Agent running** chip. Select it and choose **Open live session** to follow the [session](/reference/dashboard/#session-view) as it happens. After the handoff the issue moves to **Ended today**.
 
 Now open your team in Linear in the browser. The test issue has moved to the `In Review` column. On a board view, the card sits under `In Review`; on a list view, its status reads `In Review`.
 
@@ -182,6 +180,8 @@ The full lifecycle you watched:
 2. **Dispatch.** Sortie claimed the issue and ran a mock agent session for one turn.
 3. **Handoff.** Sortie transitioned the issue to `In Review`, the next poll saw no active candidates, and the loop went idle.
 
+Stop Sortie with **Ctrl+C**.
+
 If the issue did not move, check the logs. A `candidates=0` on the first tick means the test issue is not in an active state or is missing the `agent-ready` label. A `failed to construct tracker adapter` error names the exact problem: an invalid key, an unknown team key, or a state name absent from the team.
 
 {{% /steps %}}
@@ -190,7 +190,7 @@ If the issue did not move, check the logs. A `candidates=0` on the first tick me
 
 We connected Sortie to a live Linear team and ran the full orchestration cycle against a real issue. Sortie polled Linear for issues matching our label filter, dispatched a mock agent session, and transitioned the issue to `In Review` through Linear's GraphQL API. The mock agent stood in for a real coding agent so we could verify the tracker integration on its own.
 
-The workflow file you wrote here is the tracker half of a production setup. To move from this tutorial to real automation, you change one thing: replace `agent.kind: mock` with a real coding agent and configure its section. The tracker configuration stays the same. The [Linear and Codex end-to-end tutorial](/getting-started/linear-codex-end-to-end/) walks through that change, adds workspace hooks, and pushes code to a branch.
+The workflow file you wrote here is the tracker half of a production setup. To move from this tutorial to real automation, replace `agent.kind: mock` with a real coding agent and configure its section. The tracker configuration keeps working. The [Linear and Codex end-to-end tutorial](/getting-started/linear-codex-end-to-end/) walks through that change, sets `handoff_state` to `Done`, adds workspace hooks, and pushes code to a branch.
 
 ## Where to go next
 

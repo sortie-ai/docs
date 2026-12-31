@@ -33,7 +33,7 @@ docker run -d --name sortie-gitea \
   docker.gitea.com/gitea:1.27.0-rootless
 ```
 
-The two `-e` flags skip the first-run setup wizard and turn off open signup, so the API is usable the moment the instance boots. Docker prints the new container's id.
+The `-e` flags skip the first-run setup wizard and turn off open signup, so the API is usable the moment the instance boots. Docker prints the new container's id.
 
 Give it a few seconds to come up, then confirm the API answers:
 
@@ -58,9 +58,9 @@ docker exec sortie-gitea gitea admin user create \
   --must-change-password=false
 ```
 
-The `--must-change-password=false` flag is load-bearing. Without it, Gitea forces the fresh account into a password-change state that blocks token creation. Gitea prints a confirmation that the user was created.
+Keep the `--must-change-password=false` flag. Without it, Gitea makes the new account change its password first, and token creation fails. Gitea prints a confirmation that the user was created.
 
-Now mint an access token for that user. Sortie needs three scopes: `write:issue` covers every issue, comment, and label operation, `read:user` backs the startup credential check, and `read:repository` backs the repository check. We capture the token into a shell variable:
+Now mint an access token for that user. Sortie needs these scopes. `write:issue` covers every issue, comment, and label operation, `read:user` backs the startup credential check, and `read:repository` backs the repository check. We capture the token into a shell variable:
 
 ```bash
 TOKEN=$(curl -sS \
@@ -126,7 +126,7 @@ Your local Gitea now has a repository and two open, labeled issues. Open `http:/
 
 ### Export the connection settings
 
-Sortie reads its connection details from three environment variables. Export them now, reusing the `$TOKEN` you captured:
+Sortie reads its connection details from environment variables. Export them now, reusing the `$TOKEN` you captured:
 
 ```bash
 export SORTIE_GITEA_ENDPOINT="http://localhost:3000"
@@ -209,14 +209,14 @@ Check the file before you run it:
 sortie validate ./WORKFLOW.md
 ```
 
-`sortie validate` runs entirely offline. It confirms the endpoint is present and well-formed, that `project` is a valid `owner/repo`, and that your active and terminal state lists do not overlap, and it warns if the token resolves empty. You will see two advisory warnings:
+`sortie validate` runs entirely offline. It confirms the endpoint is present and well-formed, that `project` is a valid `owner/repo`, and that your active and terminal state lists do not overlap, and it reports an error if the token resolves empty. You will see these warnings:
 
 ```
 warning: tracker.endpoint.insecure: tracker.endpoint uses http; the token travels in cleartext, use https
 warning: agent.kind.no_tool_channel: agent kind "mock" has no tool execution channel: Sortie's tools are neither advertised nor callable for it
 ```
 
-The first is expected for a disposable local instance that speaks plain HTTP. The second is the mock agent being honest: it launches no process, so Sortie's own agent tools cannot reach it, and the first-turn prompt does not offer them; it disappears once you swap in a real coding agent. Neither blocks anything.
+The first is expected, because your local Gitea speaks plain HTTP. The second appears because the mock agent launches no process, so Sortie's own agent tools cannot reach it. It goes away with a real coding agent. Neither warning blocks anything.
 
 Validation never contacts Gitea, so it cannot tell you whether the token works or whether the repository exists. An invalid token or a mistyped repository instead fails the construction preflight the moment Sortie starts, when the adapter calls `GET /user` and `GET /repos/{owner}/{repo}`.
 
@@ -228,32 +228,45 @@ Start Sortie:
 sortie ./WORKFLOW.md
 ```
 
-You should see output like this (the `tick completed` lines carry more fields than shown here):
+You should see output like this. Each log line starts with a timestamp. Your terminal shows more lines than these, and most carry more fields.
 
 ```
-level=INFO msg="sortie starting" version=0.x.x workflow_path=/home/you/sortie-gitea/WORKFLOW.md
+level=INFO msg="sortie starting" version=1.x.x workflow_path=/home/you/sortie-gitea/WORKFLOW.md server_addr=127.0.0.1:7678
 level=INFO msg="database path resolved" db_path=/home/you/sortie-gitea/.sortie.db
 level=INFO msg="sortie started"
+level=INFO msg="http server listening" addr=127.0.0.1:7678 transport=http
+No administrator exists. Create one with this link. It works once, and the next start replaces it.
+http://127.0.0.1:7678/ui/setup#<setup-token>
+level=WARN msg="organization labels not readable, checking active labels against repository labels only" owner=sortie error="..."
+level=WARN msg="configured active label missing from tracker labels" label=in-progress
+level=INFO msg="issue dispatched" issue_id=1 issue_identifier=1 agent_kind=mock ...
+level=INFO msg="issue dispatched" issue_id=2 issue_identifier=2 agent_kind=mock ...
 level=INFO msg="tick completed" candidates=2 dispatched=2 ... running=2 retrying=0 ...
-level=INFO msg="workspace prepared" issue_id=1 issue_identifier=1 workspace=…/1
-level=INFO msg="agent credential verified" issue_id=1 issue_identifier=1 duration_ms=…
-level=INFO msg="agent session started" issue_id=1 issue_identifier=1 session_id=mock-session-001
-level=INFO msg="turn started" issue_id=1 issue_identifier=1 turn_number=1 max_turns=1
-level=INFO msg="turn completed" issue_id=1 issue_identifier=1 turn_number=1 max_turns=1
-level=INFO msg="worker exiting" issue_id=1 issue_identifier=1 exit_kind=normal turns_completed=1
-level=INFO msg="handoff transition succeeded, releasing claim" issue_id=1 issue_identifier=1 handoff_state=review
+level=INFO msg="workspace prepared" issue_id=1 issue_identifier=1 ... workspace=…/1
+level=INFO msg="agent credential verified" issue_id=1 issue_identifier=1 ... duration_ms=…
+level=INFO msg="agent session started" issue_id=1 issue_identifier=1 ... session_id=mock-session-001
+level=INFO msg="turn started" issue_id=1 issue_identifier=1 ... turn_number=1 max_turns=1
+level=INFO msg="turn completed" issue_id=1 issue_identifier=1 ... turn_number=1 max_turns=1
+level=INFO msg="worker exiting" issue_id=1 issue_identifier=1 ... exit_kind=normal turns_completed=1
+level=INFO msg="handoff transition succeeded, releasing claim" issue_id=1 issue_identifier=1 ... handoff_state=review
 level=INFO msg="tick completed" candidates=0 dispatched=0 ... running=0 retrying=0 ...
 ```
 
-The first `tick completed` line reports `candidates=2 dispatched=2`: Sortie found both `backlog` issues and started a mock session for each. The lines that follow trace issue 1 from workspace to handoff. Issue 2 moves through the identical sequence in the same tick, and because Sortie runs the two sessions concurrently, the two issues' lines interleave in your terminal.
+Both `WARN` lines are expected. The token has no scope for reading organizations, and `sortie` has no organization anyway. The repository has no `in-progress` label yet.
 
-Each session removes the `backlog` label, adds `review`, and leaves the issue open, because `review` is not a terminal state. By the next poll, neither issue sits in an active state, so the second `tick completed` reports `candidates=0` and Sortie goes idle.
+The first `tick completed` line reports `candidates=2 dispatched=2`, so Sortie found both `backlog` issues and started a mock session for each. The lines that follow trace issue 1 from workspace to handoff. Issue 2 goes through the same steps at the same time, so the lines of both issues are mixed in your terminal.
 
-Press **Ctrl+C** to stop Sortie.
+Each session removes the `backlog` label, adds `review`, and leaves the issue open, because `review` is not a terminal state. By the next poll, neither issue sits in an active state, so a later `tick completed` reports `candidates=0` and Sortie goes idle. Leave it running.
+
+### Create your dashboard administrator
+
+A new Sortie database has no administrator, and the dashboard shows no data until you create one. Open the `http://127.0.0.1:7678/ui/setup#...` link from your terminal in a browser. Enter a name and a password of 15 to 256 characters, then select **Create administrator**.
+
+The dashboard opens on **Overview**, and the **Account** menu at the top shows your name. Stay on `127.0.0.1`. Your browser treats `localhost` as a different site and asks you to sign in there again. If the link does not work, see [how to get the setup link](/guides/set-up-sign-in/#get-the-setup-link).
 
 ### Verify the results
 
-Open the dashboard at `http://localhost:7678`. [Overview](/reference/dashboard/#overview) lists both mock issues under **Ended today**, each with the ending "review", and [History](/reference/dashboard/#history) groups the two completed mock sessions by issue.
+On [Overview](/reference/dashboard/#overview), **Ended today** lists both issues, each with the ending "review". Select [History](/reference/dashboard/#history) in the side rail to see the finished mock run of each issue.
 
 Now open Gitea at `http://localhost:3000` and look at the two issues in `sortie/adapter-lab`. Each one now carries the `review` label instead of `backlog`, and both are still open, because `review` is not a terminal state. Notice a `review` label you never created: Sortie added it the first time it moved an issue into that state.
 
@@ -262,6 +275,8 @@ Here is the lifecycle you watched, end to end:
 1. **Poll.** Sortie fetched the open issues from Gitea and matched the two labeled `backlog` against `active_states`.
 2. **Dispatch.** It claimed each issue, prepared a workspace, and ran a one-turn mock session.
 3. **Handoff.** When each session finished, Sortie removed the `backlog` label, created and applied the `review` label, and left the issue open.
+
+Go back to the terminal and press **Ctrl+C** to stop Sortie.
 
 {{% /steps %}}
 

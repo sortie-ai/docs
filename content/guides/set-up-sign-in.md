@@ -30,7 +30,7 @@ If the link has scrolled away, leave Sortie running. In a second terminal, in th
 sortie admin setup-link
 ```
 
-The first line of the output is the link. It replaces the one before it. If your workflow file is elsewhere, add its path at the end of the command. If you set `SORTIE_DB_PATH` for Sortie, set it in the second terminal too.
+The link is the line of the output that starts with `http`. It replaces the one before it. If your workflow file is elsewhere, add its path at the end of the command. If you set `SORTIE_DB_PATH` for Sortie, set it in the second terminal too.
 
 Sortie prints the link only when its standard error is a terminal. If you redirect it to a file or a pipe, run `sortie admin setup-link`.
 

@@ -609,8 +609,8 @@ The [`install.sh`](https://get.sortie-ai.com/install.sh) script accepts three en
 Example:
 
 ```sh
-SORTIE_VERSION=1.19.0 SORTIE_INSTALL_DIR=/opt/bin \
-  curl -sSL https://get.sortie-ai.com/install.sh | sh
+curl -sSL https://get.sortie-ai.com/install.sh |
+  SORTIE_VERSION=1.19.0 SORTIE_INSTALL_DIR=/opt/bin sh
 ```
 
 ---

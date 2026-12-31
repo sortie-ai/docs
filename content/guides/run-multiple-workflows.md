@@ -13,12 +13,13 @@ Run independent Sortie instances, each with its own tracker, agent config, and d
 
 - A working Sortie setup ([quick start](/getting-started/quick-start/))
 - At least one `WORKFLOW.md` you've already tested
+- `curl` and `jq`, to query the API
 
 ## Why multiple workflows
 
-Different projects need different configurations. Your billing team tracks issues in one Jira project with a $2 per-turn budget. Your platform team pulls from a different project, runs a different prompt, and allows 6 concurrent agents. A single `WORKFLOW.md` can't express both.
+Different projects need different configurations. Your billing team tracks issues in one Jira project with a small budget. Your platform team pulls from a different project, runs a different prompt, and allows 6 concurrent agents. A single `WORKFLOW.md` can't express both.
 
-Sortie accepts exactly one workflow file per process. To run multiple workflows, run multiple Sortie processes. Each process operates a completely independent poll-dispatch-reconcile loop with its own state. If you're wondering why Sortie works this way rather than accepting multiple workflow flags, the [orchestration concepts](/concepts/orchestration/#why-one-process-per-workflow-file) document explains the design reasoning.
+Sortie accepts exactly one workflow file per process. To run multiple workflows, run multiple Sortie processes. Each process polls and dispatches on its own, and has its own database, administrator, users, and API tokens. If you're wondering why Sortie works this way rather than accepting multiple workflow flags, the [orchestration concepts](/concepts/orchestration/#why-one-process-per-workflow-file) document explains the design reasoning.
 
 ## Name your workflow files
 
@@ -44,7 +45,7 @@ The resulting layout:
 
 ## Configure each workflow
 
-Each workflow file sets its own tracker, workspace root, database, and server port. The critical isolation points: `workspace.root` must differ between instances, `db_path` must not overlap, and `server.port` must be unique (the server starts by default on port 7678, so each additional instance needs a different port).
+Each workflow file sets its own tracker, workspace root, database, and server port. Give each one its own database, `workspace.root`, and `server.port`. The port defaults to `7678`.
 
 **billing/billing.WORKFLOW.md:**
 
@@ -52,6 +53,8 @@ Each workflow file sets its own tracker, workspace root, database, and server po
 ---
 tracker:
   kind: jira
+  endpoint: $SORTIE_JIRA_ENDPOINT
+  api_key: $SORTIE_JIRA_API_KEY
   project: BILLING
   active_states:
     - "To Do"
@@ -87,6 +90,8 @@ Fix the following issue.
 ---
 tracker:
   kind: jira
+  endpoint: $SORTIE_JIRA_ENDPOINT
+  api_key: $SORTIE_JIRA_API_KEY
   project: PLATFORM
   active_states:
     - "To Do"
@@ -116,9 +121,9 @@ Fix the following issue.
 {{ .issue.description }}
 ```
 
-The dashboard will now show `billing.WORKFLOW.md` and `platform.WORKFLOW.md` on Health and in each session's Workflow line, making it immediately obvious which process owns each session.
+The dashboard shows `billing.WORKFLOW.md` and `platform.WORKFLOW.md` on Health and in each session's Workflow line.
 
-`db_path` is omitted in both files. It defaults to `.sortie.db` in the same directory as the workflow file, so billing gets `~/sortie/billing/.sortie.db` and platform gets `~/sortie/platform/.sortie.db`. No collision. If you prefer explicit paths:
+Neither file sets `db_path`, so each database is `.sortie.db` beside its workflow file. Two workflow files in one directory would share it, and the second Sortie would not start. To name the file yourself, set:
 
 ```yaml
 db_path: /var/lib/sortie/billing.db
@@ -128,21 +133,15 @@ See the [`db_path` reference](/reference/workflow-config/#db_path) for path expa
 
 ## Launch both instances
 
-Start each process pointing at its workflow file:
+Export the credentials that both files read, then start each process with its workflow file. Redirect each log to its own file:
 
 ```bash
-sortie ~/sortie/billing/billing.WORKFLOW.md &
-sortie ~/sortie/platform/platform.WORKFLOW.md &
+export SORTIE_JIRA_ENDPOINT=https://yourcompany.atlassian.net
+export SORTIE_JIRA_API_KEY=you@yourcompany.com:your-api-token
+
+sortie ~/sortie/billing/billing.WORKFLOW.md 2>>~/sortie/billing/sortie.log &
+sortie ~/sortie/platform/platform.WORKFLOW.md 2>>~/sortie/platform/sortie.log &
 ```
-
-Each process logs to stderr independently. In a terminal, the interleaved output gets noisy. For anything beyond quick testing, redirect logs to files:
-
-```bash
-sortie ~/sortie/billing/billing.WORKFLOW.md 2>~/sortie/billing/sortie.log &
-sortie ~/sortie/platform/platform.WORKFLOW.md 2>~/sortie/platform/sortie.log &
-```
-
-## Verify both are running
 
 Check that both processes are alive:
 
@@ -150,67 +149,93 @@ Check that both processes are alive:
 pgrep -af sortie
 ```
 
-Expected output (PIDs will differ):
-
-```
+```text
 48201 sortie /home/you/sortie/billing/billing.WORKFLOW.md
 48215 sortie /home/you/sortie/platform/platform.WORKFLOW.md
 ```
 
-If you configured server ports, query each dashboard:
+If one is missing, read the end of its log.
+
+## Set up sign-in on each instance
+
+A new instance works on issues at once, but its dashboard and API wait for an administrator. Because the logs go to files, no setup link appears in the terminal. Print one for each instance by naming its workflow file:
 
 ```bash
-curl -s http://localhost:8642/api/v1/state | head -1
-curl -s http://localhost:8643/api/v1/state | head -1
+sortie admin setup-link ~/sortie/billing/billing.WORKFLOW.md
+sortie admin setup-link ~/sortie/platform/platform.WORKFLOW.md
 ```
 
-Each responds with a JSON status object showing its own running workers and candidates.
+Each link carries the port of its instance. Open both and [create the administrator](/guides/set-up-sign-in/#create-the-administrator) on each. On Windows these commands give no first link, so [use the one from the start or the setup file](/guides/set-up-sign-in/#in-a-terminal).
+
+The two dashboards share a host name but keep separate sign-ins, because each port has its own session cookie. Signing in or out on `8642` changes nothing on `8643`. Invite each colleague on every instance they use.
+
+Run every `sortie admin` command with the workflow file of the instance you mean, and with the same `SORTIE_DB_PATH` if you set one for it. An instance upgraded from 1.33.0 serves callers without a token until you [turn sign-in on](/guides/turn-on-sign-in/) for it.
+
+## Query each instance
+
+A token works on the instance that issued it. A script that reads the state needs the role `viewer`, so [create a token](/guides/create-api-tokens/#create-a-token) on each instance:
+
+```bash
+for name in billing platform; do
+  workflow=~/sortie/$name/$name.WORKFLOW.md
+  sortie admin service-account create --role viewer status "$workflow"
+  (umask 077; sortie admin token create --name main status "$workflow" > ~/sortie/$name/sortie-token)
+done
+```
+
+Then send each port its own token:
+
+```bash
+for instance in billing:8642 platform:8643; do
+  name=${instance%:*} port=${instance#*:}
+  echo "=== $name ==="
+  printf 'Authorization: Bearer %s\n' "$(cat ~/sortie/$name/sortie-token)" |
+      curl --fail-with-body -sS -H @- "http://127.0.0.1:$port/api/v1/state" | jq '.error // (.counts)'
+done
+```
 
 ## Isolation rules
 
-Four resources must stay separate. If two instances share any of these, they interfere with each other or fail to start.
+Keep these separate for each instance:
 
 | Resource | What happens on collision | How to prevent it |
 |---|---|---|
-| **Database file** | Both processes dispatch the same issues, because each tracks running issues only in memory. They also read and write the same retry and parked-issue rows, which are keyed by issue ID, and their writes contend for the one file | Keep workflows in separate directories (default `db_path` resolves per-directory) or set explicit non-overlapping `db_path` values |
-| **Workspace root** | Agents stomp on each other's working directories | Set different `workspace.root` values per workflow |
-| **Server port** | Second instance fails to bind on startup | Assign different `server.port` values per workflow (default is 7678 for all instances) |
-| **Log files** | Interleaved, unreadable logs | Redirect stderr to separate files per process |
+| **Database file** | The second Sortie does not start. It says that [this project is already running or that another project is using the database](/guides/troubleshoot-common-failures/#a-second-sortie-wont-start) | Keep each workflow file in its own directory, or set a different `db_path` in each |
+| **Server port** | With `server.port` or `--port` set, the second Sortie exits with `http server listen failed`. With neither set, it runs without an HTTP server, so it has no dashboard and no setup link | Set a different `server.port` in each file |
+| **Workspace root** | Issues with the same identifier share one directory, such as issue 42 of two GitHub repositories | Set a different `workspace.root` in each file |
+| **Log file** | Lines from both processes mix | Redirect each process to its own file |
 
-Everything else is safely shared. Environment variables like `ANTHROPIC_API_KEY` and `SORTIE_JIRA_API_KEY` work across all instances in the same shell. If different workflows need different credentials (different Jira instances, different API keys), set them per-process:
+Environment variables reach every process started from the same shell. That suits a shared `ANTHROPIC_API_KEY`. A `SORTIE_*` [override](/reference/environment/) replaces the setting in every workflow file, so do not export one such as `SORTIE_DB_PATH`, which would point both instances at one database.
+
+If the instances need different Jira keys, set the variable for each process:
 
 ```bash
-SORTIE_JIRA_API_KEY="$BILLING_JIRA_KEY" sortie ~/sortie/billing/billing.WORKFLOW.md &
-SORTIE_JIRA_API_KEY="$PLATFORM_JIRA_KEY" sortie ~/sortie/platform/platform.WORKFLOW.md &
+SORTIE_JIRA_API_KEY="$BILLING_JIRA_KEY" sortie ~/sortie/billing/billing.WORKFLOW.md 2>>~/sortie/billing/sortie.log &
+SORTIE_JIRA_API_KEY="$PLATFORM_JIRA_KEY" sortie ~/sortie/platform/platform.WORKFLOW.md 2>>~/sortie/platform/sortie.log &
 ```
-
-You can also use `$VAR` expansion in `WORKFLOW.md` fields to reference per-workflow environment variables. See the [environment reference](/reference/environment/) for supported expansion syntax.
 
 ## Concurrency accounting
 
-`agent.max_concurrent_agents` is per-process. Two instances with `max_concurrent_agents: 4` each can spawn up to 8 agents simultaneously. There is no global cap across processes.
+`agent.max_concurrent_agents` is per-process. Two instances with `max_concurrent_agents: 4` each can run 8 agents at once. There is no global cap across processes.
 
-Plan machine capacity accordingly. Each agent session consumes CPU, memory, and disk I/O proportional to the work it does. A machine running 2 instances × 4 agents each needs to handle 8 concurrent coding agent sessions. Monitor system resources during initial rollout and adjust per-workflow limits if the machine saturates.
+Plan machine capacity accordingly. Watch CPU, memory, and disk during the first runs, and lower the limits if the machine saturates.
 
 ## Production pattern: systemd
 
-For production, run each workflow as a separate systemd service. This gives you automatic restarts, log rotation via journald, and per-service resource controls:
+For production, run one systemd service per workflow, such as `sortie-billing.service` and `sortie-platform.service`. Start from the unit file in [How to run as a systemd service](/guides/run-as-systemd-service/) and change `ExecStart`, `SyslogIdentifier`, and, if the secrets differ, `EnvironmentFile` in each.
 
-```bash
-# Each workflow → one systemd unit
-# sortie-billing.service  → sortie /etc/sortie/billing/billing.WORKFLOW.md
-# sortie-platform.service → sortie /etc/sortie/platform/platform.WORKFLOW.md
+That unit lets Sortie write under `/var/lib/sortie` and not under `/etc/sortie`, so put each database and workspace root there:
+
+```yaml {filename="/etc/sortie/billing/billing.WORKFLOW.md (front matter)"}
+db_path: /var/lib/sortie/billing.db
+workspace:
+  root: /var/lib/sortie/workspaces/billing
 ```
 
-The pattern is one `sortie-<name>.service` file per workflow, each with its own `ExecStart`, `WorkingDirectory`, and optional environment overrides. See [How to run as a systemd service](/guides/run-as-systemd-service/) for the full unit file template.
+A service prints no setup link. Ask for one per instance as the service account, with that instance's files:
 
-## What we configured
-
-Two independent Sortie instances, each with:
-
-- Its own workflow file with project-specific tracker, agent, and polling config
-- Its own SQLite database (isolated by directory)
-- Its own workspace root (no agent collisions)
-- Its own HTTP dashboard port (independent monitoring)
-
-Add more workflows by creating more directories and launching more processes. The pattern scales to as many workflows as your machine can handle.
+```bash
+sudo -u sortie /usr/local/bin/sortie admin setup-link \
+    --env-file /etc/sortie/billing/env \
+    /etc/sortie/billing/billing.WORKFLOW.md
+```

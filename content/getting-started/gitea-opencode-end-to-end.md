@@ -6,13 +6,13 @@ author: Sortie AI
 date: 2026-07-16
 weight: 110
 ---
-In this tutorial, we will connect Sortie to Gitea and the OpenCode CLI, then watch the full unattended cycle: Gitea offers a `backlog` issue, Sortie clones your repository, OpenCode writes and commits code, Sortie pushes a branch, and Gitea moves the issue to a review state. This builds on the [Gitea integration tutorial](/getting-started/gitea-integration/) and adds three pieces: OpenCode as the agent, run in ACP mode, workspace hooks for git operations, and a prompt template.
+In this tutorial, we will connect Sortie to Gitea and the OpenCode CLI, then watch the full unattended cycle: Gitea offers a `backlog` issue, Sortie clones your repository, OpenCode writes and commits code, Sortie pushes a branch and moves the issue to a review state. This builds on the [Gitea integration tutorial](/getting-started/gitea-integration/) and adds OpenCode as the agent, run in ACP mode, workspace hooks for git operations, and a prompt template.
 
 The agent is the same one the [Jira + OpenCode tutorial](/getting-started/jira-opencode-end-to-end/) drives; only the tracker changed, from Jira to Gitea.
 
 If you already have a Sortie configuration for OpenCode that you want to update, see [how to run OpenCode in ACP mode](/guides/run-opencode-in-acp-mode/) instead.
 
-The pairing is deliberate. Gitea is self-hosted, and OpenCode can run against a model you serve yourself, so the whole loop lives on infrastructure you control: a self-hosted tracker, the Sortie orchestrator, the OpenCode agent, and a local model backend, with no cloud model provider in the path. That is the stack the community asked for when they requested the Gitea adapter.
+Gitea is self-hosted and OpenCode can run against a model you serve yourself, so the loop needs no cloud model provider.
 
 ## Prerequisites
 
@@ -182,7 +182,7 @@ One tracker detail is worth stating where you set the states. `handoff_state: re
 
 ### Workspace and hooks
 
-Nothing about the hooks is OpenCode-specific. `workspace.root` gives each Gitea issue its own clone, and the three hooks clone the repository, cut a clean branch, commit the agent's work, and push it upstream.
+Nothing about the hooks is OpenCode-specific. `workspace.root` gives each Gitea issue its own clone, and the hooks clone the repository, cut a clean branch, commit the agent's work, and push it upstream.
 
 One detail follows from Gitea being both your tracker and your git host: `$SORTIE_REPO_URL` points at the same instance you poll, and the Gitea access token doubles as the HTTP push password. For the hook-by-hook walkthrough and the hook environment variables, read the [workspace and hooks section of the Claude Code tutorial](/getting-started/jira-claude-end-to-end/#workspace-and-hooks).
 
@@ -200,13 +200,13 @@ Which tools OpenCode may use at all is reference territory, set through the `per
 
 #### A locally served model backend
 
-Two credentials are in play, and they do different jobs. `SORTIE_GITEA_TOKEN` authenticates Sortie to Gitea. The model backend is separate, and Sortie manages no credential for it: OpenCode resolves the model from the provider it finds in its own configuration.
+`SORTIE_GITEA_TOKEN` authenticates Sortie to Gitea. The model backend is separate from it, and Sortie manages no credential for it: OpenCode resolves the model from the provider it finds in its own configuration.
 
 OpenCode takes that configuration as a JSON document, and `OPENCODE_CONFIG_CONTENT` in `agent-client-protocol.env` is how the workflow hands it over. For a fully self-hosted stack, the document declares a custom provider named `local` that carries the `baseURL` of your local endpoint, and a `model` member that selects `local/your-model`, meaning "the `local` provider, then that model". The [OpenCode provider docs](https://opencode.ai/docs/providers/) cover the provider schema. No cloud model API key is involved, and the model that writes your code runs on hardware you control.
 
 `agent-client-protocol.model` repeats the same id. Sortie sets it on OpenCode's model option when each session opens, and it names the model that a usage-limit hold applies to. Check that the id in both places matches the one your server lists, because OpenCode runs its default model when it cannot resolve the id in the document, and prints nothing to say so.
 
-The other two entries keep the run self-contained. `OPENCODE_DISABLE_AUTOUPDATE` stops OpenCode from updating itself mid-session, and `"share": "disabled"` turns off OpenCode's session sharing. For the other settings the route takes, see [where each setting goes](/reference/agent-client-protocol-opencode/#where-each-setting-goes) in the OpenCode reference.
+The remaining entries keep the run self-contained. `OPENCODE_DISABLE_AUTOUPDATE` stops OpenCode from updating itself mid-session, and `"share": "disabled"` turns off OpenCode's session sharing. For the other settings the route takes, see [where each setting goes](/reference/agent-client-protocol-opencode/#where-each-setting-goes) in the OpenCode reference.
 
 #### Inner turn budget
 
@@ -226,7 +226,7 @@ Check the file before running it:
 sortie validate ./WORKFLOW.md
 ```
 
-Validation runs offline. It reports the same cleartext-HTTP advisory you saw in the integration tutorial, because the local endpoint is plain `http`; that warning is expected for a local instance. It prints no warning about the agent, and the configuration is otherwise valid.
+Validation runs offline. It reports the same cleartext-HTTP advisory you saw in the integration tutorial, because the local endpoint is plain `http`; that warning is expected for a local instance. The warning leaves the configuration valid.
 
 ### Run Sortie
 
@@ -236,35 +236,50 @@ Start Sortie:
 sortie ./WORKFLOW.md
 ```
 
-You should see output similar to this. Timestamps, IDs, and paths will differ, and the `tick completed` lines carry more fields than shown here:
+You should see output similar to this. Timestamps, IDs, and paths will differ, and some lines and fields are left out:
 
 ```text
-level=INFO msg="sortie starting" version=0.x.x workflow_path=/home/you/sortie-gitea-opencode-e2e/WORKFLOW.md
+level=INFO msg="sortie starting" version=1.x.x workflow_path=/home/you/sortie-gitea-opencode-e2e/WORKFLOW.md server_addr=127.0.0.1:7678
 level=INFO msg="database path resolved" db_path=/home/you/sortie-gitea-opencode-e2e/.sortie.db
-level=INFO msg="http server listening" addr=127.0.0.1:7678
 level=INFO msg="sortie started"
+level=INFO msg="http server listening" addr=127.0.0.1:7678 transport=http
+No administrator exists. Create one with this link. It works once, and the next start replaces it.
+http://127.0.0.1:7678/ui/setup#<setup-token>
 level=INFO msg="tick completed" candidates=1 dispatched=1 ... running=1 retrying=0 ...
 level=INFO msg="running hook" issue_id=3 issue_identifier=3 hook=after_create workspace=…/workspaces/3
 level=INFO msg="running hook" issue_id=3 issue_identifier=3 hook=before_run workspace=…/workspaces/3
 level=INFO msg="workspace prepared" issue_id=3 issue_identifier=3 workspace=…/workspaces/3
+level=INFO msg="agent implementation" component=clientprotocol-adapter session_id=… name=… version=…
 level=INFO msg="agent credential verified" issue_id=3 issue_identifier=3 duration_ms=…
-level=INFO msg="agent session started" issue_id=3 issue_identifier=3 session_id=ses_...
-level=INFO msg="turn started" issue_id=3 issue_identifier=3 turn_number=1 max_turns=3
+level=INFO msg="agent implementation" component=clientprotocol-adapter session_id=… name=… version=…
+level=INFO msg="agent session started" issue_id=3 issue_identifier=3 session_id=…
+level=INFO msg="turn started" issue_id=3 issue_identifier=3 session_id=… turn_number=1 max_turns=3
 ```
 
-The agent is now working. An OpenCode session for a task like this takes a few minutes, and the wall-clock time depends on your local model's speed and your hardware more than on anything Sortie does. At `debug` level, you will see OpenCode's events as it works through the repository.
+The agent is now working. An OpenCode session for a task like this takes a few minutes, mostly set by the speed of your model and hardware.
+
+### Create the administrator
+
+While your model works, set up the dashboard. Sortie keeps administrators in its database, and the one you made in the integration tutorial belongs to that tutorial's directory. Use the link printed above to create one here, with a name and a password of 15 to 256 characters, and select **Create administrator**.
+
+Your name appears under the **Account** menu at the top. A link that does not work is covered in [how to get the setup link](/guides/set-up-sign-in/#get-the-setup-link).
+
+### Watch the run finish
 
 When the agent finishes the turn, you will see:
 
 ```text
-level=INFO msg="turn completed" issue_id=3 issue_identifier=3 turn_number=1 max_turns=3
-level=INFO msg="running hook" issue_id=3 issue_identifier=3 hook=after_run workspace=…/workspaces/3
-level=INFO msg="worker exiting" issue_id=3 issue_identifier=3 exit_kind=normal turns_completed=1
-level=INFO msg="handoff transition succeeded, releasing claim" issue_id=3 issue_identifier=3 handoff_state=review
+level=INFO msg="turn completed" issue_id=3 issue_identifier=3 session_id=… turn_number=1 max_turns=3
+level=INFO msg="agent signaled status, exiting worker" issue_id=3 issue_identifier=3 session_id=… status=needs-human-review turns_completed=1
+level=INFO msg="running hook" issue_id=3 issue_identifier=3 session_id=… hook=after_run workspace=…/workspaces/3
+level=INFO msg="worker exiting" issue_id=3 issue_identifier=3 session_id=… exit_kind=normal turns_completed=1
+level=INFO msg="handoff transition succeeded, releasing claim" issue_id=3 issue_identifier=3 session_id=… handoff_state=review target_state=review no_change_declared=false
 level=INFO msg="tick completed" candidates=0 dispatched=0 ... running=0 retrying=0 ...
 ```
 
-Here is the full lifecycle, step by step:
+The `agent signaled status` line shows that OpenCode wrote `.sortie/status`, as Sortie's first prompt asks. Sortie then ends the session. If the model skips that step, you see more turns, up to three.
+
+Here is the full lifecycle:
 
 1. Sortie polled Gitea and found issue `#3` carrying the `backlog` label.
 2. `after_create` cloned the repository into `workspaces/3/`.
@@ -273,13 +288,17 @@ Here is the full lifecycle, step by step:
 5. OpenCode read the codebase, wrote the change, and completed the turn.
 6. `after_run` committed the changes and pushed the branch.
 7. Sortie transitioned the issue to `review`. Because `review` is not terminal, the issue stays open.
-8. The next poll found zero candidates and went idle.
+8. The next poll found nothing to do.
 
-Press **Ctrl+C** to stop Sortie.
+### Check the dashboard
+
+On the dashboard, at the `127.0.0.1` address from the link, issue `3` waits under **Ended today** with the ending "review". Select the row and choose **Open page** to see the completed run with its status, turns, and duration.
+
+Press **Ctrl+C** in the terminal to stop Sortie.
 
 ### Verify the results
 
-Three things should be visible now: the code in the workspace, the branch on your Gitea remote, and the issue state in Gitea.
+Now look at the workspace, your Gitea remote, and the issue.
 
 Look at the git log in the workspace:
 
@@ -291,8 +310,8 @@ git log --oneline -5
 You should see the agent's commit at the top:
 
 ```text
-a1b2c3d sortie(3): automated changes
-f4e5d6c (origin/main) Initial commit
+a1b2c3d (HEAD -> sortie/3) sortie(3): automated changes
+f4e5d6c (grafted, origin/main, origin/HEAD, main) Initial commit
 ```
 
 Check what the agent produced:
@@ -311,9 +330,7 @@ git ls-remote "$SORTIE_REPO_URL" "refs/heads/sortie/3"
 
 You should see a commit hash. The `sortie/3` branch is on your Gitea instance, ready for a pull request.
 
-Open the issue in Gitea. It now carries the `review` label instead of `backlog`, and it is still open, because `review` is not a terminal state. A reviewer can open a pull request from `sortie/3`, merge it, and close the issue. That last step is intentionally human: the handoff hands work to a person, it does not close it.
-
-Open `http://127.0.0.1:7678/`. Sortie serves the dashboard there by default, with no configuration required. Sortie sends you to [Overview](/reference/dashboard/#overview), where issue `3` waits under **Ended today** with the ending "review", the handoff to a person described above. Select the row and choose **Open page** for the completed run with its status, turns, and duration.
+Open the issue in Gitea. It now carries the `review` label instead of `backlog`, and it is still open, because `review` is not a terminal state. A reviewer can open a pull request from `sortie/3`, merge it, and close the issue.
 
 {{% /steps %}}
 
@@ -328,7 +345,7 @@ We ran the complete Sortie lifecycle with OpenCode, driven in ACP mode, on top o
 - **Push**: The `after_run` hook committed and pushed the branch to Gitea.
 - **Handoff**: Sortie moved the issue to `review` and released it for a human.
 
-This is the same OpenCode loop that powers the [Jira + OpenCode tutorial](/getting-started/jira-opencode-end-to-end/). We swapped the tracker from Jira to Gitea with a config change and nothing else, which is the whole point of Sortie's adapter design. And because Gitea is self-hosted and the model backend runs locally, every part of the loop runs on infrastructure you own.
+This is the same OpenCode loop that powers the [Jira + OpenCode tutorial](/getting-started/jira-opencode-end-to-end/). We swapped the tracker from Jira to Gitea with a config change. Because Gitea is self-hosted and the model backend runs locally, every part of the loop runs on infrastructure you own.
 
 ## Where to go next
 

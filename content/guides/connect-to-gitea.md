@@ -16,16 +16,17 @@ For a guided walkthrough of this setup against a disposable local instance, see 
 - Sortie installed and on your `PATH`, with the quick start completed using the file adapter ([quick start](/getting-started/quick-start/))
 - A self-hosted Gitea instance and a repository whose issues you can write to
 - A Gitea access token (creation steps below)
+- A coding agent for the real run at the end, installed and signed in (the examples use [Claude Code](/reference/adapter-claude-code/))
 
 ## Create an access token
 
-Create an access token in Gitea, name it (`sortie` works), and grant the three scopes Sortie needs. Where the token settings live is Gitea's to document; see [API usage](https://docs.gitea.com/development/api-usage).
+Create an access token in Gitea, name it (`sortie` works), and grant the scopes Sortie needs. Where the token settings live is Gitea's to document; see [API usage](https://docs.gitea.com/development/api-usage).
 
 - `write:issue` covers every issue operation: reading issues, posting comments, and reading, creating, and applying labels. On Gitea a write scope implies its read, so this one scope carries the whole tracker surface.
 - `read:user` backs the credential check Sortie runs at startup against `GET /user`, which also identifies the automation account.
 - `read:repository` backs the repository preflight against `GET /repos/{owner}/{repo}`. It also lets Sortie read the repository's assignee list, which decides whose issue comments reach the agent by default. Without it Sortie delivers no issue comments, and you must list authors in `include_authors` or set `authors: all` to get them. See [Steer agents with issue comments](/guides/steer-agents-with-issue-comments/) and the [Gitea adapter reference](/reference/adapter-gitea/).
 
-Those three scopes cover the tracker surface. If your repository belongs to an organization and your `active_states` labels are organization labels, also grant `read:organization`. Without it Sortie cannot see those labels, and the missing-label warning described under [Map workflow states](#map-workflow-states) can fire for a label that exists. To enable [pull-request reactions](#react-to-pull-requests) with auto-merge or branch cleanup, also grant `write:repository`; it is Gitea's one coarse scope covering both the merge and the branch-delete routes, and the token's user needs write access to the repository on top of it. A write scope implies its read on Gitea, so the complete set for an auto-merge deployment is `write:issue`, `read:user`, and `write:repository`, with `read:repository` subsumed by its write counterpart.
+These scopes cover the tracker surface. If your repository belongs to an organization and your `active_states` labels are organization labels, also grant `read:organization`. Without it Sortie cannot see those labels, and the missing-label warning described under [Map workflow states](#map-workflow-states) can fire for a label that exists. To enable [pull-request reactions](#react-to-pull-requests) with auto-merge or branch cleanup, also grant `write:repository`; it is Gitea's one coarse scope covering both the merge and the branch-delete routes, and the token's user needs write access to the repository on top of it. A write scope implies its read on Gitea, so the complete set for an auto-merge deployment is `write:issue`, `read:user`, and `write:repository`, with `read:repository` subsumed by its write counterpart.
 
 Generate the token. Gitea shows it once: a 40-character hex string with no identifying prefix (unlike a GitHub `ghp_` or a Linear `lin_api_` key), so copy it right away.
 
@@ -51,8 +52,8 @@ The value in `SORTIE_GITEA_TOKEN` must therefore be the bare token with no surro
 Prove the token works before you wire it in. `GET /api/v1/user` is the cheapest call that both validates the token and returns the automation identity, and it is the same call the adapter runs at startup:
 
 ```bash
-curl -s -H "Authorization: token $SORTIE_GITEA_TOKEN" \
-  https://gitea.example.com/api/v1/user
+printf 'Authorization: token %s\n' "$SORTIE_GITEA_TOKEN" |
+    curl --fail-with-body -sS -H @- https://gitea.example.com/api/v1/user
 ```
 
 A valid token returns your user record on HTTP 200. A missing or invalid token returns 401 `invalid username, password or token`, and a valid token that lacks a scope returns 403 naming the scope it wants. The header in that command carries the word `token`, one space, and the key, and nothing else.
@@ -123,9 +124,9 @@ This is deliberate: Gitea silently ignores a request to attach a label that does
 
 A transition also reconciles the issue's open or closed status. Moving an issue to a terminal state (`done` or `wontfix`) closes it, and moving a closed issue back to an active state reopens it. A handoff to `review` leaves the issue open, because `review` is not a terminal state.
 
-Two rules constrain `handoff_state`: it must not appear in `active_states`, or the issue would be dispatched again on the next poll, and it must not appear in `terminal_states`, because a handoff is not a close. If you use `review` as your handoff label, keep it out of `active_states`, as the snippet above does.
+Keep `handoff_state` out of `active_states`, or Sortie dispatches the issue again on the next poll. Keep it out of `terminal_states` too, because a handoff is not a close. If you use `review` as your handoff label, keep it out of `active_states`, as the snippet above does.
 
-Neither rule is advisory: `sortie validate` reports either collision as an error and Sortie refuses to start. A label shared between `active_states` and `terminal_states` is a warning by contrast, and startup continues.
+`sortie validate` reports either collision as an error and Sortie refuses to start. A label shared between `active_states` and `terminal_states` is a warning by contrast, and startup continues.
 
 For the full `tracker.*` field contract, types, and validation rules, see the [Gitea adapter reference](/reference/adapter-gitea/) and the [WORKFLOW.md reference](/reference/workflow-config/).
 
@@ -155,7 +156,7 @@ Combine constraints with `&`:
 query_filter: "assigned_by=hermes-bot&labels=agent-ready"
 ```
 
-Four keys are reserved. The adapter sets `state`, `type`, `page`, and `limit` itself, so a fragment naming any of them is rejected at construction:
+Some keys are reserved. The adapter sets `state`, `type`, `page`, and `limit` itself, so a fragment naming any of them is rejected at construction:
 
 ```
 gitea: tracker.query_filter must not contain a reserved key "state"
@@ -274,7 +275,7 @@ sortie validate ./WORKFLOW.md
 
 `sortie validate` parses the front matter, compiles the prompt template, and runs the offline Gitea checks: `endpoint` is present and shaped like an absolute `http(s)` URL, `project` is `owner/repo` with non-empty halves, no state label is empty or padded with whitespace, `terminal_states` is not empty, `active_states` and `terminal_states` do not overlap, and `handoff_state` collides with neither list. That last one is an error rather than a warning: Sortie will not start on it.
 
-It also warns on an `http` endpoint, on an `endpoint` that already ends in `/api/v1`, and, when `api_key` is empty, points you at `SORTIE_GITEA_TOKEN`. It does not contact Gitea, so it cannot tell you whether the token works or whether the repository exists. Those are construction-time checks.
+It also warns on an `http` endpoint, on an `endpoint` that already ends in `/api/v1`, and, when `api_key` is empty, points you at `SORTIE_GITEA_TOKEN`. It does not contact Gitea, so it cannot tell you whether the token works or whether the repository exists. Sortie checks those at startup.
 
 With the `reactions` block present, validation also covers the forge configuration offline: an `auto_merge` `strategy` outside `merge`, `squash`, and `rebase`, a `bot_usernames` value that is not a list of strings, and a reaction `provider` that names no registered adapter or differs across the active reactions.
 
@@ -291,7 +292,7 @@ level=ERROR msg="failed to construct tracker adapter" error="tracker: tracker_au
 level=ERROR msg="failed to construct tracker adapter" error="tracker: tracker_not_found: GET /repos/sortie-ai/sortie: not found"
 ```
 
-Once the adapter builds, `--dry-run` fetches one page of candidates and reports them without dispatching:
+When these checks pass, `--dry-run` fetches one page of candidates and reports them without dispatching:
 
 ```
 level=INFO msg="dry-run: candidate" issue_identifier=42 state=backlog would_dispatch=true
@@ -302,19 +303,12 @@ level=INFO msg="dry-run: complete" candidates_fetched=3 would_dispatch=3 ineligi
 
 ### Run Sortie
 
+A real run starts your coding agent, which spends tokens.
+
 ```bash
 sortie ./WORKFLOW.md
 ```
 
-A real run dispatches an eligible candidate, and when the agent finishes Sortie transitions the issue to your `handoff_state`. Watch one issue move to the `review` label in Gitea, which Sortie creates if the repository does not carry it yet, and watch the same session appear in the dashboard.
+A real run dispatches an eligible candidate, and when the agent finishes Sortie transitions the issue to your `handoff_state`. Watch one issue move to the `review` label in Gitea, which Sortie creates if the repository does not carry it yet. To follow the session in the dashboard of a new installation, first [create the administrator](/guides/set-up-sign-in/#create-the-administrator) with the setup link that the terminal prints.
 
 With auto-merge enabled, startup also runs the role preflight. When the token's user lacks repository write access, Sortie logs `auto_merge preflight failed: insufficient token scope` naming `write:repository` and disables auto-merge for the process. A user with write access but a token missing the scope passes that gate and surfaces later, on the first merge or branch delete, as a 403 rewritten to `gitea token missing required scope write:repository`.
-
-## What we configured
-
-1. **Created a scoped token** with `write:issue`, `read:user`, and `read:repository`, sent verbatim in the `Authorization: token` header.
-2. **Pointed Sortie at the instance and repository** by setting `tracker.endpoint` to the instance base URL, which has no default, and `tracker.project` to `owner/repo`.
-3. **Mapped the label-driven states** with `active_states`, `terminal_states`, and `handoff_state`, repository labels that Sortie creates on demand. A terminal target closes the issue, an active target reopens it, and a handoff target leaves it open for a reviewer.
-4. **Scoped candidates** with a `query_filter` URL fragment, using `assigned_by` to select the automation account's work.
-5. **Enabled the pull-request reactions** with `provider: gitea` on each kind, reusing the tracker's credentials, listing review bots in `bot_usernames`, and granting the token `write:repository` for auto-merge and branch cleanup.
-6. **Verified the connection** offline with `sortie validate`, then online with `sortie --dry-run`, watching candidates fetch before running Sortie for real.

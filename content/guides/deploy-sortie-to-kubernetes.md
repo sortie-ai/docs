@@ -7,7 +7,7 @@ date: 2026-04-07
 weight: 190
 url: /guides/deploy-sortie-to-kubernetes/
 ---
-Run Sortie in a Kubernetes cluster using plain manifests: a Deployment, PersistentVolumeClaim, ConfigMap, Service, and Secret. Sortie uses SQLite for persistence, so deployments are limited to a single replica. The manifests enforce this constraint with a Recreate strategy and a ReadWriteOnce volume.
+Run Sortie in a Kubernetes cluster using plain manifests: a Deployment, PersistentVolumeClaim, ConfigMap, Service, and Secret. One Sortie runs on a database at a time, so the Deployment has one replica, the `Recreate` strategy, and a `ReadWriteOnce` volume. After the deployment you create the administrator through a port-forward.
 
 ## Prerequisites
 
@@ -20,7 +20,7 @@ Run Sortie in a Kubernetes cluster using plain manifests: a Deployment, Persiste
 
 ### Build and push your image
 
-Sortie's published image is distroless. It holds the binary and a `NOTICE` file. Build an agent-specific image using one of the example Dockerfiles, then push it to your container registry:
+Sortie's published image is distroless. It holds the binary and a `NOTICE` file. From a clone of the [Sortie repository](https://github.com/sortie-ai/sortie), build an agent image with one of the example Dockerfiles, then push it to your container registry:
 
 ```sh
 docker build -f examples/docker/claude-code.Dockerfile -t registry.example.com/sortie-claude:v1.0.0 .
@@ -29,16 +29,16 @@ docker push registry.example.com/sortie-claude:v1.0.0
 
 For image building details, see [How to use Sortie in Docker](/guides/use-sortie-in-docker/).
 
-### Create the namespace and Secret
+### Create the Secret
 
-Store API keys in a Kubernetes Secret. Never put credentials in ConfigMaps or environment variable literals in manifests.
+Store API keys in a Kubernetes Secret, not in the ConfigMap or the Deployment. Run the command that matches your agent and tracker. The commands in this guide use the current namespace of `kubectl`.
 
 ### Claude Code with Jira
 
 ```sh
 kubectl create secret generic sortie-secrets \
     --from-literal=ANTHROPIC_API_KEY="sk-..." \
-    --from-literal=SORTIE_JIRA_API_KEY="..." \
+    --from-literal=SORTIE_JIRA_API_KEY="you@your-org.com:your-api-token" \
     --from-literal=SORTIE_JIRA_ENDPOINT="https://your-org.atlassian.net" \
     --from-literal=SORTIE_JIRA_PROJECT="PROJ"
 ```
@@ -56,18 +56,20 @@ kubectl create secret generic sortie-secrets \
 
 ```sh
 kubectl create secret generic sortie-secrets \
-    --from-literal=GITHUB_TOKEN="ghp_..." \
+    --from-literal=GITHUB_TOKEN="github_pat_..." \
     --from-literal=SORTIE_GITHUB_TOKEN="ghp_..." \
     --from-literal=SORTIE_GITHUB_PROJECT="owner/repo"
 ```
 
-For tracker-specific credential details, see [How to connect to Jira](/guides/connect-to-jira/) or [How to connect to GitHub Issues](/guides/connect-to-github/).
+Copilot CLI rejects a classic token (`ghp_`), so `GITHUB_TOKEN` has to be a fine-grained token with the Copilot Requests permission.
+
+The workflow in the next step is for Claude Code with Jira. For another combination, change its `tracker` and `agent` settings, as in the [Copilot tutorial](/getting-started/github-copilot-end-to-end/). For tracker credentials, see [How to connect to Jira](/guides/connect-to-jira/) or [How to connect to GitHub Issues](/guides/connect-to-github/).
 
 ### Write the workflow ConfigMap
 
-The ConfigMap holds the `WORKFLOW.md` that Sortie loads at startup. Edit the `data` section to match your tracker and agent configuration:
+Save this as `configmap.yaml`, and edit the `data` section to match your tracker and agent:
 
-```yaml
+```yaml {filename="configmap.yaml"}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -126,9 +128,9 @@ For the full list of configuration fields, see the [WORKFLOW.md configuration re
 
 ### Create the PersistentVolumeClaim
 
-SQLite requires exclusive filesystem access. The PVC must use `ReadWriteOnce`:
+The volume holds the database, with the administrator and the API tokens, and the workspaces:
 
-```yaml
+```yaml {filename="pvc.yaml"}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -145,7 +147,7 @@ spec:
       storage: 5Gi
 ```
 
-The database needs up to about 4Gi. It keeps the agent events of finished runs for 365 days or longer, but removes the oldest runs' events sooner when the events of all runs pass 2 GiB. SQLite does not shrink the file when old events are pruned. See [what Sortie persists](/concepts/persistence/#what-sortie-persists-and-why). The workspace root (where agents clone repos) lives inside this volume too, so increase the size if your repositories are large or you run many concurrent agents.
+For the size, see [storage sizing](#storage-sizing).
 
 If your cluster has multiple storage classes, specify one explicitly:
 
@@ -156,13 +158,11 @@ spec:
     - ReadWriteOnce
 ```
 
-For background on what Sortie persists and why it matters, see [Why persistence changes everything](/concepts/persistence/).
-
 ### Deploy the application
 
-The Deployment runs a single replica with Recreate strategy. Keep it at one replica. The [persistence concepts page](/concepts/persistence/#sqlite-as-the-right-tool-for-this-job) explains why.
+Keep `replicas` at `1`, because [a second Sortie on the same database does not start](/concepts/persistence/#one-sortie-per-database). Replace `registry.example.com/sortie-claude:v1.0.0` with your image:
 
-```yaml
+```yaml {filename="deployment.yaml"}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -205,6 +205,10 @@ spec:
           env:
             - name: SORTIE_DB_PATH
               value: /home/sortie/data/.sortie.db
+            - name: SORTIE_WORKSPACE_ROOT
+              value: /home/sortie/data/workspaces
+            - name: HOME
+              value: /home/sortie/data
           ports:
             - name: http
               containerPort: 7678
@@ -266,22 +270,28 @@ Key decisions in this manifest:
 
 | Setting | Rationale |
 |---|---|
-| `replicas: 1` / `Recreate` | The SQLite file must have one process: no rolling updates, no concurrent pods |
+| `replicas: 1` / `Recreate` | A rollout stops the old pod before it starts the new one |
 | `runAsNonRoot` / UID 1000 | Matches the `sortie` user created in agent Dockerfiles. Claude Code refuses to run as root. |
 | `readOnlyRootFilesystem` | Write access is restricted to the PVC mount and `/tmp`. Limits the blast radius if the container is compromised. |
 | `fsGroup: 1000` | Kubernetes sets group ownership on the PVC to match, so the non-root user can write to it |
-| `--host 0.0.0.0` | Binds the HTTP server to all interfaces so probes and the Service can reach it |
+| `--host 0.0.0.0` | Lets the probes and the Service reach the HTTP server |
 | `--log-format json` | Produces newline-delimited JSON for log aggregation. See [How to monitor with logs](/guides/monitor-with-logs/). |
-| `SORTIE_DB_PATH` env var | Configures the SQLite database path on the PVC. Also set via `db_path` in the workflow. |
-| `/tmp` emptyDir | Some agent subprocesses and Go's `os.CreateTemp` need a writable temp directory |
+| `SORTIE_DB_PATH` | Puts the database on the volume. It overrides `db_path` in the workflow. |
+| `SORTIE_WORKSPACE_ROOT` | The example images set it to a directory that is read-only here, and Sortie then does not start |
+| `HOME` | Coding agents keep their sessions under the home directory. It has to be writable, and on the volume it outlives the pod. It is the volume itself, which exists on the first start, so `git config --global` in a hook works. |
+| `/tmp` emptyDir | Sortie and the agents need a writable temporary directory |
 
-Replace `registry.example.com/sortie-claude:v1.0.0` with your actual image reference.
+The Gemini example image also keeps its sign-in type in `/home/sortie/.gemini/settings.json`. With that image, copy the file to the new home directory once the pod runs:
+
+```sh
+kubectl exec deploy/sortie -- sh -c 'mkdir -p "$HOME/.gemini" && cp /home/sortie/.gemini/settings.json "$HOME/.gemini/"'
+```
 
 ### Expose the Service
 
-A ClusterIP Service exposes the HTTP observability server within the cluster:
+A ClusterIP Service makes the dashboard, the API, the metrics, and the health probes reachable inside the cluster:
 
-```yaml
+```yaml {filename="service.yaml"}
 apiVersion: v1
 kind: Service
 metadata:
@@ -302,79 +312,95 @@ spec:
       protocol: TCP
 ```
 
-This Service gives in-cluster access to the [web dashboard](/reference/dashboard/), [JSON API](/reference/http-api/), [Prometheus metrics](/reference/prometheus-metrics/), and health probes. To expose the dashboard externally, add an Ingress or LoadBalancer in front of it, with authentication, because the HTTP server has none (see the [security warning](/reference/dashboard/#security)). The Ingress must also pass on the `Host` header the browser sent, unchanged and with its port, or Sortie can refuse dashboard actions; see [cross-origin requests](/reference/http-api/#cross-origin-requests).
+To reach Sortie from outside the cluster without a port-forward, [add an Ingress](/guides/open-sortie-to-other-machines/#kubernetes-ingress). It needs TLS and a `Host` header passed on unchanged, and Sortie needs `server.public_url` and `server.trusted_proxies`.
 
 ### Apply the manifests
 
-Apply everything at once from the example directory:
-
 ```sh
-kubectl apply -f examples/k8s/
-```
-
-Or apply each manifest individually in order:
-
-```sh
-kubectl apply -f examples/k8s/pvc.yaml
-kubectl apply -f examples/k8s/configmap.yaml
-kubectl apply -f examples/k8s/deployment.yaml
-kubectl apply -f examples/k8s/service.yaml
+kubectl apply -f pvc.yaml -f configmap.yaml -f deployment.yaml -f service.yaml
 ```
 
 ### Verify the deployment
 
-Check that the pod starts and passes health probes:
+Check that the pod is ready:
 
 ```sh
 kubectl get pods -l app.kubernetes.io/name=sortie
 ```
 
-Expected output:
-
-```
+```text
 NAME                      READY   STATUS    RESTARTS   AGE
-sortie-7b4f9c6d88-x2k4p  1/1     Running   0          45s
+sortie-7b4f9c6d88-x2k4p   1/1     Running   0          45s
 ```
 
-Inspect the startup logs:
+Then read the startup log:
 
 ```sh
-kubectl logs -l app.kubernetes.io/name=sortie --tail=20
+kubectl logs deploy/sortie
 ```
 
-Confirm the readiness probe is passing:
+On a new installation, one line says `no administrator exists`. Sortie already works on issues, and the next step opens the dashboard and the API.
+
+### Create the administrator
+
+{{< callout type="warning" >}}
+If you upgraded an installation that ran without sign-in, do not run these commands yet. Creating the administrator turns sign-in on, and scripts without a token stop working. Follow [how to turn on sign-in](/guides/turn-on-sign-in/) instead.
+{{< /callout >}}
+
+Ask the running pod for a setup link:
 
 ```sh
-kubectl get endpoints sortie
+kubectl exec deploy/sortie -- sortie admin setup-link /home/sortie/config/WORKFLOW.md
 ```
 
-If the `ENDPOINTS` column shows an IP address, the pod is ready and the Service is routing traffic.
-
-Port-forward to access the dashboard from your workstation:
-
-```sh
-kubectl port-forward svc/sortie 7678:7678
+```text
+Database: /home/sortie/data/.sortie.db (a running Sortie uses it)
+...
+It replaces the setup link before it.
+http://localhost:7678/ui/setup#<setup-token>
 ```
 
-Open `http://localhost:7678` to view the [dashboard](/reference/dashboard/), or query the API:
+In a second terminal, forward the port and leave the command running:
 
 ```sh
-curl -s http://localhost:7678/api/v1/state | jq .
+kubectl port-forward service/sortie 7678:7678
+```
+
+Open the link from the last line in your browser, then [create the administrator](/guides/set-up-sign-in/#create-the-administrator). Use `localhost` for the dashboard from now on, because a sign-in there does not count at `127.0.0.1`. If the pod restarts before you open the link, run the `setup-link` command again.
+
+To set up a cluster without a browser, see [set up without a browser](/guides/set-up-sign-in/#set-up-without-a-browser). `SORTIE_SETUP_TOKEN` can go into the `sortie-secrets` Secret.
+
+### Call the API
+
+A script needs an API token. To read the state, a service account with the role `viewer` is enough. See [how to create a token](/guides/create-api-tokens/#create-a-token) for the other roles. In the pod, create the account and save its token to the file `sortie-token`:
+
+```sh
+kubectl exec deploy/sortie -- sortie admin service-account create --role viewer status-check \
+    /home/sortie/config/WORKFLOW.md
+(umask 077; kubectl exec deploy/sortie -- sortie admin token create --name main status-check \
+    /home/sortie/config/WORKFLOW.md > sortie-token)
+```
+
+With the port-forward still running, send the request:
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+    curl --fail-with-body -sS -H @- http://localhost:7678/api/v1/state | jq .
 ```
 
 {{% /steps %}}
 
 ## Update the workflow
 
-To change the workflow without rebuilding the image, edit the ConfigMap:
+Edit `configmap.yaml` and apply it:
 
 ```sh
-kubectl edit configmap sortie-workflow
+kubectl apply -f configmap.yaml
 ```
 
-Kubernetes propagates ConfigMap changes to the mounted volume within the kubelet sync period (typically under 60 seconds). Because the ConfigMap is mounted as a directory (not via `subPath`), updates reach the container filesystem automatically.
+The kubelet updates the mounted file, which can take a minute or more. Sortie reads the file again before each poll, so most changes apply without a restart. The log has no `workflow reloaded` line for such an update. If the new file is invalid, Sortie logs `dispatch preflight failed` and starts no new runs until you fix it.
 
-Sortie's file watcher may not detect the Kubernetes symlink-swap mechanism that delivers these updates. If the new configuration is not picked up automatically, restart the pod:
+Some settings are read only at start, such as the `server` section, `db_path`, and the tracker connection ([which fields apply when](/reference/workflow-config/#dynamic-reload-1)). After you change one of them, or the Secret, restart Sortie:
 
 ```sh
 kubectl rollout restart deployment sortie
@@ -382,30 +408,49 @@ kubectl rollout restart deployment sortie
 
 ## Handle restarts and persistence
 
-Sortie stores all durable state (retry queues, run history, session metadata, token counters) in SQLite on the PVC. When Kubernetes reschedules the pod (node drain, OOM kill, manual restart), the new pod mounts the same volume and resumes from the last committed transaction.
+The volume holds the database, with run history, retry queues, the administrator, and API tokens, so they outlive the pod. A run that a restart interrupts is recorded as `cancelled`. Sortie dispatches the issue again if it still qualifies. A port-forward ends with its pod, so start it again.
 
-Test this by deleting the pod:
+During a rollout, `Recreate` waits for the old pod to end before it starts the new one. When you delete the pod, the Deployment creates the replacement at once. If the old pod takes more than a few seconds to stop its agents, the new one exits, and its log says `This project is already running, so this second Sortie did not start.` These restarts are expected:
 
-```sh
-kubectl delete pod -l app.kubernetes.io/name=sortie
+```text
+NAME                      READY   STATUS             RESTARTS     AGE
+sortie-7b4f9c6d88-9qfzt   1/1     Terminating        0            39s
+sortie-7b4f9c6d88-x2k4p   0/1     CrashLoopBackOff   1 (4s ago)   16s
 ```
 
-The Deployment controller recreates it. Check the logs for a warm-start message indicating that existing state was loaded. In-flight agent sessions that were interrupted are marked as timed-out and retried according to your [retry configuration](/guides/configure-retry-behavior/).
+The new pod runs after the old one has gone, which can take about two minutes. Kubernetes waits longer before each restart, up to five minutes, so allow some extra time.
 
-For a deeper look at what Sortie preserves across restarts, see [How to recover work across restarts](/guides/resume-sessions-across-restarts/).
+For what survives a restart, see [how to recover work across restarts](/guides/resume-sessions-across-restarts/).
 
 ## Monitor the deployment
 
 ### Prometheus
 
-If you run Prometheus in the cluster, add a scrape target or ServiceMonitor for the `sortie` Service on port 7678 at the `/metrics` endpoint. See [How to monitor with Prometheus](/guides/monitor-with-prometheus/) for PromQL queries and a Grafana dashboard.
+Metrics are at `/metrics` on port 7678. What a scrape without a token gets depends on the target and on setup:
+
+| Target | Before setup | After setup |
+|---|---|---|
+| Service name, such as `sortie:7678` | `403`, unless `server.allowed_hosts` lists `sortie` | `401` |
+| Pod IP, as with a ServiceMonitor | `200` | `401` |
+
+Sortie refuses a token sent over plain HTTP from another pod. To scrape over plain HTTP inside the cluster, add these keys to the `server` section of the ConfigMap, then apply it and restart Sortie:
+
+```yaml
+server:
+  port: 7678
+  metrics_anonymous: true
+  allowed_hosts:
+    - sortie
+```
+
+Anyone who can reach the port can then read the metrics. See [how to monitor with Prometheus](/guides/monitor-with-prometheus/#scrape-without-a-token) for what they contain, and for a scrape with a token over HTTPS.
 
 ### Logs
 
-JSON-formatted logs integrate with any Kubernetes log aggregation stack: Loki, Datadog, CloudWatch, ELK. Filter by structured fields like `issue_id`, `session_id`, or `level`:
+The JSON logs work with log collectors such as Loki, Datadog, CloudWatch, or ELK. Filter by fields like `issue_id`, `session_id`, or `level`:
 
 ```sh
-kubectl logs -l app.kubernetes.io/name=sortie | jq 'select(.level == "ERROR")'
+kubectl logs deploy/sortie | jq 'select(.level == "ERROR")'
 ```
 
 See [How to monitor with logs](/guides/monitor-with-logs/) for field descriptions and grep/jq patterns.
@@ -414,7 +459,7 @@ See [How to monitor with logs](/guides/monitor-with-logs/) for field description
 
 ### Resource limits
 
-The default requests (100m CPU, 256Mi memory) and limits (500m CPU, 512Mi memory) are starting points. Sortie itself is lightweight, but agent subprocesses (Claude Code, Copilot) consume resources too. Monitor actual usage with `kubectl top pod` and adjust:
+The default requests (100m CPU, 256Mi memory) and limits (500m CPU, 512Mi memory) are starting points. The agents run inside the same container and use most of them. Check the actual usage with `kubectl top pod`, which needs metrics-server, and adjust:
 
 ```yaml
 resources:
@@ -428,7 +473,7 @@ resources:
 
 ### Storage sizing
 
-The SQLite database grows with the agent events of finished runs until it reaches about 4Gi, where pruning holds it. The workspace root holds cloned repositories. Size the PVC as 4Gi for the database plus the workspace space for your number of concurrent agents and the size of your repositories:
+Size the PVC as 4Gi for the database plus space for the workspaces, where agents clone repositories. The database grows with the [agent events of finished runs](/concepts/persistence/#what-sortie-persists-and-why), which Sortie prunes, and SQLite does not shrink the file afterwards.
 
 | Scenario | Workspace space |
 |---|---|
@@ -436,20 +481,13 @@ The SQLite database grows with the agent events of finished runs until it reache
 | 2–5 agents, medium repos (100–500 MB each) | 5Gi |
 | 5+ agents, large repos or monorepos | 10Gi+ |
 
-### Node affinity
+### Node failure
 
-The PVC uses `ReadWriteOnce`, which binds it to a single node. If the node goes down, the pod cannot reschedule until the volume detaches. For faster recovery, use a storage class that supports node-independent access (e.g., network-attached block storage like EBS, Persistent Disk, or Ceph RBD).
+A `ReadWriteOnce` volume attaches to one node at a time. If that node goes down, the new pod cannot start elsewhere until the volume detaches. A volume on local disk cannot move at all, so use network storage, such as EBS, Persistent Disk, or Ceph RBD, if the pod has to move between nodes.
 
 ### Security
 
-The Deployment manifest follows Kubernetes pod security hardening guidelines:
-
-- Runs as non-root with a fixed UID/GID
-- Drops all Linux capabilities
-- Uses a read-only root filesystem
-- Applies a `RuntimeDefault` seccomp profile
-
-If your cluster enforces Pod Security Standards, the manifest complies with the `restricted` profile. See [Security model](/concepts/security/) for Sortie's workspace isolation guarantees.
+The Deployment runs as a fixed non-root user, drops all Linux capabilities, mounts the root filesystem read-only, and applies the `RuntimeDefault` seccomp profile. It meets the `restricted` Pod Security Standard. See the [security model](/concepts/security/) for how Sortie isolates workspaces.
 
 ### Graceful shutdown
 
@@ -457,26 +495,34 @@ Sortie handles `SIGTERM` for graceful shutdown, and its [shutdown sequence](/ref
 
 ## Troubleshooting
 
-**Pod stays in `Pending` state:** The PVC cannot be bound. Check that your cluster has a default storage class or that the PVC specifies one explicitly. Run `kubectl describe pvc sortie-data` to see the binding status.
+**Pod stays in `Pending` state:** The PVC cannot be bound. Check that your cluster has a default storage class or that the PVC names one. `kubectl describe pvc sortie-data` shows the reason.
 
-**Pod starts but crashes with `CrashLoopBackOff`:** Inspect logs with `kubectl logs -l app.kubernetes.io/name=sortie --previous`. Common causes: missing Secret (check `kubectl get secret sortie-secrets`), invalid WORKFLOW.md syntax (test locally with `sortie validate WORKFLOW.md`), or wrong image reference.
+**Pod is in `CrashLoopBackOff`:** Read the log of the last try with `kubectl logs deploy/sortie --previous`. Common causes are a missing variable in the Secret, an invalid workflow file (test it with `sortie validate WORKFLOW.md`), and a directory that Sortie cannot write to. A wrong image name shows as `ImagePullBackOff` instead.
 
-**Readiness probe fails:** Sortie's `/readyz` endpoint returns HTTP 503 if any subsystem is unhealthy: database, workflow validation, or preflight checks. Port-forward and query the endpoint directly to see the per-subsystem status:
+**The log says `This project is already running` and the restarts do not end:** Another pod has the same database open. The `holder_host` field of that log line names it. A second Deployment on the same PVC is one cause. `kubectl describe pvc sortie-data` lists the pods that use the volume under `Used By`. Remove the other one, and Sortie starts at its next restart. If the message begins `Another project is using this database`, give each project its own volume.
 
-```sh
-kubectl port-forward svc/sortie 7678:7678
-curl -s http://localhost:7678/readyz | jq .
-```
+Do not delete the `-wal` file beside the database. After a crash it can hold committed changes that are not in the main database file yet, and deleting it loses them or [corrupts the database](https://www.sqlite.org/howtocorrupt.html#_deleting_a_hot_journal).
 
-The state endpoint explains a failing check: `curl -s http://localhost:7678/api/v1/state | jq .health` gives each check's error text, last success, and consecutive failures. See the [HTTP API reference](/reference/http-api/#get-apiv1state-system-state).
-
-**Permission denied on the data volume:** The `fsGroup: 1000` setting should handle ownership, but some storage drivers ignore it. Verify with:
+**Pod is not ready:** `/readyz` returns `503` when the database, the workflow, or the preflight check fails. With the port-forward running, see which one:
 
 ```sh
-kubectl exec -it deploy/sortie -- ls -la /home/sortie/data
+curl -sS http://localhost:7678/readyz | jq .
 ```
 
-If the directory is owned by root, your storage class may not support `fsGroup`. Add an init container to fix permissions:
+The state endpoint adds the error text of each check. It needs the token from [Call the API](#call-the-api):
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+    curl --fail-with-body -sS -H @- http://localhost:7678/api/v1/state | jq '.error // (.health)'
+```
+
+**Permission denied on the data volume:** `fsGroup: 1000` makes the volume writable, but some storage drivers ignore it. Check the owner:
+
+```sh
+kubectl exec deploy/sortie -- ls -la /home/sortie/data
+```
+
+If the pod does not stay up long enough for that, or the directory belongs to root alone, add an init container under `spec.template.spec`:
 
 ```yaml
 initContainers:
@@ -488,31 +534,18 @@ initContainers:
         mountPath: /home/sortie/data
     securityContext:
       runAsUser: 0
+      runAsNonRoot: false
 ```
 
-**`database is locked` at startup:** Another process has the database open, usually a second pod on the same volume. A crash does not cause this error: the lock ends with its process, and the next start recovers the committed changes from the `-wal` file by itself. The `Used By` line shows which pods mount the volume:
-
-```sh
-kubectl describe pvc sortie-data
-```
-
-Remove any pod other than Sortie's own, then stop Sortie, wait for its pod to go, and start it again:
-
-```sh
-kubectl scale deploy/sortie --replicas=0
-kubectl wait --for=delete pod -l app.kubernetes.io/name=sortie --timeout=180s
-kubectl scale deploy/sortie --replicas=1
-```
-
-Do not delete the `-wal` file. After a crash it can hold committed changes that are not in the main database file yet, and deleting it loses them or [corrupts the database](https://www.sqlite.org/howtocorrupt.html#_deleting_a_hot_journal).
+It runs as root, so a namespace that enforces the `restricted` standard rejects it.
 
 ## Reference manifests
 
-The Sortie repository maintains reference manifests that track the latest proven configuration:
+The Sortie repository holds starting copies of these manifests. Before you apply them, create the Secret, set your image in `deployment.yaml`, and edit the workflow in `configmap.yaml` for your tracker and agent.
 
 | File | Description |
 |---|---|
 | [`deployment.yaml`](https://github.com/sortie-ai/sortie/blob/main/examples/k8s/deployment.yaml) | Single-replica Deployment with Recreate strategy |
 | [`configmap.yaml`](https://github.com/sortie-ai/sortie/blob/main/examples/k8s/configmap.yaml) | Sample WORKFLOW.md mounted into the container |
 | [`service.yaml`](https://github.com/sortie-ai/sortie/blob/main/examples/k8s/service.yaml) | ClusterIP Service exposing port 7678 |
-| [`pvc.yaml`](https://github.com/sortie-ai/sortie/blob/main/examples/k8s/pvc.yaml) | 1Gi ReadWriteOnce PVC for the SQLite database |
+| [`pvc.yaml`](https://github.com/sortie-ai/sortie/blob/main/examples/k8s/pvc.yaml) | `ReadWriteOnce` PVC for the database |

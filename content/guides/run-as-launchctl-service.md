@@ -11,25 +11,23 @@ Set up Sortie as a managed launchd service on macOS so it starts on login (or bo
 
 ## Prerequisites
 
-- Sortie installed at `/usr/local/bin/sortie` ([installation guide](/getting-started/installation/))
+- Sortie at `/usr/local/bin/sortie`. The [install script](/getting-started/installation/) puts it there when you run it with `sudo sh`, and in `~/.local/bin` otherwise.
 - A working `WORKFLOW.md` you've tested from the command line
 - macOS 13 (Ventura) or later
-- Administrator access for system-wide daemons, or your own user account for user agents
+- For a system daemon, an account that can use `sudo`
 
 {{% steps %}}
 
 ### Choose: user agent or system daemon
-
-macOS draws a hard line between two kinds of launchd jobs:
 
 | Type | Runs when | Plist directory | Privileges |
 |------|-----------|-----------------|------------|
 | User agent | Your user session is active | `~/Library/LaunchAgents/` | Your user |
 | System daemon | System is running (any user or none) | `/Library/LaunchDaemons/` | root (or a named user) |
 
-For most setups (a developer machine, a CI Mac mini you SSH into), a **user agent** is the right choice. It runs as your user, inherits your filesystem permissions, and doesn't require `sudo` to manage.
+Use a **user agent** on a Mac where you log in. It runs as your user, with your file permissions, and you manage it without `sudo`. It needs your login session, so a Mac that you reach only over SSH needs automatic login or a system daemon.
 
-Use a **system daemon** only when Sortie must run before anyone logs in (headless build servers, always-on Mac infrastructure). This guide covers both, starting with the user agent path.
+Use a [system daemon](#system-daemon-variant) when Sortie must run before anyone logs in. The steps below set up a user agent.
 
 ### Set up the directory structure
 
@@ -46,7 +44,7 @@ Copy your tested workflow file:
 cp ~/my-project/WORKFLOW.md ~/.config/sortie/WORKFLOW.md
 ```
 
-Edit the workflow file to use absolute paths. User agents default to your home directory, system daemons to `/`. Neither is where your workflow expects to run. Absolute paths remove the guesswork.
+In the copy, set `workspace.root` and `db_path` to absolute paths:
 
 ```yaml
 # ~/.config/sortie/WORKFLOW.md (front matter excerpt)
@@ -58,7 +56,7 @@ db_path: /Users/deploy/.local/share/sortie/sortie.db
 ---
 ```
 
-Replace `deploy` with your macOS username. The database file is created on first run.
+Replace `deploy` with your macOS username. Sortie creates the database at its first start.
 
 ### Configure environment variables
 
@@ -128,6 +126,9 @@ Create `~/Library/LaunchAgents/com.sortie-ai.sortie.plist`:
   <key>ThrottleInterval</key>
   <integer>10</integer>
 
+  <key>ExitTimeOut</key>
+  <integer>125</integer>
+
   <key>WorkingDirectory</key>
   <string>/Users/deploy/.local/share/sortie</string>
 
@@ -145,55 +146,85 @@ Create `~/Library/LaunchAgents/com.sortie-ai.sortie.plist`:
 
 Replace `deploy` with your macOS username throughout.
 
-A few things worth noting about this configuration:
+What the keys do:
 
 **`ProgramArguments`**: The shell exports every variable in the env file, then replaces itself with Sortie, so launchd manages the Sortie process directly. If the file is missing or the shell cannot run a line in it, the service exits before Sortie starts and the reason is in `sortie.stderr.log`. Sortie flags go on their own lines between `/usr/local/bin/sortie` and the workflow path.
 
-**`RunAtLoad`**: Starts Sortie when the plist is loaded (at login or manually). Without this, launchd waits for an incoming connection or other trigger before launching the process.
+**`RunAtLoad`**: Starts Sortie when launchd loads the plist, at login or when you run `launchctl bootstrap`.
 
-**`KeepAlive` with `SuccessfulExit` false**: Restarts Sortie whenever it exits with a non-zero status. A clean `launchctl bootout` sends SIGTERM, which Sortie handles gracefully. That does not trigger a restart. If Sortie crashes, launchd brings it back.
+**`KeepAlive` with `SuccessfulExit` false**: launchd starts Sortie again after it crashes, is killed with `kill -9`, or exits with a non-zero status. A `SIGTERM` makes Sortie exit with status `0`, and `launchctl bootout` also removes the job, so neither restarts it. Agents can keep running after a crash, and the new Sortie can start a second agent in the same workspace. See [how to recover work across restarts](/guides/resume-sessions-across-restarts/).
 
-**`ThrottleInterval`**: Waits 10 seconds between restart attempts. This matches the systemd guide's `RestartSec=10` and prevents a crash loop from saturating the machine.
+**`ThrottleInterval`**: launchd starts the job at most once in this many seconds, so a start that keeps failing does not spin.
 
-**`ProcessType` Background**: Tells macOS this is a background service, not a user-facing app. The system applies appropriate CPU and I/O scheduling.
+**`ExitTimeOut`**: How long launchd waits after `SIGTERM` before it sends `SIGKILL`. Set it to cover the bounded waits of Sortie's [shutdown](/reference/cli/#signals), which add up to 125 seconds at the default `agent.stop_grace_ms`, and raise it when you raise that value. A killed Sortie can leave agents running, and the runs it was still draining get no run history row and no retry entry.
 
-**`StandardOutPath` and `StandardErrorPath`**: Sortie logs structured `key=value` output to stderr by default. launchd writes both streams to log files under your data directory. Unlike journald on Linux, macOS doesn't manage rotation for you. See the log rotation section below. For JSON-formatted logs, add `--log-format` and `json` to the `ProgramArguments` array as two strings.
+**`ProcessType` Background**: launchd applies resource limits to the job so that it does not disturb your work on the Mac.
+
+**`StandardOutPath` and `StandardErrorPath`**: Sortie writes its log to standard error as `key=value` lines. For JSON, add `--log-format` and `json` to `ProgramArguments` as two strings.
 
 ### Load and start the service
 
-Load the plist into launchd and start Sortie:
+Load the plist into launchd, which starts Sortie:
 
 ```bash
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.sortie-ai.sortie.plist
 ```
 
-Verify it's running:
+Check that it runs:
 
 ```bash
 launchctl print gui/$(id -u)/com.sortie-ai.sortie
 ```
 
-Look for a `pid =` line with a nonzero value and confirm the process is live. The exact output format is not a stable API and may change across macOS releases, but a running service is obvious from context. The dashboard is live at `http://localhost:7678` by default.
+A running service has a `pid =` line. Apple does not promise the format of this output, so do not parse it in scripts.
 
-To stop the service:
+To stop the service, run `bootout`, then check that `pgrep` prints nothing, which means Sortie has exited:
 
 ```bash
 launchctl bootout gui/$(id -u)/com.sortie-ai.sortie
+pgrep -lx sortie
 ```
 
-To reload after editing the plist or the env file (stop + start in one step):
+`pgrep` also lists a Sortie that runs another workflow. The agent is loaded again at your next login.
+
+To apply a change to the plist or the env file, stop the service and run `launchctl bootstrap` again.
+
+### Create the administrator
+
+On a new installation, the dashboard and the API refuse you until an administrator exists. The service prints no setup link, because its standard error is a file. With the service running, ask for one as your own user:
 
 ```bash
-launchctl bootout gui/$(id -u)/com.sortie-ai.sortie 2>/dev/null; \
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.sortie-ai.sortie.plist
+/usr/local/bin/sortie admin setup-link \
+    --env-file ~/.config/sortie/.env \
+    ~/.config/sortie/WORKFLOW.md
 ```
+
+```text
+Database: /Users/deploy/.local/share/sortie/sortie.db (a running Sortie uses it)
+http://127.0.0.1:7678/ui/setup#<setup-token>
+The link works until Sortie starts again. After that, take the token from /Users/deploy/.local/share/sortie/.sortie/sortie.db.setup-token, where the next start with an HTTP port writes it, and put it after the # instead.
+It works once, and only while Sortie serves its HTTP port.
+It replaces the setup link before it.
+```
+
+Open the link and [create the administrator](/guides/set-up-sign-in/#create-the-administrator). If you get no link, see [if there is no link](/guides/set-up-sign-in/#if-there-is-no-link-or-it-does-not-work).
+
+If the Mac is remote, first open a tunnel from your own computer and leave it running, then open the same link there:
+
+```bash
+ssh -L 7678:127.0.0.1:7678 you@mac
+```
+
+The Mac needs Remote Login turned on. For another port or for access by other people, see [setup on a remote server](/guides/set-up-sign-in/#on-a-remote-server).
+
+An installation that you upgraded has sign-in off and needs none of this until you [turn it on](/guides/turn-on-sign-in/).
 
 ### View logs
 
-All output goes to the log files specified in the plist:
+Follow the log, or search it:
 
 ```bash
-# Follow stderr (where Sortie writes structured logs) in real time
+# Follow the log as Sortie writes it
 tail -f ~/.local/share/sortie/sortie.stderr.log
 
 # Find all errors
@@ -203,27 +234,36 @@ grep 'level=ERROR' ~/.local/share/sortie/sortie.stderr.log
 grep 'issue_identifier=PROJ-42' ~/.local/share/sortie/sortie.stderr.log
 ```
 
-### Log rotation
+To see debug records, add `--log-level` and `debug` to `ProgramArguments` as two strings, then stop and load the service again.
 
-launchd doesn't rotate logs. The files grow until you manage them. A `newsyslog` entry handles this. Create `/etc/newsyslog.d/sortie.conf`:
+### Rotate the logs
+
+launchd does not rotate the log files. It opens them when it starts Sortie, so a file that you rename while Sortie runs keeps receiving the log. Rotate while the service is stopped. This also stops running agents.
 
 ```bash
-sudo tee /etc/newsyslog.d/sortie.conf << 'EOF'
-# logfilename                                           [owner:group] mode count size(KB) when  flags
-/Users/deploy/.local/share/sortie/sortie.stderr.log     deploy:staff  640  5     10240    *     J
-/Users/deploy/.local/share/sortie/sortie.stdout.log     deploy:staff  640  5     10240    *     J
-EOF
+launchctl bootout gui/$(id -u)/com.sortie-ai.sortie
+pgrep -lx sortie
 ```
 
-This keeps 5 rotated copies, each up to 10 MB, compressed with bzip2. macOS runs `newsyslog` roughly every 30 minutes via its own launchd job (`com.apple.newsyslog`).
+When `pgrep` prints nothing, move the log aside and start again:
 
-For debugging, add `--log-level` and `debug` to the `ProgramArguments` in the plist as two strings, then reload the service.
+```bash
+cd ~/.local/share/sortie
+old=sortie.stderr.log.$(date +%F-%H%M%S)
+mv sortie.stderr.log "$old"
+gzip "$old"
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.sortie-ai.sortie.plist
+```
+
+For the system daemon, use the `system` commands, and rename the file in `/var/lib/sortie` with `sudo`.
+
+If you have `/etc/newsyslog.d/sortie.conf`, remove it with `sudo rm /etc/newsyslog.d/sortie.conf`, because it renames a file that Sortie holds open.
 
 {{% /steps %}}
 
 ## System daemon variant
 
-If you need Sortie running before any user logs in, use a system daemon instead. The key differences:
+A system daemon differs from the user agent in these ways:
 
 1. Place the plist in `/Library/LaunchDaemons/com.sortie-ai.sortie.plist`.
 2. Add `UserName` and `GroupName` keys to run as a dedicated user.
@@ -314,6 +354,9 @@ Create `/Library/LaunchDaemons/com.sortie-ai.sortie.plist`:
   <key>ThrottleInterval</key>
   <integer>10</integer>
 
+  <key>ExitTimeOut</key>
+  <integer>125</integer>
+
   <key>WorkingDirectory</key>
   <string>/var/lib/sortie</string>
 
@@ -329,67 +372,105 @@ Create `/Library/LaunchDaemons/com.sortie-ai.sortie.plist`:
 </plist>
 ```
 
-Load and manage with the `system` domain:
+The plist must be owned by `root` and not writable by group or others. Set that, then load the daemon and check it:
 
 ```bash
+sudo chown root:wheel /Library/LaunchDaemons/com.sortie-ai.sortie.plist
+sudo chmod 644 /Library/LaunchDaemons/com.sortie-ai.sortie.plist
 sudo launchctl bootstrap system /Library/LaunchDaemons/com.sortie-ai.sortie.plist
 sudo launchctl print system/com.sortie-ai.sortie
-sudo launchctl bootout system/com.sortie-ai.sortie
 ```
 
-The permissions requirement is strict: the plist must be owned by root and not writable by group or others (`chmod 644`).
+To stop it, run `sudo launchctl bootout system/com.sortie-ai.sortie`. The logs are in `/var/lib/sortie`.
+
+On a new installation, ask for the setup link as `sortie`, the account in `UserName`. `sortie admin` refuses other accounts except `root`.
+
+```bash
+sudo -u sortie /usr/local/bin/sortie admin setup-link \
+    --env-file /usr/local/etc/sortie/env \
+    /usr/local/etc/sortie/WORKFLOW.md
+```
+
+Open it as for the user agent, through the same SSH tunnel if the Mac is remote.
 
 ## Run multiple workflows
 
-Each Sortie process handles one workflow file. To orchestrate multiple projects, create separate plists, one per workflow:
+Each Sortie process handles one workflow file, so create one plist per workflow:
 
+```text
+com.sortie-ai.sortie-billing.plist    ~/.config/sortie/billing/WORKFLOW.md
+com.sortie-ai.sortie-platform.plist   ~/.config/sortie/platform/WORKFLOW.md
 ```
-com.sortie-ai.sortie-billing.plist   → ~/.config/sortie/billing/WORKFLOW.md
-com.sortie-ai.sortie-platform.plist  → ~/.config/sortie/platform/WORKFLOW.md
-```
 
-Each service needs its own `db_path`, `workspace.root`, port, and log file paths. The plists are identical in structure, differing only in `Label`, `ProgramArguments`, and output paths. Keep a separate `.env` next to each workflow file and name it in that service's `ProgramArguments`. In a shared file, a variable such as `SORTIE_DB_PATH` would apply to every service.
+Give each service its own `Label`, `db_path`, `workspace.root`, port, and log files. Keep a separate `.env` next to each workflow file and name it in that service's `ProgramArguments`. In a shared file, a variable such as `SORTIE_DB_PATH` would apply to every service.
 
-See [How to run multiple workflows](/guides/run-multiple-workflows/) for the full isolation rules and a worked example.
+A second service on a database that is in use exits with status `1`, and `KeepAlive` keeps starting it. Its log says [which process holds the database](/guides/troubleshoot-common-failures/#a-second-sortie-wont-start).
+
+Each database is a separate installation with its own setup, users, and API tokens. Run `sortie admin setup-link` once per service, with that service's env file and workflow path.
+
+See [How to run multiple workflows](/guides/run-multiple-workflows/) for a worked example.
 
 ## Update the binary
 
-Sortie persists all state (run history, retry schedules, session metadata) in SQLite. Stopping and restarting loses nothing. Running agents are stopped gracefully, and on the next start Sortie dispatches their issues again into the same workspaces. Each one starts a new agent conversation that sees the files the previous one left on disk.
+The update stops running agents. On the next start, Sortie dispatches their issues again into the same workspaces, and each new agent conversation sees the files the previous one left.
+
+If you upgrade from 1.33.0, read [how to turn on sign-in](/guides/turn-on-sign-in/) first. Some of its steps come before the restart.
+
+The commands are for the user agent.
+
+{{% steps %}}
+
+### Stop Sortie
 
 ```bash
 launchctl bootout gui/$(id -u)/com.sortie-ai.sortie
-cp /path/to/sortie-new /usr/local/bin/sortie
+pgrep -lx sortie
+```
+
+Wait until `pgrep` prints nothing. Every service runs the same binary, so stop each of them, and any `sortie` that you started by hand.
+
+For the system daemon, stop it with `sudo launchctl bootout system/com.sortie-ai.sortie`.
+
+### Copy the database
+
+The new release can change the database so that the old one refuses it. Copy it while Sortie is stopped:
+
+```bash
+cd ~/.local/share/sortie
+mkdir backup-before-upgrade
+cp -p sortie.db* backup-before-upgrade/
+```
+
+For the system daemon:
+
+```bash
+sudo -u sortie mkdir /var/lib/sortie/backup-before-upgrade
+sudo cp -p /var/lib/sortie/sortie.db* /var/lib/sortie/backup-before-upgrade/
+```
+
+### Install and start
+
+```bash
+curl -sSL https://get.sortie-ai.com/install.sh | sudo sh
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.sortie-ai.sortie.plist
 ```
 
-If you installed via the install script:
+To install a binary that you downloaded yourself, replace the first command with `sudo install -m 755 /path/to/sortie-new /usr/local/bin/sortie`. For the system daemon, the second command is `sudo launchctl bootstrap system /Library/LaunchDaemons/com.sortie-ai.sortie.plist`.
+
+### Check the version
 
 ```bash
-curl -sSL https://get.sortie-ai.com/install.sh | sh
-launchctl bootout gui/$(id -u)/com.sortie-ai.sortie 2>/dev/null
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.sortie-ai.sortie.plist
+grep 'msg="sortie starting"' ~/.local/share/sortie/sortie.stderr.log | tail -1
 ```
 
-Verify the new version:
-
-```bash
-grep 'version=' ~/.local/share/sortie/sortie.stderr.log | tail -1
+```text
+level=INFO msg="sortie starting" version=<version> workflow_path=/Users/deploy/.config/sortie/WORKFLOW.md server_addr=127.0.0.1:7678
 ```
 
-You'll see the version in the startup log line:
+For the system daemon, the log is `/var/lib/sortie/sortie.stderr.log`.
 
-```
-level=INFO msg="sortie starting" version=0.x.x workflow_path=/Users/deploy/.config/sortie/WORKFLOW.md server_addr=127.0.0.1:7678
-```
+{{% /steps %}}
 
-## What we configured
+If an upgrade from 1.33.0 has to be undone, follow [go back to the previous version](/guides/turn-on-sign-in/#go-back-to-the-previous-version) with the paths of this page, and pipe the install script to `sudo sh` so that it replaces `/usr/local/bin/sortie`.
 
-A production-ready Sortie deployment running as a launchd service on macOS with:
-
-- A property list that starts Sortie at login and restarts on failure
-- Workflow config in `~/.config/sortie/`, state and workspaces in `~/.local/share/sortie/`
-- API keys in an env file that only the service's account can read, exported to Sortie and its agents
-- Structured log output to disk with `newsyslog` rotation
-- A clear upgrade path that preserves all state across restarts
-
-For monitoring beyond logs, see [How to monitor with Prometheus](/guides/monitor-with-prometheus/). For the full set of CLI flags and signal handling behavior, see the [CLI reference](/reference/cli/).
+For monitoring beyond logs, see [How to monitor with Prometheus](/guides/monitor-with-prometheus/). For CLI flags and signals, see the [CLI reference](/reference/cli/).

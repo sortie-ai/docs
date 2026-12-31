@@ -619,10 +619,10 @@ A session ends after 12 hours without use, and 7 days after you signed in at the
 ## Sortie asks for setup after every container restart
 
 ```
-level=INFO msg="no administrator exists; put the token from the setup file after the # of the setup page, or run sortie admin setup-link" setup_file=/home/sortie/.sortie/.sortie.db.setup-token setup_page=http://127.0.0.1:7678/ui/setup
+level=INFO msg="no administrator exists; put the token from the setup file after the # of the setup page, or run sortie admin setup-link" setup_file=/home/sortie/.sortie/.sortie.db.setup-token setup_page=http://localhost:7678/ui/setup
 ```
 
-The administrator is kept in the database. Each new container starts with an empty one unless the database is on a volume. The `database path resolved` log line shows the file in `db_path`. Put that file's directory on a volume, then complete setup once more. See [persist the database](/guides/use-sortie-in-docker/#persist-the-database) for Docker and [handle restarts and persistence](/guides/deploy-sortie-to-kubernetes/#handle-restarts-and-persistence) for Kubernetes.
+The administrator is kept in the database. A new container starts with an empty database unless the database is on a volume. The `database path resolved` log line shows the file in `db_path`. Put that file's directory on a volume, then complete setup once more. See [persist the database](/guides/use-sortie-in-docker/#persist-the-database) for Docker and [handle restarts and persistence](/guides/deploy-sortie-to-kubernetes/#handle-restarts-and-persistence) for Kubernetes.
 
 ## `sortie admin` or `sortie stats` can't reach the database
 

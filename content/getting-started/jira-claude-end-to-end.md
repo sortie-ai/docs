@@ -8,7 +8,7 @@ weight: 50
 ---
 In this tutorial, we will wire Sortie to a real coding agent. By the end, you will have watched Sortie pick up a Jira issue, clone your repository, launch Claude Code, let it write and commit code, push the result to a branch, and transition the issue to In Review. Hands off.
 
-The Jira integration tutorial proved that Sortie can talk to your tracker. This tutorial completes the Claude Code automation setup with three new pieces: a real agent, workspace hooks for git operations, and a prompt template that guides the agent through the task.
+The Jira integration tutorial proved that Sortie can talk to your tracker. This tutorial adds a real agent, workspace hooks for git operations, and a prompt template that guides the agent through the task.
 
 > **Jira Server and Data Center:** This tutorial uses Jira Cloud. If you are connecting to a self-hosted Jira Server or Data Center instance, see the [Jira adapter reference](/reference/adapter-jira/#api_version) for the `api_version: "2"` field and Server / Data Center configuration before continuing.
 
@@ -21,7 +21,7 @@ The Jira integration tutorial proved that Sortie can talk to your tracker. This 
     claude --version
     ```
 
-    You should see a version string like `1.x.x`. If the command is not found, follow the [Claude Code installation guide](https://docs.anthropic.com/en/docs/claude-code/overview).
+    You should see a version string like `2.1.358 (Claude Code)`. If the command is not found, follow the [Claude Code installation guide](https://docs.anthropic.com/en/docs/claude-code/overview).
 
 - `ANTHROPIC_API_KEY` set in your environment:
 
@@ -161,16 +161,16 @@ making changes. Do not repeat the same approach that failed.
 {{ end }}
 ```
 
-This is a lot of configuration in one file. Let's walk through the new pieces, the parts that were not in the Jira integration tutorial.
+Let's walk through the parts that were not in the Jira integration tutorial.
 
 > [!WARNING]
-> The `tracker` section is the one you already validated, so `In Review` should exist in your workflow and be reachable from `To Do`. If you changed projects since then, check **Project settings → Workflows** again. A handoff target that Jira cannot reach leaves the issue where it is and Sortie retries the transition on every poll cycle.
+> The `tracker` section is the one you already validated, so `In Review` should exist in your workflow and be reachable from `To Do`. If you changed projects since then, check **Project settings → Workflows** again. If Jira cannot make that transition, the issue stays in To Do and Sortie runs the agent on it again.
 
 ### Workspace and hooks
 
 `workspace.root: ./workspaces` tells Sortie to create per-issue workspace directories under `./workspaces/` relative to your `WORKFLOW.md`. Each issue gets its own subdirectory named after the issue identifier (e.g., `workspaces/PROJ-55/`).
 
-Three hooks automate git operations at different lifecycle points:
+The hooks run the git commands at different points of a run:
 
 **`after_create`** runs once, when the workspace directory is first created. We clone the repository into it. The `.` at the end of `git clone` tells git to clone into the current directory, which is the workspace. `--depth 1` fetches only the latest commit of each branch for speed. `--no-single-branch` makes git track every branch, not only `main`. Without it, git rejects the second push from the same workspace.
 
@@ -184,19 +184,19 @@ Hooks receive environment variables from the orchestrator. This workflow only ne
 
 ### Agent configuration
 
-Two sections control the agent, and they have different scopes:
+The `agent` and `claude-code` sections control the agent, and they have different scopes:
 
 The **`agent`** section configures the orchestrator's scheduling behavior:
 
 - `kind: claude-code`: use the Claude Code adapter.
 - `command: claude`: the CLI binary to launch.
-- `max_turns: 3`: Sortie runs up to three turns per session. After each turn, Sortie re-checks the issue state in Jira. If the issue moved to a terminal state, the session ends. We use a small number here because this is a tutorial.
+- `max_turns: 3`: Sortie runs up to three turns per session. It stops earlier when the agent reports that it is done, or when the issue leaves the active states in Jira.
 - `turn_timeout_ms: 1800000`: each turn has a 30-minute timeout.
 - `max_concurrent_agents: 1`: one agent at a time. We have one issue, so this is fine.
 
 The **`claude-code`** section is a pass-through to the Claude Code CLI:
 
-- `permission_mode: bypassPermissions`: auto-approve all tool calls. This is the value to use for unattended operation, and the only one Sortie accepts. Leaving the field out does not make the session interactive: the adapter falls back to the deprecated `--dangerously-skip-permissions`, which bypasses the same checks. Every other mode, `default` included, can stop and prompt, and an unattended run has nobody to answer, so Sortie refuses it before the run starts rather than letting the session reach the prompt.
+- `permission_mode: bypassPermissions`: auto-approve all tool calls. Sortie accepts no other mode, because the others can stop to ask and nobody is there to answer.
 - `model: claude-sonnet-4-5`: the model Claude Code uses. `model` is a pass-through string Sortie forwards to the CLI without checking it, so replace this with whatever model identifier your Claude Code installation currently supports.
 - `max_turns: 30`: Claude Code's internal turn budget. This is how many steps Claude Code takes *within a single Sortie turn*. The agent might read files, write code, run tests, and fix errors. Each step counts as one Claude Code turn.
 
@@ -206,7 +206,7 @@ The distinction matters: `agent.max_turns` is how many times Sortie invokes the 
 
 The body after the closing `---` is a Go `text/template` rendered per issue. Template variables like `{{ .issue.identifier }}` are filled with data from Jira.
 
-The prompt branches on three conditions:
+The prompt branches on these conditions:
 
 - **First run** (`not .run.is_continuation`): tells the agent to read the codebase first, then implement.
 - **Continuation** (`.run.is_continuation`): the agent is resuming in the same session. It should check workspace state and continue.
@@ -236,33 +236,54 @@ Start Sortie:
 sortie ./WORKFLOW.md
 ```
 
-You should see output similar to this (timestamps and IDs will differ, and the `tick completed` lines carry more fields than shown here):
+You should see output similar to this. Your lines also start with `time=`, your IDs and paths differ, and `...` marks fields left out here. Other lines, such as `price table downloaded`, can appear among these.
 
 ```
-level=INFO msg="sortie starting" version=0.x.x workflow_path=/home/you/sortie-e2e/WORKFLOW.md
+level=INFO msg="sortie starting" version=1.x.x workflow_path=/home/you/sortie-e2e/WORKFLOW.md server_addr=127.0.0.1:7678
 level=INFO msg="database path resolved" db_path=/home/you/sortie-e2e/.sortie.db
-level=INFO msg="http server listening" addr=127.0.0.1:7678
+level=INFO msg="host socket listening" socket=/home/you/sortie-e2e/.sortie/.sortie.db.sock
 level=INFO msg="sortie started"
+level=INFO msg="pending reaction recovery completed" enabled=false ... success=true
+level=INFO msg="reaction escalation restore completed" applied=0 rebuilt=0 ended=0
+level=INFO msg="no administrator exists; put the token from the setup file after the # of the setup page, or run sortie admin setup-link" setup_file=/home/you/sortie-e2e/.sortie/.sortie.db.setup-token setup_page=http://127.0.0.1:7678/ui/setup
+level=INFO msg="http server listening" addr=127.0.0.1:7678 transport=http
+No administrator exists. Create one with this link. It works once, and the next start replaces it.
+http://127.0.0.1:7678/ui/setup#<setup-token>
+level=INFO msg="issue dispatched" issue_id=10042 issue_identifier=PROJ-55 agent_kind=claude-code ...
 level=INFO msg="tick completed" candidates=1 dispatched=1 ... running=1 retrying=0 ...
 level=INFO msg="running hook" issue_id=10042 issue_identifier=PROJ-55 hook=after_create workspace=…/workspaces/PROJ-55
 level=INFO msg="running hook" issue_id=10042 issue_identifier=PROJ-55 hook=before_run workspace=…/workspaces/PROJ-55
 level=INFO msg="workspace prepared" issue_id=10042 issue_identifier=PROJ-55 workspace=…/workspaces/PROJ-55
+level=INFO msg="mcp config written" issue_id=10042 issue_identifier=PROJ-55 mcp_config_path=…/workspaces/PROJ-55/.sortie/mcp.json agent_kind=claude-code ...
 level=INFO msg="agent credential verified" issue_id=10042 issue_identifier=PROJ-55 duration_ms=…
 level=INFO msg="agent session started" issue_id=10042 issue_identifier=PROJ-55 session_id=…
-level=INFO msg="turn started" issue_id=10042 issue_identifier=PROJ-55 turn_number=1 max_turns=3
+level=INFO msg="turn started" issue_id=10042 issue_identifier=PROJ-55 session_id=… turn_number=1 max_turns=3
 ```
 
-The agent is now working. This is the part where you wait. A real agent session typically takes 5–15 minutes depending on the task complexity, the model, and your internet connection. The agent reads files, writes code, runs commands, and fixes errors. Each action appears as events in the log at `debug` level.
+### Create the administrator
+
+Leave Sortie running and open the setup link from your terminal while Claude Code works. This directory has a new database, so Sortie asks for an administrator before the dashboard shows anything. That holds even if you created one for another directory.
+
+Enter a name and a password of 15 to 256 characters, then select **Create administrator**. The dashboard opens with your issue under **Active**, or under **Ended today** if the agent has already finished. Keep this tab open. Stay on `127.0.0.1`, the address in the link, because signing in there does not sign you in on `localhost`.
+
+If the link has scrolled away, [print a new one](/guides/set-up-sign-in/#in-a-terminal) from a second terminal.
+
+### Wait for the turn to finish
+
+The agent is now working. A real agent session typically takes 5–15 minutes depending on the task complexity, the model, and your internet connection. The agent reads files, writes code, runs commands, and fixes errors. Each action appears as events in the log at `debug` level.
 
 When the agent finishes a turn, you will see:
 
 ```
-level=INFO msg="turn completed" issue_id=10042 issue_identifier=PROJ-55 turn_number=1 max_turns=3
-level=INFO msg="running hook" issue_id=10042 issue_identifier=PROJ-55 hook=after_run workspace=…/workspaces/PROJ-55
-level=INFO msg="worker exiting" issue_id=10042 issue_identifier=PROJ-55 exit_kind=normal turns_completed=1
-level=INFO msg="handoff transition succeeded, releasing claim" issue_id=10042 issue_identifier=PROJ-55 handoff_state="In Review"
+level=INFO msg="turn completed" issue_id=10042 issue_identifier=PROJ-55 session_id=… turn_number=1 max_turns=3
+level=INFO msg="agent signaled status, exiting worker" issue_id=10042 issue_identifier=PROJ-55 session_id=… status=needs-human-review turns_completed=1
+level=INFO msg="running hook" issue_id=10042 issue_identifier=PROJ-55 session_id=… hook=after_run workspace=…/workspaces/PROJ-55
+level=INFO msg="worker exiting" issue_id=10042 issue_identifier=PROJ-55 session_id=… exit_kind=normal turns_completed=1
+level=INFO msg="handoff transition succeeded, releasing claim" issue_id=10042 issue_identifier=PROJ-55 session_id=… handoff_state="In Review" ...
 level=INFO msg="tick completed" candidates=0 dispatched=0 ... running=0 retrying=0 ...
 ```
+
+The `agent signaled status` line means that the agent reported its work as ready for review, which Sortie asks it to do in the prompt. If your output has no such line, Sortie starts another turn while the issue stays in "To Do", up to `max_turns`, and then hands the issue off.
 
 Here is the full lifecycle, step by step:
 
@@ -275,11 +296,15 @@ Here is the full lifecycle, step by step:
 7. Sortie transitioned the Jira issue from "To Do" to "In Review."
 8. The next poll found zero candidates and went idle.
 
-Press **Ctrl+C** to stop Sortie.
+### Check the dashboard
+
+Go back to the browser tab. [Overview](/reference/dashboard/#overview) lists `PROJ-55` under **Ended today** with the ending "In Review". Open [History](/reference/dashboard/#history) in the side rail to see the finished run with its status, turns, duration, and tokens.
+
+Now press **Ctrl+C** in the terminal to stop Sortie.
 
 ### Verify the results
 
-Three things should be visible now: the code in the workspace, the branch in your remote, and the issue state in Jira.
+Now confirm the code in the workspace, the branch in your remote, and the issue state in Jira.
 
 ### Check the workspace
 
@@ -321,29 +346,11 @@ Open the issue in your browser. The status should read "In Review." If you use a
 
 If the status did not change and you see a handoff warning in the logs, the Jira workflow does not allow a direct transition from "To Do" to "In Review." Check the [Jira integration tutorial](/getting-started/jira-integration/#verify-in-jira) troubleshooting section for how to resolve this.
 
-### Check the dashboard
-
-Open `http://127.0.0.1:7678/` in a browser. Sortie serves the dashboard there by default, with no configuration required, and the address opens [Overview](/reference/dashboard/#overview). You will see:
-
-- **Ended today** lists `PROJ-55` with the ending "In Review" and the time of the handoff.
-- **History**, in the side rail, lists the finished run under `PROJ-55` with its status, turns, duration, and tokens. See [History](/reference/dashboard/#history).
-
-The dashboard updates by itself while Sortie works, which helps during longer runs when you want to monitor multiple agents. For this tutorial with a single issue, the logs tell the same story.
-
 {{% /steps %}}
 
 ## What we built
 
-We ran the complete Sortie lifecycle with a real agent:
-
-- **Poll**: Sortie watched Jira for issues matching the `agent-ready` label.
-- **Clone**: The `after_create` hook cloned the repository into a per-issue workspace.
-- **Branch**: The `before_run` hook created a clean feature branch.
-- **Code**: Claude Code read the codebase, wrote an implementation, and ran tests.
-- **Push**: The `after_run` hook committed and pushed the changes.
-- **Handoff**: Sortie transitioned the Jira issue to In Review.
-
-This is the same loop that runs in production. Increase `agent.max_turns` and `max_concurrent_agents`, point at more issues, and Sortie scales the pattern across your backlog. Swapping the agent is a config change. The same hooks, prompt template, and orchestration flow work with any supported adapter. To see this loop with a different agent, try the [Codex tutorial](/getting-started/jira-codex-end-to-end/) or the [Copilot CLI tutorial](/getting-started/github-copilot-end-to-end/).
+We ran the Sortie lifecycle with a real agent, from a Jira issue to a pushed branch. Swapping the agent is a config change, and the hooks and prompt template carry over. To see that, try the [Codex tutorial](/getting-started/jira-codex-end-to-end/) or the [Copilot CLI tutorial](/getting-started/github-copilot-end-to-end/).
 
 Where to go next:
 

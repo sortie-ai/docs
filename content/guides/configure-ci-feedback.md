@@ -29,7 +29,7 @@ reactions:
 
 There is no `enabled` flag. Presence of `provider` activates the feature; absence disables it.
 
-Once activated, Sortie hooks into the worker exit path. After each normal worker exit where the agent pushed code and the workspace's `.sortie/scm.json` carries a pull request number, an owner, a repository, and a branch, the orchestrator records a pending CI watch for that pull request. On each reconcile tick, it resolves the pull request's current head and polls CI status for that head. Three common outcomes:
+Once activated, Sortie hooks into the worker exit path. After each normal worker exit where the agent pushed code and the workspace's `.sortie/scm.json` carries a pull request number, an owner, a repository, and a branch, the orchestrator records a pending CI watch for that pull request. On each reconcile tick, it resolves the pull request's current head and polls CI status for that head. The common outcomes are:
 
 - **Passing.** CI is green. The CI-fix attempt counter resets to zero, a standing escalation ends, and Sortie keeps watching that pull request, so a commit pushed afterward is still observed.
 - **Pending.** Checks are still running. Sortie re-checks on the next tick.
@@ -83,11 +83,11 @@ reactions:
     escalation_label: needs-human  # default "needs-human"
 ```
 
-When CI-fix retries are exhausted, Sortie escalates. Two strategies are available:
+When CI-fix retries are exhausted, Sortie escalates with one of these strategies:
 
 | Strategy | Behavior |
 |---|---|
-| `label` (default) | Adds `escalation_label` (default `needs-human`) to the issue. The Gitea and GitLab adapters create the label on demand if the tracker does not already have it; on GitHub, the label must already exist. |
+| `label` (default) | Adds `escalation_label` (default `needs-human`) to the issue. A label the tracker does not have yet is created. |
 | `none` | Adds no label. |
 
 Both strategies cancel any pending retry and release the claim on the issue, unless a worker is running for it; that worker's exit then decides the claim. The issue won't be re-dispatched until its tracker state changes.
@@ -107,7 +107,7 @@ notifications:
 
 The older `escalation: comment` still works but is deprecated. See [how to route notifications](/guides/route-notifications/) for the full set of events.
 
-`escalation_label` only applies when `escalation` is `label`. Create the label in advance with `gh`:
+`escalation_label` only applies when `escalation` is `label`. To choose the label's color and description, create it in advance with `gh`:
 
 ```bash
 gh label create needs-human --repo myorg/myrepo --color "D93F0B"
@@ -135,6 +135,7 @@ git diff --cached --quiet || {
   git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
   git push origin "sortie/${SORTIE_ISSUE_IDENTIFIER}" --force-with-lease
 
+  export GH_TOKEN="${SORTIE_GITHUB_TOKEN}"   # hooks do not inherit GH_TOKEN
   SHA=$(git rev-parse HEAD)
   PR_URL=$(gh pr create \
     --repo myorg/myrepo \
@@ -356,8 +357,6 @@ The agent still receives check run names, conclusions, and details URLs. On GitH
 
 ## Verify CI feedback
 
-Three approaches to confirm everything is wired correctly.
-
 ### Logs
 
 Search for key messages that trace the CI feedback lifecycle:
@@ -378,13 +377,13 @@ grep "CI fix retries exhausted" sortie.log
 
 ### Dashboard and status API
 
-When the HTTP server is running (default on port 7678), the web dashboard lists an issue with a CI fix waiting under the **Retry scheduled** chip on [Overview](/reference/dashboard/#overview), and the issue page shows that retry as started by "CI fix". Runs with the status **CI failed** in [History](/reference/dashboard/#history) indicate CI failures that were detected.
+When the HTTP server is running (default on port 7678), and after you [set up sign-in](/guides/set-up-sign-in/) on a new installation, the web dashboard lists an issue with a CI fix waiting under the **Retry scheduled** chip on [Overview](/reference/dashboard/#overview), and the issue page shows that retry as started by "CI fix". Runs with the status **CI failed** in [History](/reference/dashboard/#history) indicate CI failures that were detected.
 
-The status API shows the watch itself. The row with `kind` `ci` in the `pending_reactions` list of `GET /api/v1/state` names the pull request, the verdict and failing checks of the last check (`last_check`), the fixes dispatched against `max_retries` (`used_attempts` and `max_attempts`), and `escalated_at` once the reaction has escalated for the current commit. See the [HTTP API reference](/reference/http-api/#get-apiv1state-system-state) for the fields.
+The status API shows the watch itself. The row with `kind` `ci` in the `pending_reactions` list of `GET /api/v1/state` names the pull request, the verdict and failing checks of the last check (`last_check`), the fixes dispatched against `max_retries` (`used_attempts` and `max_attempts`), and `escalated_at` once the reaction has escalated for the current commit. The call takes an [API token](/guides/create-api-tokens/#create-a-token). See the [HTTP API reference](/reference/http-api/#get-apiv1state-system-state) for the fields.
 
 ### Prometheus metrics
 
-Three CI-related metrics are available when the HTTP server is running (default on port 7678):
+These metrics are available when the HTTP server is running (default on port 7678). Once sign-in is on, [a scrape needs a token](/guides/monitor-with-prometheus/).
 
 | Metric | Labels | Description |
 |---|---|---|

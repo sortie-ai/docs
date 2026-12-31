@@ -38,10 +38,10 @@ $$
 When the budget is exhausted, you'll see this in the logs:
 
 ```
-level=WARN msg="effort budget exhausted, blocking re-dispatch" issue_id="PROJ-42" issue_identifier="PROJ-42" count=3 max_sessions=3
+level=WARN msg="effort budget exhausted, blocking re-dispatch" issue_id="PROJ-42" issue_identifier="PROJ-42" reason="session_budget" count=3 max_sessions=3
 ```
 
-At that point, the issue is no longer Sortie's problem. Check the issue's [page on the dashboard](/reference/dashboard/#issue-page) to see what each session accomplished.
+The issue now waits for a person. Its [page on the dashboard](/reference/dashboard/#issue-page) shows what each session did.
 
 A second ceiling guards cost rather than attempts. When [`agent.max_tokens`](/reference/workflow-config/#agent) is set, Sortie also sums the tokens consumed across the issue's completed sessions before every re-dispatch and blocks the issue once the sum reaches the budget. The effect at that point is identical to session exhaustion: claim released, retry entry dropped, issue left for human review. [`agent.max_cost_usd`](/reference/workflow-config/#agent) does the same for the issue's estimated cost in dollars.
 
@@ -106,7 +106,7 @@ How your answer reaches the run depends on the [comment feed](/reference/workflo
 
 The order matters little with the feed on: a comment written after the release is not lost, and reaches the agent at the start of a later turn or in the next run. With the feed off, a comment written after Sortie read the comments for the run is not in `.park.comments`.
 
-To find out which issues are parked right now, read the `parked` list of `GET /api/v1/state`, or ask for one issue with `GET /api/v1/{identifier}`, which answers with `status` `parked`. Each entry gives the title, link, reason, and parking label, plus the dispatch rule, agent, and model of the run that led to the park, so you can tell which stage got stuck. See the [HTTP API reference](/reference/http-api/#get-apiv1state-system-state).
+To find out which issues are parked right now, read the `parked` list of `GET /api/v1/state`, or ask for one issue with `GET /api/v1/{identifier}`, which answers with `status` `parked`. Both calls take an [API token](/guides/create-api-tokens/#create-a-token). Each entry gives the title, link, reason, and parking label, plus the dispatch rule, agent, and model of the run that led to the park, so you can tell which stage got stuck. See the [HTTP API reference](/reference/http-api/#get-apiv1state-system-state).
 
 A review-comment or CI continuation retry is never stopped by this ceiling; it runs on its own retry budget. The consecutive-absence count is neither kept nor consulted when `tracker.handoff_evidence` is `off`.
 
@@ -169,7 +169,7 @@ To see the wait, open the [Overview](/reference/dashboard/#overview) or read the
 
 ### Non-retryable errors skip the queue entirely
 
-Some failures indicate a configuration problem that retrying won't fix. Sortie releases the claim immediately:
+Retrying does not fix some failures. Sortie releases the claim immediately:
 
 | Error | Meaning |
 |-------|---------|
@@ -177,6 +177,8 @@ Some failures indicate a configuration problem that retrying won't fix. Sortie r
 | `invalid_workspace_cwd` | Workspace directory doesn't exist or isn't accessible |
 | `turn_cancelled` | Sortie cancelled the turn itself, for example because the issue reached a final state or left the active states, a token or money budget was reached, or Sortie is shutting down. A [stalled session](#stall-detection) is cancelled too, but it does get a retry. |
 | `turn_input_required` | Agent asked for human input |
+| `turn_refused` | The agent runtime declined to continue the turn |
+| `turn_outcome_unknown` | The runtime ended the turn with an outcome Sortie cannot interpret |
 | Tracker auth errors | 401/403 from your tracker |
 | `tracker_not_found` | 404: issue or resource doesn't exist |
 | `tracker_payload_error` | Malformed tracker response |
@@ -252,14 +254,14 @@ If a retry fires and every concurrency slot or SSH host is busy, it waits in the
 
 A retry waits out its delay, up to `max_retry_backoff_ms`. When the cause is gone before then, for example a rate limit has reset or a tracker outage is over, make the retry due now instead of waiting. Restarting Sortie is not needed.
 
-The requests send an [API token](/guides/create-api-tokens/#create-a-token) from the file `sortie-token`. Its service account needs the role `operator`.
+The requests send an [API token](/guides/create-api-tokens/#create-a-token) from the file `sortie-token`. Its service account needs the role `operator`. A refused call prints its error code and message.
 
 1. List the waiting retries and pick the issue:
 
    ```bash
    printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
      curl --fail-with-body -sS -H @- http://127.0.0.1:7678/api/v1/state |
-     jq '.retrying[] | {issue_identifier, attempt, due_at, error}'
+     jq '.error // (.retrying[] | {issue_identifier, attempt, due_at, error})'
    ```
 
 2. Make its retry due now:
@@ -277,15 +279,17 @@ The requests send an [API token](/guides/create-api-tokens/#create-a-token) from
    grep -e "retry made due on request" -e "retried issue dispatched" sortie.log
    ```
 
+On the dashboard, **Retry now** in the **Retry** panel of the issue page does the same as step 2, for a user with the role `operator` or `admin`.
+
 The request skips one check: the [usage-limit hold](#wait-for-a-provider-usage-limit), so a retry of a refused issue starts at once even before the reset. Every other check applies. The retry still needs a free agent slot and room in the session and token budgets, and the issue must still be in an active tracker state. A retry that cannot start goes back to waiting at the same attempt number and the due time it had before your request (a retry that found no free slot or host is due at the earlier of that time and one poll interval), and its `error` in the list from step 1 says why. A retry the issue's state pauses stays paused.
 
 If the response is `404` with `retry_not_found`, the issue has no waiting retry: it already ran, or Sortie released it. If it is `403` with `insufficient_role`, the role of the token is lower than `operator`. For the response fields and every status code, see the [HTTP API reference](/reference/http-api/#post-apiv1retriesidentifierrun-run-a-scheduled-retry-now).
 
 ## Verify retry behavior
 
-Three ways to confirm your retry settings are working.
+Confirm that your retry settings work.
 
-**Dashboard.** The web dashboard lists issues waiting on a retry under the **Retry scheduled** chip with a countdown to the due time, and the **Retry** panel of the issue page gives the attempt and the error. An issue that exhausted its session budget appears as an [attention item](/reference/dashboard/#attention-items), with all its session outcomes on the issue page and in [History](/reference/dashboard/#history).
+**Dashboard.** Once you have [set up sign-in](/guides/set-up-sign-in/), which a new installation asks for, the web dashboard lists issues waiting on a retry under the **Retry scheduled** chip with a countdown to the due time, and the **Retry** panel of the issue page gives the attempt and the error. An issue that exhausted its session budget appears as an [attention item](/reference/dashboard/#attention-items), with all its session outcomes on the issue page and in [History](/reference/dashboard/#history).
 
 **Logs.** Search for these key messages:
 
@@ -317,8 +321,6 @@ grep "issue parked" sortie.log
 
 **Dry run.** `sortie --dry-run` runs a single poll tick and shows which issues are eligible for dispatch. It doesn't test retry behavior directly (retries happen over multiple ticks), but it confirms your config parses correctly and issues are visible.
 
-## What we configured
-
-You now have control over Sortie's retry behavior: how many times it retries (`max_sessions`), how much an issue may spend across those attempts (`max_tokens` and `max_cost_usd`), how long it waits between retries (`max_retry_backoff_ms`), how it detects stuck sessions (`stall_timeout_ms`), when it gives up on a single turn (`turn_timeout_ms`), and how many consecutive absences of observable work it tolerates before parking an issue (`max_consecutive_absences`). A provider usage limit needs no setting: the retry waits for the reset the provider reports. The continuation retry for successful-but-incomplete work runs at a fixed 1-second interval and needs no configuration.
+## Related reference
 
 For the full state machine and backoff formulas, see the [state machine reference](/reference/state-machine/). For all config field defaults in one place, see the [workflow config reference](/reference/workflow-config/). For budget and cost controls that complement retry settings, see [how to control agent costs](/guides/control-costs/).

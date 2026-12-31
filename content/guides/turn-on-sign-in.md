@@ -200,11 +200,23 @@ rm -f .sortie.db .sortie.db-wal .sortie.db-shm
 cp -p backup-1.33.0/.sortie.db* .
 ```
 
+These paths are those of the example in [Copy the database](#copy-the-database). Use your own database path and the directory that holds your copy. A [systemd service](/guides/run-as-systemd-service/#update-the-binary) keeps its database at `/var/lib/sortie/sortie.db` and its copy in a directory under `/var/backups`:
+
+```bash
+backup=/var/backups/sortie-<date and time>
+sudo rm -f /var/lib/sortie/sortie.db /var/lib/sortie/sortie.db-wal /var/lib/sortie/sortie.db-shm
+sudo sh -c "cp -p '$backup'/sortie.db* /var/lib/sortie/"
+```
+
+A [launchd service](/guides/run-as-launchctl-service/#copy-the-database) keeps its copy in `backup-before-upgrade`, inside the directory of the database.
+
 Install version 1.33.0 and start it. With the install script:
 
 ```bash
 curl -sSL https://get.sortie-ai.com/install.sh | sh -s -- --version 1.33.0
 ```
+
+If `sortie` is in `/usr/local/bin`, as for a systemd or launchd service, put `sudo` before `sh`. Without it, the script installs 1.33.0 in your home directory and the service keeps the newer binary.
 
 You can leave the new `server` keys in place, and scripts can keep sending their tokens, because version 1.33.0 ignores both. If you added `server.tls`, change your clients back to `http://`. If you changed a proxy to let tokens through without its password, or removed that password, undo the change first, because version 1.33.0 has no sign-in.
 

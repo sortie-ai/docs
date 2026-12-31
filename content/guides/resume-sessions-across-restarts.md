@@ -7,27 +7,27 @@ date: 2026-03-29
 weight: 100
 url: /guides/resume-sessions-across-restarts/
 ---
-Keep Sortie's state intact across planned restarts and unexpected crashes, with no manual intervention.
+Sortie keeps its state in a SQLite database, so a planned restart or a crash needs no recovery steps from you. Check below what comes back, and make your hooks safe to run again on an existing workspace.
 
 ## Prerequisites
 
-- A working Sortie setup ([quick start](/getting-started/quick-start/))
-- Sortie running against a real or file-based tracker with at least one dispatched issue
-- Familiarity with your `WORKFLOW.md` configuration
+- A [working Sortie setup](/getting-started/quick-start/) that has dispatched at least one issue
 
 ## What survives a restart
 
-Retries, session budgets, token totals, parked issues, escalations, and acknowledged attention items. Sortie stores them in SQLite, so a restart is equivalent to closing and reopening the database file. These tables hold the data that matters:
+| State | After the restart |
+|---|---|
+| Pending retries | They keep their attempt number and scheduled time. |
+| Run history | The `max_sessions` budget still counts every session an issue has used. |
+| Token totals and the last session of each issue | Kept. |
+| Parked issues | Stay parked. |
+| Acknowledged [attention items](/reference/http-api/#post-apiv1attentionidacknowledge-acknowledge-an-attention-item) | Stay acknowledged while the item exists. |
+| Escalated pull request reactions | Stay escalated. Sortie runs no second round of fixes and applies no second label. |
+| Users, service accounts, API tokens, and sign-in sessions | Kept, so nobody has to sign in again unless their [session has expired](/reference/authentication/#sessions). |
 
-| Table | What it stores | Why it matters after restart |
-|---|---|---|
-| `retry_entries` | Pending retries: issue ID, attempt number, scheduled fire time, issue title, link, type, labels, and state | Retries resume at the correct position in the backoff sequence. Overdue retries fire immediately on startup. The [state API](/reference/http-api/#get-apiv1state-system-state) names a restored retry's issue right away; a retry stored by an earlier release gets them from the next poll or when it fires. |
-| `run_history` | Completed runs: issue ID, attempt, status, timestamps, workspace path | The `max_sessions` budget check queries this table. After restart, Sortie knows exactly how many sessions each issue has used, with no counter resets. |
-| `session_metadata` | Last session ID, token counters, model name, API request count | The latest figures for each issue's most recent session. Resuming a session does not read this table: a continuation carries its session in its retry entry. |
-| `attention_acknowledgements` | One row per acknowledged attention item: the item's ID and the time of the acknowledgement | An item that a person acknowledged stays acknowledged after a restart. Sortie deletes the row when the item no longer exists. See [acknowledge an attention item](/reference/http-api/#post-apiv1attentionidacknowledge-acknowledge-an-attention-item). |
-| `reaction_escalations` | One row per issue and reaction kind: the escalation's trigger, start time, attempt counter, and pull request | A pull request reaction that escalated to a person stays escalated after a restart. Sortie runs no second round of fixes and applies no second label. |
+The fix counters of pull request reactions that have not escalated are held in memory and start again. See [retry budgets](/reference/reactions/#retry-budgets).
 
-The key insight: the state that decides whether work happens again lives in SQLite. Retry attempt counts, session budgets, and token tallies all come from SQLite queries, so killing the process at any point loses none of them. What stays in memory is bookkeeping that rebuilds itself, such as the fix counters of pull request reactions that have not escalated: they start again after a restart. See [retry budgets](/reference/reactions/#retry-budgets).
+A setup link that nobody used does not carry over on a new installation. The next start replaces it, so use the newest one.
 
 ## What happens to in-flight sessions
 
@@ -41,11 +41,11 @@ In both cases, the issues those agents were working on are left in a recoverable
 
 - Their tracker status hasn't changed (still "In Progress" or whatever your active state is)
 - Their workspace directories remain on disk
-- A run interrupted mid-work leaves no pending retry entry in SQLite. An issue whose retry was already queued when Sortie ended keeps that entry
+- A run interrupted mid-work leaves no pending retry. An issue whose retry was already queued when Sortie ended keeps it
 
-Here's what the startup sequence does to pick them back up:
+Sortie picks them up again at the next start:
 
-1. Sortie opens the database and loads all retry entries. Overdue entries (where the fire time has passed) are marked for immediate dispatch.
+1. Sortie loads the pending retries from the database. A retry whose time has passed fires at once.
 2. The poll loop starts and fetches candidate issues from the tracker.
 3. Previously in-flight issues appear as candidates: they're still in an active tracker state.
 4. Sortie dispatches them again, reusing existing workspace directories.
@@ -54,45 +54,34 @@ Here's what the startup sequence does to pick them back up:
 
 The agent's conversation does not survive. A run that was interrupted mid-work leaves no retry entry, so its issue is dispatched as a fresh attempt: a new agent session that receives the prompt again and knows only what the previous session wrote to the workspace. Only a continuation that was already queued when Sortie ended resumes its earlier session.
 
-No special configuration is needed for this to work. It's the default behavior.
-
 The workspace contains whatever files the agent wrote before it ended, unless a hook removes them. A `before_run` hook that runs `git reset --hard` discards every uncommitted change the previous session made.
 
 ## What happens to handoff-stage PRs
 
-The poll-based recovery in the previous section finds in-flight issues because they're still in an active tracker state. Handoff-stage issues are different: the agent has finished, the PR is open, and the tracker issue has moved to your `tracker.handoff_state` (for example, "In Review"). The dispatch loop no longer sees these issues as candidates, so a restart used to leave them with no pending CI or review polling until the reviewer manually pushed them back to an active state.
+A handoff-stage issue has an open pull request and has moved to your `tracker.handoff_state` (for example, "In Review"), so it is no longer a dispatch candidate. If you configured CI or review reactions, Sortie resumes watching these issues at startup, using:
 
-On startup, Sortie now reconstructs review and CI pending entries for handoff-stage issues from three persisted sources:
+- The latest successful run of each issue in the run history.
+- The current state of those issues in the tracker.
+- The pull request recorded in the workspace file `.sortie/scm.json`.
 
-- The latest successful run per issue in SQLite `run_history`.
-- The current tracker state for those issues (one batched `FetchIssueStatesByIDs` call).
-- The workspace's existing `.sortie/scm.json` (PR coordinates for both review and CI).
+Sortie then restores the escalations that stood when it stopped. A restored escalation keeps its start time and the tries it used, and it ends if a person has moved the issue out of the handoff state. An escalated issue is restored even when the limits below leave it out. A stored escalation ends if its reaction kind is no longer configured or its issue has no successful run. Review comments left while Sortie was down are picked up within one review poll interval.
 
-After the recovery summary line, normal review and CI polling resumes against those entries on the next reconcile tick. Sortie then restores the escalations that stood when the process stopped, for every reaction kind, onto those entries. An escalated issue that recovery did not reach, because its last successful run is older than the lookback, it fell outside the candidate cap, or the issue left the handoff state, is rebuilt from its stored escalation and its newest successful run. A stored escalation whose reaction kind is no longer configured, or whose issue has no successful run, ends. A restored escalation keeps its start time and the tries it used, and the first poll tick still ends it if a person has since moved the issue out of the handoff state. Reviewer comments left while the process was down are picked up within one review poll interval. No operator action is required.
+Recovery is bounded so startup stays fast:
 
-Recovery is bounded so startup stays cheap:
+- It takes the most recent 200 issues with a successful run in the last 30 days.
+- It skips an issue whose last push is older than 30 days. The push time is `pushed_at` in `.sortie/scm.json`, or else the time the run completed.
+- To bring a skipped issue back, move it to an active state.
 
-- The candidate set is the most recent 200 unique issues with a successful run in the last 30 days.
-- An issue ages out when the SCM activity is older than 30 days. Sortie reads the `pushed_at` field from `.sortie/scm.json` for this check; if it's missing, it falls back to the run's `completed_at` timestamp.
-- If a successful run is older than 30 days and the PR has had no fresh push, recovery skips it. Move the issue back to an active tracker state to re-engage it.
+Write `pushed_at` from the `after_run` hook that pushes the pull request. See [Configure review feedback](/guides/configure-review-feedback/) and [Configure CI feedback](/guides/configure-ci-feedback/) for hook examples.
 
-Write `pushed_at` from the `after_run` hook that pushes the PR so handoffs age out on the most recent push instead of the agent's completion time. See [Configure review feedback](/guides/configure-review-feedback/) and [Configure CI feedback](/guides/configure-ci-feedback/) for the hook examples.
-
-Check the startup log line to confirm recovery ran:
+The startup log confirms what was recovered:
 
 ```
-time=2026-05-14T10:00:01.500+00:00 level=INFO msg="pending reaction recovery completed" candidates=3 cap_skipped=0 state_checked=3 review_recovered=2 ci_recovered=2 stale_skipped=0 skipped=1
-```
-
-`review_recovered` and `ci_recovered` show what was reinstated. `stale_skipped` counts handoff candidates that aged out. `skipped` counts candidates excluded for any other reason (terminal state, claim conflict, missing PR coordinates, malformed metadata).
-
-The escalation restore logs its own line:
-
-```
+time=2026-05-14T10:00:01.500+00:00 level=INFO msg="pending reaction recovery completed" enabled=true candidates=3 cap_skipped=0 state_checked=3 review_recovered=2 ci_recovered=2 ... stale_skipped=0 skipped=1 success=true
 time=2026-05-14T10:00:01.502+00:00 level=INFO msg="reaction escalation restore completed" applied=1 rebuilt=0 ended=0
 ```
 
-`applied` counts stored escalations given to entries that recovery rebuilt. `rebuilt` counts entries built from a stored escalation alone. `ended` counts stored escalations that no configured reaction kind or successful run could watch. A failure to read the stored escalations logs `reaction escalation restore failed` at `ERROR` with the error, and startup continues without restoring any.
+`stale_skipped` counts issues that aged out, and `skipped` counts the ones left out for another reason, such as a terminal state or missing pull request details. `applied` and `rebuilt` count restored escalations, and `ended` counts the ones dropped. A `WARN` line `pending reaction recovery failed` or an `ERROR` line `reaction escalation restore failed` carries the cause in `error`, and startup continues.
 
 ## Design your hooks for restartability
 
@@ -104,91 +93,82 @@ This means your hooks need to handle both cases:
 - **`before_run`** runs before every agent attempt, including post-restart dispatches. Use it to refresh the workspace.
 - **`after_run`** runs after every agent attempt. Use it to preserve work.
 
-Here's a hook configuration that makes restarts seamless:
+These hooks keep the previous session's work, including changes it had not committed:
 
 ```yaml
-# WORKFLOW.md
+# WORKFLOW.md (front matter excerpt)
 workspace:
   root: /var/lib/sortie/workspaces
-  hooks:
-    after_create: |
-      git clone git@github.com:acme/backend.git .
-    before_run: |
-      git fetch origin main && git reset --hard origin/main
-    after_run: |
-      git add -A && git commit -m "sortie: {{.issue.identifier}}" --allow-empty && git push
+hooks:
+  after_create: |
+    git clone git@github.com:acme/backend.git .
+  before_run: |
+    git fetch origin
+    git checkout "sortie/$SORTIE_ISSUE_IDENTIFIER" 2>/dev/null ||
+      git checkout -b "sortie/$SORTIE_ISSUE_IDENTIFIER" origin/main
+  after_run: |
+    git add -A
+    git diff --cached --quiet || git commit -m "sortie: $SORTIE_ISSUE_IDENTIFIER"
+    git push origin HEAD
 ```
 
-The pattern: `after_create` clones fresh. `before_run` pulls latest. `after_run` commits and pushes. After a restart, the workspace already exists, so `after_create` is skipped. `before_run` refreshes the checkout, and the agent starts with a clean working tree on top of any previously pushed commits.
+After a restart the workspace exists, so `after_create` is skipped. `before_run` stays on the issue's branch, and `after_run` commits and pushes what the session produced.
 
-For deeper coverage of hook patterns, see [Set Up Workspace Hooks](/guides/setup-workspace-hooks/).
+See [Set Up Workspace Hooks](/guides/setup-workspace-hooks/) for more patterns.
 
 ## Verify persistence is working
 
 ### Check the database file
 
-Sortie creates a `.sortie.db` file in the same directory as your `WORKFLOW.md`. Confirm it exists after your first run:
+The database is `.sortie.db` in the directory of your `WORKFLOW.md`, unless [`db_path`](/reference/workflow-config/#db_path) or `SORTIE_DB_PATH` names another file. In a container, keep it on a volume.
 
 ```bash
-ls -la /etc/sortie/.sortie.db
+ls -l /etc/sortie/.sortie.db
 ```
 
+On a new installation, only the account that runs Sortie can read it:
+
 ```
--rw-r--r-- 1 sortie sortie 32768 Mar 29 10:15 /etc/sortie/.sortie.db
+-rw------- 1 sortie sortie 352256 Mar 29 10:15 /etc/sortie/.sortie.db
 ```
 
-If you've configured a custom `db_path` in your workflow file, check that path instead.
+An upgraded installation keeps the mode the database had, often one that lets every account on the machine read it:
+
+```
+-rw-r--r-- 1 sortie sortie 352256 Mar 29 10:15 /etc/sortie/.sortie.db
+```
+
+Sortie then logs a warning at each start that names the files. Restrict them with `chmod 600`, unless another account runs `sortie stats`.
 
 ### Read the startup logs
 
-On startup, Sortie logs the database path and retry recovery. Look for these lines:
+Sortie logs which database it opened:
 
 ```
 time=2026-03-29T10:00:01.100+00:00 level=INFO msg="database path resolved" db_path=/etc/sortie/.sortie.db
 ```
 
-If there were pending retries from the previous run, you'll see the orchestrator reconstruct them before entering the main loop. Issues with overdue retries fire immediately on the first tick.
-
-For more on reading Sortie's logs, see [Monitor with Logs](/guides/monitor-with-logs/).
-
 ### Use the dashboard
 
-The built-in dashboard reads directly from SQLite. Run history, active sessions, and pending retries all reflect persisted state. They survive restarts. See the [Dashboard reference](/reference/dashboard/).
+The [dashboard](/reference/dashboard/) shows run history and pending retries from the database. A new installation shows them after you [create the administrator](/guides/set-up-sign-in/) and sign in. An upgraded one shows them without sign-in until you [turn sign-in on](/guides/turn-on-sign-in/).
 
 ### Test it yourself
 
-The most convincing verification is a manual test:
-
 ```bash
-# Start Sortie
 sortie ./WORKFLOW.md
-
-# Wait for it to dispatch at least one issue (watch the logs)
-# Then stop it
-# Ctrl+C
-
-# Restart immediately
+# Wait for a dispatch in the log, then press Ctrl+C
 sortie ./WORKFLOW.md
 ```
 
-After restart, confirm in the logs that:
+After the restart, check that:
 
-- The previously dispatched issue appears as a candidate on the first poll tick
-- The workspace is reused (look for `workspace prepared` without `after_create` firing)
-- If a retry was pending, the retry entry is loaded and the timer is reconstructed
-
-## What we configured
-
-Nothing, actually. Persistence and restart recovery are built into Sortie's default behavior. What you got from this guide:
-
-- **Confidence that Sortie's state survives.** Retry queues, session budgets, and token accounting all survive restarts because they live in SQLite. An interrupted agent's conversation does not: its issue starts a new session over the same workspace.
-- **Understanding of the restart sequence.** In-flight issues are re-discovered through the normal poll loop and dispatched into their existing workspaces.
-- **A hook pattern for seamless restarts.** `after_create` for one-time setup, `before_run` for refresh, `after_run` for preservation.
-- **Verification steps.** Database file check, startup log messages, dashboard inspection, and a manual restart test.
+- The issue is dispatched again, if it is still in an active state and within its budgets
+- Its `workspace prepared` line names the same directory, and `after_create` does not run again
+- A retry that was pending fires at its scheduled time
 
 ## Related guides
 
-- [Configure Retry Behavior](/guides/configure-retry-behavior/): tune backoff timing and session budgets
-- [Set Up Workspace Hooks](/guides/setup-workspace-hooks/): hook writing patterns and lifecycle details
-- [Run as a systemd Service](/guides/run-as-systemd-service/): automatic restart on failure with `Restart=on-failure`
-- [Monitor with Logs](/guides/monitor-with-logs/): filter and interpret startup recovery messages
+- [Configure Retry Behavior](/guides/configure-retry-behavior/) for backoff timing and session budgets
+- [Set Up Workspace Hooks](/guides/setup-workspace-hooks/) for hook patterns
+- [Run as a systemd Service](/guides/run-as-systemd-service/) for automatic restart on failure
+- [Monitor with Logs](/guides/monitor-with-logs/) for filtering the log

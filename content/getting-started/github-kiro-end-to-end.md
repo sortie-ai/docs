@@ -8,7 +8,7 @@ weight: 90
 ---
 In this tutorial, we will wire Sortie to GitHub Issues and Kiro CLI, then watch the full cycle run without you touching it: Sortie picks up a labeled issue from GitHub, clones your repository, Kiro CLI writes and commits the code, Sortie pushes the branch and opens a pull request, and the issue moves to its review state.
 
-This builds on the [GitHub integration tutorial](/getting-started/github-integration/) and adds three pieces: Kiro CLI as the agent, workspace hooks for git, and a prompt template. The tracker stays GitHub, exactly as it was in the [Copilot CLI tutorial](/getting-started/github-copilot-end-to-end/). Only the agent changes.
+This builds on the [GitHub integration tutorial](/getting-started/github-integration/) and adds Kiro CLI as the agent, workspace hooks for git, and a prompt template. The tracker stays GitHub, exactly as it was in the [Copilot CLI tutorial](/getting-started/github-copilot-end-to-end/). Only the agent changes.
 
 If you already have a Sortie configuration for Kiro CLI that you want to update, see [how to run Kiro CLI in ACP mode](/guides/run-kiro-cli-in-acp-mode/) instead.
 
@@ -81,7 +81,7 @@ mkdir sortie-kiro-e2e && cd sortie-kiro-e2e
 
 ### Write the workflow file
 
-Create `WORKFLOW.md` with the configuration below. Replace `yourorg/yourrepo` with your repository in the three places it appears: the tracker project, the clone URL, and the pull-request target.
+Create `WORKFLOW.md` with the configuration below. Replace `yourorg/yourrepo` with your repository everywhere it appears: the tracker project, the clone URL, and the pull-request target.
 
 ```jinja {filename="WORKFLOW.md",hl_lines=["40-41"]}
 ---
@@ -198,7 +198,7 @@ With `-a`, Kiro CLI runs any tool the model picks, its shell included, with your
 
 ### Authentication and budgeting
 
-Two credentials do two jobs, and they are unrelated. `SORTIE_GITHUB_TOKEN` is the tracker token from the GitHub integration tutorial, and Sortie reads it from the shell you launch it from. The Kiro CLI login is stored on your machine, and Sortie never reads it: the `kiro-cli` process signs itself in, as it did for your `whoami` check.
+The tracker token and the agent login are unrelated. `SORTIE_GITHUB_TOKEN` is the tracker token from the GitHub integration tutorial, and Sortie reads it from the shell you launch it from. The Kiro CLI login is stored on your machine, and Sortie never reads it: the `kiro-cli` process signs itself in, as it did for your `whoami` check.
 
 Before it starts work on an issue, Sortie opens a short-lived session and sends one request through it, so a login that cannot answer stops the run early with an error in the log instead of a run that completes empty.
 
@@ -208,7 +208,7 @@ Budgeting works differently from an agent that reports tokens. Kiro CLI reports 
 
 The workspace and hooks behave as they did in the Copilot tutorial. `workspace.root` gives each issue its own clone; `after_create` clones the repository, `before_run` cuts a clean branch from `origin/main`, and `after_run` commits and pushes.
 
-The one addition here is the `gh pr create` line in `after_run`: it opens the pull request after the first push and no-ops on later turns, using the `gh` CLI you authenticated earlier, with `--fill` taking the title and body from the commit. For the hook lifecycle and the environment variables hooks receive, see the [workspace and hooks section of the Copilot tutorial](/getting-started/github-copilot-end-to-end/#workspace-and-hooks).
+The one addition here is the `gh pr create` line in `after_run`. It opens the pull request after the push, using the `gh` CLI you signed in to for the integration tutorial. On a later run the pull request already exists, so `gh` fails and `|| true` ignores it. The `--fill` flag takes the title and body from the commit. For the hook lifecycle and the environment variables hooks receive, see the [workspace and hooks section of the Copilot tutorial](/getting-started/github-copilot-end-to-end/#workspace-and-hooks).
 
 ### Prompt template
 
@@ -232,52 +232,69 @@ Start Sortie:
 sortie ./WORKFLOW.md
 ```
 
-You should see output similar to this (timestamps and IDs will differ, a few startup lines are trimmed, and the `tick completed` lines carry more fields than shown here):
+You should see output similar to this (timestamps and IDs will differ, and some lines and fields are left out):
 
 ```
-level=INFO msg="sortie starting" version=0.x.x workflow_path=/home/you/sortie-kiro-e2e/WORKFLOW.md
-level=INFO msg="http server listening" addr=127.0.0.1:7678
+level=INFO msg="sortie starting" version=1.x.x workflow_path=/home/you/sortie-kiro-e2e/WORKFLOW.md server_addr=127.0.0.1:7678
+level=INFO msg="database path resolved" db_path=/home/you/sortie-kiro-e2e/.sortie.db
 level=INFO msg="sortie started"
+level=INFO msg="http server listening" addr=127.0.0.1:7678 transport=http
+No administrator exists. Create one with this link. It works once, and the next start replaces it.
+http://127.0.0.1:7678/ui/setup#<setup-token>
 level=INFO msg="tick completed" candidates=1 dispatched=1 ... running=1 retrying=0 ...
 level=INFO msg="running hook" issue_id=7 issue_identifier=7 hook=after_create workspace=…/workspaces/7
 level=INFO msg="running hook" issue_id=7 issue_identifier=7 hook=before_run workspace=…/workspaces/7
 level=INFO msg="workspace prepared" issue_id=7 issue_identifier=7 workspace=…/workspaces/7
+level=INFO msg="agent implementation" component=clientprotocol-adapter session_id=… name=… version=…
 level=INFO msg="agent credential verified" issue_id=7 issue_identifier=7 duration_ms=…
+level=INFO msg="agent implementation" component=clientprotocol-adapter session_id=… name=… version=…
 level=INFO msg="agent session started" issue_id=7 issue_identifier=7 session_id=…
 level=INFO msg="turn started" issue_id=7 issue_identifier=7 session_id=… turn_number=1 max_turns=5
 ```
 
-Notice that no `WARN` line appears. The `agent credential verified` line is Sortie proving the Kiro CLI login answers a request, in a short-lived session of its own, before it starts the working session below it. The agent is now working. A session for this task usually finishes in a few minutes, depending on repository size and the model; the 30-minute `turn_timeout_ms` is the backstop, not the expected duration.
+The `agent credential verified` line means the Kiro CLI login answered a request, in a short-lived session before the working one. A session for this task usually finishes in a few minutes, depending on the repository and the model.
 
-When the agent finishes, you will see:
+### Create the administrator
+
+Find the `http://127.0.0.1:7678/ui/setup#` link a few lines up. It was not needed in the GitHub integration tutorial, but you will need the dashboard here to see what the run cost. This directory is new, so Sortie has no administrator for it.
+
+Open the link while the agent works. Type your name and a password of 15 to 256 characters, then select **Create administrator**. The **Account** menu at the top now shows that name. If the browser refuses the link, see [how to get the setup link](/guides/set-up-sign-in/#get-the-setup-link).
+
+### Watch the run finish
+
+Back in the terminal, wait for these lines:
 
 ```
 level=INFO msg="turn completed" issue_id=7 issue_identifier=7 session_id=… turn_number=1 max_turns=5
 level=INFO msg="agent signaled status, exiting worker" issue_id=7 issue_identifier=7 session_id=… status=needs-human-review turns_completed=1
 level=INFO msg="running hook" issue_id=7 issue_identifier=7 session_id=… hook=after_run workspace=…/workspaces/7
 level=INFO msg="worker exiting" issue_id=7 issue_identifier=7 session_id=… exit_kind=normal turns_completed=1
-level=INFO msg="handoff transition succeeded, releasing claim" issue_id=7 issue_identifier=7 session_id=… handoff_state=review ...
+level=INFO msg="handoff transition succeeded, releasing claim" issue_id=7 issue_identifier=7 session_id=… handoff_state=review target_state=review no_change_declared=false
 level=INFO msg="tick completed" candidates=0 dispatched=0 ... running=0 retrying=0 ...
 ```
 
-The `agent signaled status` line is the agent saying it is done: Sortie's first-turn prompt asks every agent to write `.sortie/status` when its work is ready for review, so Sortie ended the session after one turn. Had the agent skipped that step, you would see `issue state refreshed` and another turn, up to five.
+The `agent signaled status` line is the agent saying it is done. Sortie's first prompt asks every agent to write `.sortie/status` when its work is ready for review, so Sortie ended the session after one turn. Had the agent skipped that step, you would see `issue state refreshed` and another turn, up to five.
 
-Here is the full lifecycle, step by step:
+Here is the full lifecycle:
 
 1. Sortie polled GitHub and found issue #7 with the `backlog` label.
 2. `after_create` cloned the repository into `workspaces/7/`.
 3. `before_run` created the branch `sortie/7` from `origin/main`.
-4. Sortie verified the login in a session of its own, then launched `kiro-cli acp -a` in the workspace and opened a protocol session.
+4. Sortie verified the login, then launched `kiro-cli acp -a` in the workspace and opened a protocol session.
 5. Kiro CLI read the codebase, wrote the implementation, ran the test, and completed the turn.
 6. `after_run` committed the change, pushed `sortie/7`, and opened the pull request.
 7. Sortie removed the `backlog` label, added `review`, and left the issue open with the PR attached.
-8. The next poll found zero candidates and went idle.
+8. The next poll found nothing to do.
 
-Press **Ctrl+C** to stop Sortie.
+### Check the dashboard
+
+Switch to the dashboard tab and stay on `127.0.0.1`, the address in your link. [Overview](/reference/dashboard/#overview) is the first screen, where **Ended today** lists the issue you handed off with the ending "review". Its run on [History](/reference/dashboard/#history) shows the turn count, duration, and status, and the **Tokens** column reads "N/A" instead of a number. Hover over it and the dashboard says why: "The agent reports its spend only in credits, not in tokens. Nothing to do on your side." The run's [session view](/reference/dashboard/#session-view) shows the credits it spent on the **Agent reported** row. That is expected for Kiro CLI, as the budgeting note above explains, and it is never written as zero ([how the dashboard words figures](/reference/dashboard/#how-figures-are-written)).
+
+Press **Ctrl+C** in the terminal to stop Sortie.
 
 ### Verify the results
 
-Four things should be visible now: the code in the workspace, the branch on your remote, the issue and PR on GitHub, and the session in the dashboard.
+Now look at the workspace, your remote, and the issue and pull request on GitHub.
 
 ### Check the workspace
 
@@ -291,8 +308,8 @@ git log --oneline -5
 You should see the agent's commit at the top:
 
 ```
-a1b2c3d sortie(7): automated changes
-f4e5d6c (origin/main) Initial commit
+a1b2c3d (HEAD -> sortie/7) sortie(7): automated changes
+f4e5d6c (grafted, origin/main, origin/HEAD, main) Initial commit
 ```
 
 Check what the agent produced:
@@ -331,11 +348,9 @@ You should see one open pull request from `sortie/7` into `main`.
 
 If the label did not change, check the Sortie logs for the transition error. The usual culprit is a token without Issues write permission on the repository.
 
-### Check the dashboard
+{{% /steps %}}
 
-The dashboard is served only while Sortie runs, so start it again with `sortie ./WORKFLOW.md` and open `http://127.0.0.1:7678/` in a browser, on Sortie's default port. The address opens [Overview](/reference/dashboard/#overview), where **Ended today** lists the issue you handed off with the ending "review". Its run on [History](/reference/dashboard/#history) shows the turn count, duration, and status, and the **Tokens** column reads "N/A" instead of a number. Hover over it and the dashboard says why: "The agent reports its spend only in credits, not in tokens. Nothing to do on your side." The run's [session view](/reference/dashboard/#session-view) shows the credits it spent on the **Agent reported** row. That is expected for Kiro CLI, as the budgeting note above explains, and it is never written as zero ([how the dashboard words figures](/reference/dashboard/#how-figures-are-written)).
-
-### Troubleshooting
+## Troubleshooting
 
 **The run shows no token-usage numbers.** Kiro CLI reports its spend in credits, not tokens. The dashboard reads "not measured" for **Tokens** in the session view while a session runs, and "N/A" on **History** once the run ends, with the credits on the session view's **Agent reported** row. This is not an error. A token cap does not reach this run, so tune `agent.max_turns` and `agent.turn_timeout_ms` instead.
 
@@ -344,8 +359,6 @@ The dashboard is served only while Sortie runs, so start it again with `sortie .
 **A turn hits the turn timeout.** The turn ends at the `turn_timeout_ms` backstop, the worker reports a `turn_timeout` error, and the attempt is retried. The cause is usually a genuinely long task or a stuck turn. Check that `kiro-cli whoami` still answers promptly, and raise `turn_timeout_ms` for a long task.
 
 For the full picture of what this route delivers and where it stops, see the [Kiro CLI reference](/reference/agent-client-protocol-kiro/).
-
-{{% /steps %}}
 
 ## What we built
 

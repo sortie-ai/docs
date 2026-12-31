@@ -9,7 +9,7 @@ url: /guides/setup-pr-reactions/
 ---
 Reactions are feedback loops that act on a Sortie-created pull request after the agent's first run hands off for human review. Each reaction kind watches one signal on the PR and responds: a CI failure or a "Request changes" review dispatches a fix continuation turn, and an approved, mergeable, green PR can be merged automatically.
 
-This guide sets up the shared machinery every reaction needs (the `reactions` block, PR metadata, and a forge token), then walks through `auto_merge` in full, since it's the one kind that performs an irreversible action. For the two fix-dispatch kinds, it points you to their dedicated guides.
+This guide sets up the shared machinery every reaction needs (the `reactions` block, PR metadata, and a forge token), then walks through `auto_merge` in full, since it's the one kind that performs an irreversible action. For CI failures and review comments, it points you to their own guides.
 
 ## Prerequisites
 
@@ -27,9 +27,13 @@ Reactions are opt-in. A kind stays inactive until you give it a `provider`, and 
 | `ci_failure` | A failing CI check on the pushed branch | Dispatches a fix continuation turn with the failure context | [Configure CI feedback](/guides/configure-ci-feedback/) |
 | `review_comments` | A human "Request changes" review on the PR | Dispatches a fix continuation turn with the review comments | [Configure review feedback](/guides/configure-review-feedback/) |
 | `auto_merge` | An approved, mergeable, CI-green PR | Merges the PR directly through the SCM adapter | This guide, below |
-| `merge_completion` | A managed PR that has merged, whoever merged it | Transitions the linked tracker issue to a terminal state. The one kind that writes to the tracker | This guide, below |
+| `merge_completion` | A managed PR that has merged, whoever merged it | Moves the linked tracker issue to a terminal state | This guide, below |
+| `bot_review` | Comments from review bots | Dispatches a fix continuation turn with the bot comments | [Reference](/reference/reactions/#reactionsbot_review) |
+| `merge_conflicts` | A PR that conflicts with its base branch | Dispatches a turn that rebases and resolves the conflicts | [Reference](/reference/reactions/#reactionsmerge_conflicts) |
 
-The kinds are independent. You can enable one, two, or all of them, each with its own retry budget, escalation policy, and state. The rest of this guide covers the setup common to all kinds, then the `auto_merge` specifics.
+Labels that a person puts on a PR work through the same setup; see [Use PR label commands](/guides/use-label-commands/).
+
+The kinds are independent. Each you enable has its own retry budget, escalation policy, and state. The rest of this guide covers the setup common to all kinds, then the `auto_merge` specifics.
 
 ## Enable the reactions block
 
@@ -45,9 +49,9 @@ reactions:
     provider: github
 ```
 
-The `provider` value names a registered adapter and is the activation key. There is no separate `enabled` flag. When `reactions.review_comments` and `reactions.auto_merge` are both present, they must name the same `provider`, otherwise startup fails.
+The `provider` value names a registered adapter and is the activation key. There is no separate `enabled` flag. All active reactions that use a source-control adapter must name the same `provider`, otherwise startup fails.
 
-Every kind shares four fields:
+Every kind shares these fields:
 
 | Field | Default | Description |
 |---|---|---|
@@ -100,6 +104,7 @@ git diff --cached --quiet || {
   git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
   git push origin "sortie/${SORTIE_ISSUE_IDENTIFIER}" --force-with-lease
 
+  export GH_TOKEN="${SORTIE_GITHUB_TOKEN}"   # hooks do not inherit GH_TOKEN
   SHA=$(git rev-parse HEAD)
   PR_URL=$(gh pr create \
     --repo myorg/myrepo \
@@ -162,7 +167,7 @@ gh api -X PUT "repos/myorg/myrepo/branches/main/protection" \
 EOF
 ```
 
-With that rule in place, the review decision stays `REVIEW_REQUIRED` until a human approves, and auto-merge waits. The same rule blocks the bot account from approving its own PR, which GitHub enforces with an HTTP 405 that Sortie treats as "keep waiting."
+With that rule in place, the review decision stays `REVIEW_REQUIRED` until a human approves, and auto-merge waits. GitHub does not let the author of a PR approve it, so when the agent's token opens the PR, the approval has to come from another account.
 
 ### Choose a merge strategy and cleanup
 
@@ -267,17 +272,17 @@ Merge a managed PR and look for two things. The transition log line names the ta
 grep "merge_completion transitioned issue to terminal state" sortie.log
 ```
 
-And the latch row appears under the `merge-completion` kind:
+And a row appears under the `merge-completion` kind. The database is `.sortie.db` beside WORKFLOW.md unless `db_path` names another file, and on Linux and macOS a new one is readable only by the account that runs Sortie:
 
 ```bash
-sqlite3 sortie.db "SELECT issue_id, kind, dispatched FROM reaction_fingerprints WHERE kind='merge-completion'"
+sqlite3 .sortie.db "SELECT issue_id, kind, dispatched FROM reaction_fingerprints WHERE kind='merge-completion'"
 ```
 
 A row with `dispatched` set means that merge has already been acted on. The row stays after a successful transition, which is what stops the next tick from treating the same merge as new. For the full field table, the failure matrix, and the idempotency rules, see the [merge-completion reference](/reference/reactions/#reactionsmerge_completion).
 
 ## Answer an escalation
 
-An escalated pull request reaction stays escalated until what it escalated is resolved. Find the issues waiting on you with the `attention` command above: `reason_text` names the reaction and the pull request, and `clears_text` lists what ends it.
+An escalated pull request reaction stays escalated until what it escalated is resolved. Find the issues waiting on you in the [`attention` list](#dashboard-and-status-api): `reason_text` names the reaction and the pull request, and `clears_text` lists what ends it.
 
 Either fix the cause, or hand the issue back to Sortie:
 
@@ -290,16 +295,21 @@ A restart does not clear an escalation, so restarting Sortie is not a way to ret
 
 A pending reaction waits out its schedule, for example the `poll_interval_ms` of its kind. When the cause is known to have changed, for example CI just finished or a reviewer just posted, make the next check due now instead of waiting.
 
+The requests send an [API token](/guides/create-api-tokens/#create-a-token) from the file `sortie-token`. Listing needs the role `viewer`, and asking for a check needs `operator`, so one `operator` token covers both.
+
 1. List the pending reactions and pick the issue and `kind`:
 
    ```bash
-   curl -s http://localhost:7678/api/v1/state | jq '.pending_reactions[] | {issue_identifier, kind, next_poll_at, wait}'
+   printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+     curl --fail-with-body -sS -H @- http://127.0.0.1:7678/api/v1/state |
+     jq '.error // (.pending_reactions[] | {issue_identifier, kind, next_poll_at, wait})'
    ```
 
 2. Make its next check due now:
 
    ```bash
-   curl -X POST http://localhost:7678/api/v1/reactions/MT-653/ci/check
+   printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+     curl --fail-with-body -sS -X POST -H @- http://127.0.0.1:7678/api/v1/reactions/MT-653/ci/check
    ```
 
    The `202` response says what happened, for example `MT-653: a check of PR #931 for CI is queued for the next poll tick.`
@@ -309,6 +319,8 @@ A pending reaction waits out its schedule, for example the `poll_interval_ms` of
    ```bash
    grep "reaction check made due on request" sortie.log
    ```
+
+A token with a lower role gets `403` with `insufficient_role`. On the dashboard, an operator or an administrator can press **Check now** beside the reaction in the **Pull request** panel of the issue page instead.
 
 The check runs on the next poll tick, not inside the request, and it follows every rule of the reaction: the review debounce, the attempt limit and escalation, and the retry slot all still apply. The request starts no agent by itself. A reaction that stays pending after the check gets back the due time it had before your request, so asking never makes it wait longer. See the [HTTP API reference](/reference/http-api/#post-apiv1reactionsidentifierkindcheck-check-a-pending-reaction-now) for the response and error codes.
 
@@ -354,18 +366,22 @@ grep "auto_merge skipped: preflight failed" sortie.log
 grep "auto_merge" sortie.log | grep -i "escalat"
 ```
 
-The `auto_merge deferred:` messages name the unmet precondition (`review decision not approved`, `CI not green`, `CI pending`, `PR not mergeable`, `PR is draft`). Raise the log level to `debug` to see them.
+The `auto_merge deferred:` messages name the unmet precondition, such as `review decision not approved`, `CI not green`, `CI pending`, or `PR not mergeable`. A draft logs `auto_merge skipped: PR is draft`. Raise the log level to `debug` to see them.
 
 ### Dashboard and status API
+
+On a new installation, both show data only after you [set up sign-in](/guides/set-up-sign-in/).
 
 While Sortie watches a pull request, the status API lists the watch under `pending_reactions` in `GET /api/v1/state`, and under `pending_reactions` of `GET /api/v1/{identifier}` for one issue. Each row names the kind, the `reactions` key that configures it (`config_key`), why it waits (`wait`), when it checks next (`next_poll_at`), the attempts used against the budget (`used_attempts` and `max_attempts`), what the last check saw (`last_check`), `escalated_at` with its `escalation_trigger`, and when the watch ends unless it restarts (`watch_ends_at`). For one issue, `next_outcomes` of `GET /api/v1/{identifier}` also says in plain English what Sortie does next, for example if a check finds CI failing on the pull request before the watch ends.
 
 An issue that only waits on a reaction answers `GET /api/v1/{identifier}` with `status` `"pending_reactions"`. The dashboard shows the watch as a station on [Pipeline](/reference/dashboard/#pipeline) and as a line of the **Pull request** panel on the [issue page](/reference/dashboard/#issue-page). See the [HTTP API reference](/reference/http-api/#get-apiv1state-system-state) for the fields.
 
-An escalated reaction is also listed in `attention`, together with everything else that needs a person. To read what is waiting on you:
+An escalated reaction is also listed in `attention`, together with everything else that needs a person. To read what is waiting on you, with an [API token](/guides/create-api-tokens/#create-a-token) that has the role `viewer` or higher:
 
 ```bash
-curl -s http://localhost:7678/api/v1/state | jq '.attention[] | {issue_identifier, reason_text, why_text, clears_text}'
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl --fail-with-body -sS -H @- http://127.0.0.1:7678/api/v1/state |
+  jq '.error // (.attention[] | {issue_identifier, reason_text, why_text, clears_text})'
 ```
 
 The dashboard lists the same items under **Needs attention** on [Overview](/reference/dashboard/#attention-items).
@@ -374,14 +390,16 @@ Once a reaction has been queued to run, it also appears in the retry queue. A CI
 
 If the issue's state does not permit dispatch, `paused` reads `true` and `error` says why. The **Retry** panel of the dashboard's [issue page](/reference/dashboard/#issue-page) shows when the retry is due, what started it, and the error. See the [HTTP API reference](/reference/http-api/#get-apiv1state-system-state) for the fields.
 
-When the continuation dispatches, the issue reappears as a running session for the duration of that turn, exactly like any other dispatch. Auto-merge and post-merge closure dispatch no turn at all, so they never appear as a running session or in the retry queue; for those, read their `pending_reactions` rows, the logs, the fingerprint rows below, or the counters above.
+When the continuation dispatches, the issue reappears as a running session for the duration of that turn, exactly like any other dispatch. Auto-merge and post-merge closure dispatch no turn at all, so they never appear as a running session or in the retry queue; for those, read their `pending_reactions` rows, the logs, the fingerprint rows below, or the metrics below.
 
 A park, if the issue gets one, is listed under `parked` in the status API and shows on the dashboard as an [attention item](/reference/dashboard/#attention-items).
 
 To confirm which reactions the running process applies, read the `config` object of the status API:
 
 ```bash
-curl -s http://localhost:7678/api/v1/state | jq '.config.reactions | keys'
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl --fail-with-body -sS -H @- http://127.0.0.1:7678/api/v1/state |
+  jq '.error // (.config.reactions | keys)'
 ```
 
 ```json
@@ -392,7 +410,7 @@ A kind you added or removed in `WORKFLOW.md` after startup does not change that 
 
 ### Prometheus metrics
 
-Auto-merge outcomes are recorded by one counter, available when the HTTP server is enabled:
+Auto-merge outcomes are counted while the HTTP server is enabled. A scrape of `/metrics` needs a token once sign-in is on; see [Monitor with Prometheus](/guides/monitor-with-prometheus/).
 
 | Metric | Labels | Description |
 |---|---|---|
@@ -405,7 +423,7 @@ A healthy setup shows `result="merged"` climbing as PRs land, with `error` flat.
 Every reaction kind stores a fingerprint so it doesn't act twice on the same state across ticks or restarts. Each row is keyed by issue and kind, and what the fingerprint holds differs per kind. Inspect the merge fingerprints:
 
 ```bash
-sqlite3 sortie.db "SELECT issue_id, kind, dispatched FROM reaction_fingerprints WHERE kind='merge'"
+sqlite3 .sortie.db "SELECT issue_id, kind, dispatched FROM reaction_fingerprints WHERE kind='merge'"
 ```
 
 The merge fingerprint combines the PR head SHA and the review decision, so a new push or a change in review decision allows a fresh attempt.
@@ -422,7 +440,7 @@ If the preflight instead logged that it skipped the scope check, it could not cl
 
 **The PR merged without anyone approving it.** The repository has no branch-protection rule requiring review, so Sortie reported the review decision as `NOT_REQUIRED` and merged on CI and mergeability alone. Add a branch-protection rule requiring at least one approval (see [Require a human approval with branch protection](#require-a-human-approval-with-branch-protection)). The decision then stays `REVIEW_REQUIRED` until a human approves.
 
-**Auto-merge is deferred forever.** Raise the log level to `debug` and read the `auto_merge deferred:` messages. They name the unmet precondition: CI is still pending or red, the review decision isn't `APPROVED`, the PR is not in a mergeable state, or the PR is a draft. Resolve the named condition and the next tick proceeds.
+**Auto-merge is deferred forever.** Raise the log level to `debug` and read the `auto_merge deferred:` messages. They name the unmet precondition: CI is still pending or red, the review decision isn't `APPROVED`, or the PR is not in a mergeable state. A draft logs `auto_merge skipped: PR is draft`. Resolve the named condition and the next tick proceeds.
 
 **A PR merged but its issue never left the handoff state.** The forge reported the merge without a merge commit identifier, which is the value `merge_completion` latches on. Sortie waits 30 minutes for it to appear, retrying with backoff, then applies your configured escalation without transitioning the issue and keeps watching the PR. Find the escalation:
 
@@ -435,7 +453,7 @@ The line names the repository, the PR number, and how long Sortie waited; the wa
 An API Sortie cannot reach produces a retried error instead of this escalation, so an escalation means the forge itself answered with no merge commit. The waiting observation is visible in SQLite while it lasts, and after the escalation:
 
 ```bash
-sqlite3 sortie.db "SELECT issue_id, fingerprint, dispatched, updated_at FROM reaction_fingerprints WHERE kind='merge-completion-missing-sha'"
+sqlite3 .sortie.db "SELECT issue_id, fingerprint, dispatched, updated_at FROM reaction_fingerprints WHERE kind='merge-completion-missing-sha'"
 ```
 
 `updated_at` is when the condition was first seen, not when the escalation began, and `dispatched` set to `1` means the escalation reached the tracker. A restart does not restart the 30-minute clock, because the row outlives the process.
