@@ -34,7 +34,7 @@ The first line of the output is the link. It replaces the one before it. If your
 
 Sortie prints the link only when its standard error is a terminal. If you redirect it to a file or a pipe, run `sortie admin setup-link`.
 
-On Windows, `sortie admin` works only while Sortie is stopped, and the next start replaces the link it printed. Use the link from the start, or the [setup file](#use-the-setup-file).
+On Windows, `sortie admin` works only while Sortie is stopped, and then refuses `setup-link` on a new installation unless `SORTIE_SETUP_TOKEN` holds an unused value. Use the link from the start, or the [setup file](#use-the-setup-file).
 
 ### As a systemd service
 
@@ -191,7 +191,7 @@ server:
 Sortie then serves callers without a password or token.
 
 {{< callout type="warning" >}}
-Anyone who can reach the port can use the dashboard and act through the API with the role `operator`. That includes other accounts on the same machine. If Sortie listens beyond `127.0.0.1`, or a container publishes its port beyond your machine, it includes other people on the network.
+Anyone who can reach the port can use the dashboard and act through the API with the role `operator`. That includes other accounts on the same machine. If Sortie listens beyond `127.0.0.1`, or a container publishes its port beyond your machine, it includes other people on the network. Read [what you assert when you set this](/concepts/security/#before-sign-in-is-on).
 {{< /callout >}}
 
 A start can still print a setup link, which you can ignore. A caller without a password or token has to use an IP address, `localhost`, or a host name listed in `server.allowed_hosts` or `server.public_url`.

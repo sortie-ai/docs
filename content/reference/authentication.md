@@ -71,7 +71,7 @@ The last two take a credential in the body, so the rules under [Credentials and 
 
 ## Host names
 
-Sortie compares the `Host` header of a request with a list. The check applies to a caller without a credential whom Sortie would otherwise serve. It covers the dashboard data, the API, and `/metrics`. A caller with a valid session or token is served under any host name. A caller who gets `401` anyway gets it under any host name.
+Sortie compares the `Host` header of a request with a list. The check applies to a caller without a credential whom Sortie would otherwise serve. It covers the dashboard data, the API, and `/metrics`. A caller with a valid session or token is served under any host name. A caller who gets `401` anyway gets it under any host name. The check is there to [stop DNS rebinding](/concepts/security/#host-names-stop-dns-rebinding).
 
 | `Host` | Accepted |
 |---|---|
@@ -224,7 +224,7 @@ Each browser has a session of its own, and there is no limit on their number. Se
 
 **Use.** A link works once. Opening it does not use it up, and neither does a refused password or name. A link that was used, was replaced, or has expired gets `401` with the code `link_not_valid`. The same holds for the links of a disabled user. An invite or reset link works while sign-in is off too.
 
-**Issuing.** A new link leaves the user's password and sessions as they are. On a new database without an administrator, each start that serves the HTTP port makes a setup link. On an upgraded database, a start makes none, and [`sortie admin setup-link`](/reference/cli/#admin) issues it. Once an administrator exists, no setup link can be issued.
+**Issuing.** A new link leaves the user's password and sessions as they are. On a new database without an administrator, each start that serves the HTTP port makes a setup link. On an upgraded database, a start makes none, and [`sortie admin setup-link`](/reference/cli/#admin) issues it. On a new database, the command is refused unless Sortie serves an HTTP port or `SORTIE_SETUP_TOKEN` holds an unused value. The command reaches a running Sortie on Linux and macOS alone. Once an administrator exists, no setup link can be issued.
 
 **Chosen setup token.** [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables) replaces the random token of a setup link. A start on a new database reads it, and so does `sortie admin setup-link` on any database without an administrator. The value has 32 to 256 characters from `A-Z`, `a-z`, `0-9`, and `-._+/=`. On a new database, a restart with the same value keeps the same link until it is used. A value that was used before is replaced by a random token.
 
@@ -312,7 +312,7 @@ When `root` runs Sortie or `sortie admin` on a database that belongs to another 
 
 **Windows.** There is no socket. The directory and the lock file have the access list of the directory they are in. The setup file has a list of its own, which admits the system, the administrators of the machine, the account that runs Sortie, and the owner of the database file.
 
-**Backup.** Nothing in `.sortie/` belongs in a backup, because Sortie creates each file again when it needs it. Users, service accounts, and the hashes of passwords, tokens, links, and sessions are in the database. While Sortie runs, recent changes are in the file `<database>-wal` next to it, so a copy needs both. A restored database brings back the accounts, tokens, and sessions of the time it was copied, including a token that was revoked or a user who was disabled afterward.
+**Backup.** Nothing in `.sortie/` belongs in a backup, because Sortie creates each file again when it needs it. Users, service accounts, and the hashes of passwords, tokens, links, and sessions are in the database. While Sortie runs, recent changes are in the file `<database>-wal` next to it, so a copy needs both. A restored database brings back the accounts, tokens, and sessions of the time it was copied, including a token that was revoked or a user who was disabled afterward. Before you restore, read [what an old copy brings back and why a copy is sensitive](/concepts/persistence/#accounts-and-access).
 
 Each [workspace](/reference/agent-extensions/#sortiestatus-file-protocol) has a `.sortie/` directory too. It serves the agent and holds none of these files.
 
@@ -320,6 +320,7 @@ Each [workspace](/reference/agent-extensions/#sortiestatus-file-protocol) has a 
 
 - [Manage users](/guides/manage-users/) and [create API tokens](/guides/create-api-tokens/) for the procedures.
 - [Recover access](/guides/recover-access/) when nobody can sign in as an administrator.
+- [Security model](/concepts/security/#who-can-control-sortie) for who is trusted and where that trust comes from.
 - [Dashboard sign-in and setup](/reference/dashboard/#sign-in-and-setup) for the screens.
 - [HTTP API errors](/reference/errors/#http-api-errors) for each code and its remedy.
 - [Workflow configuration](/reference/workflow-config/#server) for the `server` keys, which take effect after a restart.

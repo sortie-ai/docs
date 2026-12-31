@@ -21,7 +21,7 @@ The commands read `./WORKFLOW.md`. To use another file, put its path after the n
 | `operator` | Everything a viewer can, and use **Acknowledge**, **Retry now**, **Check now**, and **Refresh now**. |
 | `admin` | Everything an operator can, and manage users, service accounts, and [API tokens](/guides/create-api-tokens/) with `sortie admin` or the API. |
 
-For the API requests that each role allows, see [roles](/reference/authentication/#roles).
+For the API requests that each role allows, see [roles](/reference/authentication/#roles). Before you give out `admin`, know that [an administrator can take over any account](/concepts/security/#what-sign-in-does-not-protect).
 
 ## Add a user
 
@@ -59,7 +59,7 @@ The link is the only line on standard output, so a script can capture it.
 Sortie sends no email. Put your address in front of the path, for example `https://sortie.example.com/ui/invite#<token>`, and pass it on yourself. If you set `server.public_url` in the workflow file and restart Sortie, the command prints the whole link.
 
 {{< callout type="warning" >}}
-Whoever uses the link first sets the password. Send it over a channel that only this person reads, such as a direct message, and not to a team channel.
+Whoever uses the link first sets the password. Send it over a channel that only this person reads, such as a direct message, and not to a team channel. [The link is the whole credential](/concepts/security/#what-sign-in-does-not-protect).
 {{< /callout >}}
 
 {{% /steps %}}

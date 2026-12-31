@@ -138,6 +138,8 @@ Who can open the dashboard depends on the installation. The page itself loads fo
 | New, with an administrator and sign-in turned off, without `server.trust_network` | Sees the sign-in screen. |
 | Upgraded from a release without sign-in, while sign-in is off | Opens the dashboard as an `operator`. Every host name works until `server.allowed_hosts` is set. |
 
+The reasons are under [why new and upgraded installations differ before sign-in is on](/concepts/security/#before-sign-in-is-on).
+
 {{< callout type="warning" >}}
 **A visitor served as an `operator` can read and act.** That visitor sees every issue Sortie handles, its tracker and pull request links, its run history, the agent events of every retained run, and the workflow configuration in effect, and can use every [action](#actions). Managing users and API tokens needs an administrator.
 {{< /callout >}}

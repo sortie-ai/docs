@@ -260,7 +260,7 @@ A non-empty real environment variable takes precedence over the `.env` value. An
 
 When `--env-file` is provided, the CLI resolves the path to absolute and exports it as `SORTIE_ENV_FILE` in the process environment. This makes the value available to the MCP server through the [config env block](/reference/environment/#mcp-server-environment), so the MCP server can locate the `.env` file and apply the same overrides, such as `SORTIE_TRACKER_API_KEY`. The absolute resolution is necessary because the MCP server's working directory (the per-issue workspace) differs from the orchestrator's.
 
-The file is re-read on every WORKFLOW.md reload (file change detection). If the file does not exist, loading continues without it, and Sortie records an `env_file.missing` [advisory warning](#advisory-warnings). The run log prints it once and again only after the file has existed and gone missing again; `sortie validate` reports it fresh on every run.
+The file is re-read on every WORKFLOW.md reload (file change detection). If the file does not exist, loading continues without it, and Sortie records an `env_file.missing` [advisory warning](#advisory-warnings). [`sortie admin`](#admin) refuses such a `--env-file` instead. The run log prints it once and again only after the file has existed and gone missing again; `sortie validate` reports it fresh on every run.
 
 ### `--port`
 
@@ -387,7 +387,8 @@ The pipeline checks:
 - Front matter is a YAML map (not a scalar, list, or null).
 - Integer-typed fields validated under the `config.<field>` check accept a whole-number float or a numeric string in addition to a literal integer (type coercion). A value outside the range an integer setting accepts (`-9223372036854775808` to `9223372036854775807`) is rejected as a configuration error under that check. Other coercion failures are too, except for [`hooks.timeout_ms`](/reference/workflow-config/#hooks) and [`agent.max_concurrent_agents_by_state`](/reference/workflow-config/#agent). A field inside a block the workflow leaves disabled or unconfigured is not checked this way at all.
 - A reaction's own `poll_interval_ms`, `debounce_ms`, `watch_window_ms`, or `max_continuation_turns` is checked for that same range too, under the `reactions.<kind>` check instead, with a differently worded message; see the [errors reference](/reference/errors/#startup-and-configuration-errors) for both message forms.
-- [`server`](/reference/workflow-config/#server) keys for access and HTTPS: `trust_network`, `allowed_hosts`, `public_url`, `trusted_proxies`, `allow_insecure_transport`, `metrics_anonymous`, and `tls`. A wrong value is an error under `config.server.<key>`. The certificate and key files are not opened. `server.port` and `server.host` are not checked, and a misspelled key under `server` is not reported.
+- [`server`](/reference/workflow-config/#server) keys for access and HTTPS: `trust_network`, `allowed_hosts`, `public_url`, `trusted_proxies`, `allow_insecure_transport`, `metrics_anonymous`, and `tls`. A wrong value is an error under `config.server.<key>`. The certificate and key files are not opened, and a misspelled key under `server` is not reported.
+- `server.port` and `server.host`, under `config.server.port` and `config.server.host`. The file's values are checked even if you start with `--port` or `--host`.
 - `tracker.handoff_state` is a string, is non-empty when present, and does not collide with `active_states` or `terminal_states`.
 - `tracker.no_change_state`, when present, requires `tracker.handoff_state` to be set, and must equal `handoff_state` or name a member of `terminal_states` as written.
 - `tracker.handoff_evidence` is one of `observed`, `strict`, or `off`. The check is a closed-set comparison and runs offline with no network access.
@@ -649,6 +650,7 @@ The `check` field in JSON output and the prefix in text output use these values:
 | `config.dispatch.max_consecutive_hops` | Not an integer, not greater than `0`, or smaller than the number of hops in the longest stage chain. |
 | `dispatch.stage.collision` | A rule's stage label equals, regardless of case, an active or terminal state, `tracker.handoff_state`, `tracker.in_progress_state`, `tracker.no_change_state`, a reaction's `escalation_label`, or the parking label. |
 | `agent.kind.session_resume` | An agent kind's pass-through block sets a key the adapter declares as blocking session resume across separate agent launches. |
+| `config.server.port`, `config.server.host` | `server.port` is not an integer from `0` to `65535`, or `server.host` is not an IP address. |
 | `workspace.root_writable` | Workspace root directory does not exist and cannot be created, or is not writable. |
 | `args` | Invalid command-line arguments (too many positional args). |
 
@@ -726,7 +728,7 @@ The command loads the `dispatch` section on every run, whether or not it defines
 The command does not use sign-in or a role. It reads the database file, so file permissions decide who can run it. On Linux and macOS, Sortie creates a new database file that only its own account can read. It does not change the permissions of an existing file (see [files beside the database](/reference/authentication/#files-beside-the-database)). An account that may not read the file gets this error and exit code `1`:
 
 ```
-sortie stats: open database /srv/sortie/.sortie.db: ping sqlite read-only "/srv/sortie/.sortie.db": unable to open database file (14)
+sortie stats: no permission to read /srv/sortie/.sortie.db. Run this command as the account that runs Sortie, or as root.
 ```
 
 Another account needs read access to the `-wal` and `-shm` files beside the database as well. While no process has the database open, those files are absent, and the account also needs write access to the directory. Without it, the error ends with `attempt to write a readonly database (1544)`.
@@ -1561,7 +1563,7 @@ The guides have the procedures: [set up sign-in](/guides/set-up-sign-in/), [turn
 
 | Command | Effect | Standard output |
 |---|---|---|
-| `setup-link` | Issues the link that creates the first administrator. Refused once an administrator exists. | The link |
+| `setup-link` | Issues the link that creates the first administrator. Refused once an administrator exists, and in [some states of a new database](#with-sortie-running-stopped-and-on-windows). | The link |
 | `auth on` | Turns sign-in on. Refused while no administrator exists. | `Authentication is on.` |
 | `auth off` | Turns sign-in off. Users and tokens stay. | `Authentication is off.` |
 | `user list` | Lists users, disabled ones included. | Table with `NAME`, `ROLE`, `STATE` |
@@ -1598,7 +1600,7 @@ Creating an account with the role `admin`, or giving an account that role, is re
 | `--name` | `token create` | Name of the token. Required. Tokens of one account can share a name. |
 | `--expires-at` | `token create` | When the token stops working, as an RFC 3339 time in the future, such as `2027-06-30T00:00:00Z`. Without it, the token does not expire. |
 | `--base-url` | `setup-link` | Address to put in the link, as an absolute `http` or `https` URL. A path in it is dropped. |
-| `--env-file` | All | Path to a `.env` file, as for the [main command](#--env-file). |
+| `--env-file` | All | Path to a `.env` file, as for the [main command](#--env-file), except that an empty value or a missing file is [refused](/reference/errors/#sortie-admin-and-sortie-stats). |
 | `-h`, `--help` | All | Print the admin help message and exit. |
 
 Flags go after the command and before `NAME`, `TOKEN-ID`, and the workflow path. A flag after `NAME` counts as another argument, and the command fails with `sortie admin: too many arguments`. `token create` refuses an empty `--role` or `--expires-at` instead of ignoring it.
@@ -1613,6 +1615,7 @@ A link or a token stands alone on standard output, so a script can capture it. N
 
 ```
 $ sortie admin user invite ana
+Database: /srv/sortie/.sortie.db (a running Sortie uses it)
 /ui/invite#<token>
 The link works until 2027-01-01T02:38:33Z.
 It works once, and only while Sortie serves its HTTP port.
@@ -1621,6 +1624,7 @@ This is a path alone. Put the address people use to reach Sortie in front of it,
 
 ```
 $ sortie admin token create --name scrape prometheus
+Database: /srv/sortie/.sortie.db (a running Sortie uses it)
 sortie_sa_<48 hexadecimal digits>
 The token has the ID <token ID>.
 Sortie does not show it again.
@@ -1659,11 +1663,13 @@ If it is just starting or stopping, try again. If not, stop it, run this command
 
 A command on a stopped Sortie does not create or upgrade a database. It is refused when the file does not exist, when this release has not started on it yet, and when a newer release has used it.
 
-On a new installation, the next start with an HTTP port replaces a setup link that was issued while Sortie was stopped, unless link and start use the same `SORTIE_SETUP_TOKEN`. On an installation that is older than sign-in, the link outlasts a restart.
+On a new installation, `setup-link` is refused while Sortie is stopped, unless [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables) holds an unused value. The link then works after a start that reads the same value. On an installation that is older than sign-in, a link issued while Sortie is stopped works after the start.
 
 #### Database and settings
 
 The command finds the database the way Sortie does, through [`db_path`](/reference/workflow-config/#db_path), [`SORTIE_DB_PATH`](/reference/environment/), and the directory of the workflow file. With other settings than the running Sortie, it can open a different database and report success.
+
+A command that gets as far as the database, lists included, names it on standard error, as `Database: <file> (a running Sortie uses it)` or `Database: <file> (no Sortie is running on it)`. If `--env-file` is not given and `SORTIE_ENV_FILE` names a missing file, the command prints a warning that starts with `warning: SORTIE_ENV_FILE:` and goes on.
 
 It also reads the `server` section. A wrong value of a key for access or HTTPS fails the command, whether Sortie runs or not. While Sortie is stopped, `server.host`, `server.port`, `server.tls`, and `server.public_url` give the address in a setup link, and a wrong `server.host` or `server.port` fails the command. `setup-link` then adds a note, unless `--base-url` or `server.public_url` gives the address, because `--host` or `--port` at the next start can change it. A running Sortie uses the settings it started with.
 
@@ -1677,7 +1683,7 @@ It also reads the `server` section. A wrong value of a key for access or HTTPS f
 | `setup-link`, `user invite`, `user reset` | Issues a new link, which replaces the unused one. |
 | `token create` | Issues another token. The first one keeps working. |
 
-When the connection breaks or the command is interrupted before Sortie answers, the message says whether a change is possible. After an interrupted `token create`, `token list` shows whether a token was issued.
+When the connection breaks or the command is interrupted before Sortie answers, the message says whether a change is possible. After an interrupted `user create` or `service-account create`, a repeat that says the name is taken can mean that the first try worked, so check the list. After an interrupted `token create`, `token list` shows whether a token was issued.
 
 #### Exit codes
 

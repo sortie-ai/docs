@@ -23,7 +23,7 @@ Run a `sortie admin` command on the machine that runs Sortie. It prints a single
 Run it as the account that runs Sortie, or as `root`. Another account is refused.
 
 {{< callout type="warning" >}}
-Access to the machine is what gives this right. Nobody can get back in from the browser alone, and whoever controls the host can make themselves an administrator.
+Access to the machine is what gives this right. Nobody can get back in from the browser alone, and whoever controls the host can make themselves an administrator. This is why [the command asks for no password](/concepts/security/#control-of-the-host-is-administrator-control).
 {{< /callout >}}
 
 The command needs **the same settings as the service**, so that it finds the same database. Give it:
@@ -34,7 +34,7 @@ The command needs **the same settings as the service**, so that it finds the sam
 - any variable that `db_path` in the workflow file refers to, and the same home directory if `db_path` starts with `~`
 
 {{< callout type="warning" >}}
-With wrong settings the command can open another database that exists on the machine, and report success. The links it prints then don't work. Run `sortie admin user list` first and check that you see the names you expect. On an installation with no users, compare `db_path` in the Sortie log record `database path resolved` with the database your settings name.
+With wrong settings the command can open another database that exists on the machine, and report success. The links it prints then don't work. Run `sortie admin user list` first and check that you see the names you expect. Also compare the file in its `Database:` line with `db_path` in the Sortie log record `database path resolved`.
 {{< /callout >}}
 
 Flags such as `--env-file` and `--role` go **before** the user name. The [`sortie admin` reference](/reference/cli/#admin) lists the flags of each command.
@@ -104,7 +104,7 @@ It works once, and only while Sortie serves its HTTP port.
 It replaces the setup link before it.
 ```
 
-On a new installation, don't run this command while Sortie is stopped. The next start replaces the token, so the link never works.
+On a new installation, the command is refused while Sortie is stopped, unless `SORTIE_SETUP_TOKEN` holds an unused value.
 
 On an installation that existed before sign-in, the output says `The link works until` followed by a time 24 hours ahead. A restart does not replace that link.
 
@@ -195,10 +195,12 @@ Each of these messages means that nothing changed.
 
 | The message contains | Cause and remedy |
 |---|---|
-| `there is no database at` | The settings point somewhere else. Pass the workflow file, `--env-file`, and variables of the service. A mistyped `--env-file` path gives no warning of its own. |
+| `there is no database at` | The settings point somewhere else. Pass the workflow file, `--env-file`, and variables of the service. |
+| `env file` and `does not exist` | Correct the `--env-file` path, or leave the flag out. |
+| `Sortie serves no HTTP port now` | Start Sortie on a port, then [get the link](#the-setup-link-is-lost). On Windows, use the setup file, as under [On Windows](#on-windows). |
 | `workflow file not found` | Pass the path of the workflow file. With `permission denied`, change the account. |
 | `no user is named` | Check the spelling with `sortie admin user list`. If the list is wrong too, the command opened another database. |
-| `permission denied` | Run as the account that runs Sortie, or as `root`. |
+| `no permission to read` or `permission denied` | Run as the account that runs Sortie, or as `root`. |
 | `too many arguments` | Move the flags before the user name. |
 | `another Sortie is using this database and does not answer commands` | Sortie may be starting or stopping, so try again. On Windows, stop it first. On Linux and macOS, look in its log for `host socket is unavailable`, which names the cause. To recover now, stop Sortie, run the command, and start it again. For a lost setup link, the message names the setup file. Use that file instead. |
 | `is not ready for this release of Sortie` | Start this release of Sortie once, then run the command again. |

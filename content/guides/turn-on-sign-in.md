@@ -87,7 +87,7 @@ mkdir backup-1.33.0
 cp -p .sortie.db* backup-1.33.0/
 ```
 
-Run this as the account that runs Sortie, or with `sudo`. If your database has another name, use that name in place of `.sortie.db`. In a container, the database has to be on a volume, or the new container starts with an empty one.
+Run this as the account that runs Sortie, or with `sudo`. If your database has another name, use that name in place of `.sortie.db`. In a container, the database has to be on a volume, or the new container starts with an empty one. The copy holds your run history, including text the agents wrote, so give it [the protection a sensitive file needs](/concepts/persistence/#accounts-and-access).
 
 ### Upgrade and start Sortie
 
@@ -240,7 +240,9 @@ Authentication is on.
 
 ## Give each Sortie its own database
 
-One running Sortie uses a database at a time. A second one waits a few seconds, then exits with status `1` and says who holds the database:
+One running Sortie uses a database at a time. A second one waits a few seconds, then exits with status `1` and says who holds the database. Two processes on one database [would dispatch the same issue](/concepts/persistence/#one-sortie-per-database).
+
+The message looks like this:
 
 ```text
 Another project is using this database, so this one did not start.

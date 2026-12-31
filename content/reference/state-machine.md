@@ -413,7 +413,7 @@ A terminal state, or one that is neither active nor terminal, also resets the ho
 
 ## One Sortie per database
 
-One running Sortie uses a database at a time, a [`sortie --once`](/reference/cli/#--once) run included. Before it opens the database, Sortie takes an exclusive lock on a lock file, and it holds the lock until it has closed the database at exit. No setting turns the lock off.
+One running Sortie uses a database at a time, a [`sortie --once`](/reference/cli/#--once) run included. Before it opens the database, Sortie takes an exclusive lock on a lock file, and it holds the lock until it has closed the database at exit. No setting turns the lock off. The reason is [what two processes on one database would do to each other](/concepts/persistence/#one-sortie-per-database).
 
 The lock file is `.sortie/<database file name>.lock` in the directory that holds the database, so `.sortie/.sortie.db.lock` for the default name. Symbolic links to the database are resolved first, so a link and its target share one lock. While Sortie runs, the file names its project, workflow file, process ID, and host.
 

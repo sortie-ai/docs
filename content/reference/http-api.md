@@ -1165,7 +1165,7 @@ When a session fails to start and its agent reported no `startup_failed` event, 
 | While | Where the events live | Limit |
 |---|---|---|
 | The run is running | Memory | The newest 1,000 events, within 256 KiB. The oldest are dropped first, which raises `first_seq`. |
-| The run has ended | The database, written once with the run's run history record | At least 365 days after the run completed, and 2 GiB across all runs. |
+| The run has ended | The database, written once with the run's run history record | All runs together keep at most 2 GiB, and the oldest go first, whatever their age. Writing later runs also removes the events of runs that completed more than 365 days ago. |
 
 Sortie prunes stored events only when it writes a later run's events. Each write first removes the events of at most four runs that completed more than 365 days before the run being written, then removes whole runs, oldest first, until the stored events of every run fit in 2 GiB. It never removes the run it is writing. Events older than 365 days can therefore stay until later writes reach them. For what this means for the size of the database file, see [what Sortie persists](/concepts/persistence/#what-sortie-persists-and-why).
 

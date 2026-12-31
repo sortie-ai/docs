@@ -105,7 +105,7 @@ server {
 ```
 
 {{< callout type="warning" >}}
-Do not leave out the `Host` line. Without it, nginx sends `127.0.0.1:7678` as the host. Sortie then takes every request for a local one, so sign-in works, nothing is logged, and the protection against plain HTTP is gone.
+Do not leave out the `Host` line. Without it, nginx sends `127.0.0.1:7678` as the host. Sortie then takes every request for a local one, so sign-in works, nothing is logged, and the protection against plain HTTP is gone. See [why Sortie relies on this header](/concepts/security/#passwords-and-tokens-need-https).
 {{< /callout >}}
 
 Use `$http_host`, not `$host`. `$host` drops the port, and on a port other than 443 some browsers then get `cross_origin_request_rejected` for every action.
@@ -411,3 +411,5 @@ Then check the configuration and the accounts:
 - Each person has [their own account](/guides/manage-users/), and each script has [its own token](/guides/create-api-tokens/).
 - A password or token that was sent over plain HTTP before is replaced. For a token, see [how to replace it](/guides/create-api-tokens/#if-a-token-leaks).
 - Someone is told when the certificate nears its end. With HTTPS from Sortie, the log says `TLS certificate expires soon`.
+
+These checks do not cover [what stays open when sign-in is on](/concepts/security/#what-sign-in-does-not-protect), such as code that runs under Sortie's account.

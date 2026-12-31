@@ -31,12 +31,17 @@ The key insight: the state that decides whether work happens again lives in SQLi
 
 ## What happens to in-flight sessions
 
-When Sortie stops (whether from `Ctrl+C`, a termination signal, or a crash), any running agent processes receive a graceful shutdown signal, then are force-terminated once [`agent.stop_grace_ms`](/reference/workflow-config/#agent) elapses, five seconds by default. Collecting each agent's output and draining the workers outlasts that period by a fixed margin, so budget the stop timeout you give Sortie against the whole [shutdown sequence](/reference/cli/#signals) rather than against the grace period alone. The issues those agents were working on are left in a recoverable state:
+How Sortie ended decides what happens to its agent processes.
+
+**A stop.** On `Ctrl+C` or a termination signal, running agent processes receive a graceful shutdown signal, then are force-terminated once [`agent.stop_grace_ms`](/reference/workflow-config/#agent) elapses, five seconds by default. Collecting each agent's output and draining the workers outlasts that period by a fixed margin, so budget the stop timeout you give Sortie against the whole [shutdown sequence](/reference/cli/#signals) rather than against the grace period alone. Each interrupted run is recorded in run history with the status `cancelled`. The dashboard shows it as Cancelled. That status belongs to the one run that was stopped, not to the issue.
+
+**A crash or `kill -9`.** Sortie gets no chance to stop its agents or to record their runs, so run history has no entry for them. On Linux and macOS, an agent process on Sortie's machine can keep running and working in its workspace. The next start does not stop it, and can dispatch a second agent for the same issue into the same workspace. Before you start Sortie by hand, look for leftover agent processes with `ps` and end them. A systemd service with the default `KillMode` ends them when Sortie dies, and so does a container that stops with Sortie. On Windows, agent processes end with Sortie.
+
+In both cases, the issues those agents were working on are left in a recoverable state:
 
 - Their tracker status hasn't changed (still "In Progress" or whatever your active state is)
-- Their workspace directories remain on disk, untouched
-- A run stopped mid-work leaves no pending retry entry in SQLite. An issue whose retry was already queued when Sortie stopped keeps that entry
-- Their interrupted run is recorded in run history with the status `cancelled`. The dashboard shows it as Cancelled. That status belongs to the one run that was stopped, not to the issue
+- Their workspace directories remain on disk
+- A run interrupted mid-work leaves no pending retry entry in SQLite. An issue whose retry was already queued when Sortie ended keeps that entry
 
 Here's what the startup sequence does to pick them back up:
 
@@ -47,11 +52,11 @@ Here's what the startup sequence does to pick them back up:
 5. The `before_run` hook runs in the existing workspace (for example, `git pull` to bring the workspace up to date).
 6. The agent starts in that workspace with all previous work preserved on disk.
 
-The agent's conversation does not survive. A run that was stopped mid-work leaves no retry entry, so its issue is dispatched as a fresh attempt: a new agent session that receives the prompt again and knows only what the previous session wrote to the workspace. Only a continuation that was already queued when Sortie stopped resumes its earlier session.
+The agent's conversation does not survive. A run that was interrupted mid-work leaves no retry entry, so its issue is dispatched as a fresh attempt: a new agent session that receives the prompt again and knows only what the previous session wrote to the workspace. Only a continuation that was already queued when Sortie ended resumes its earlier session.
 
 No special configuration is needed for this to work. It's the default behavior.
 
-The workspace contains whatever files the agent wrote before the process stopped, unless a hook removes them. A `before_run` hook that runs `git reset --hard` discards every uncommitted change the previous session made.
+The workspace contains whatever files the agent wrote before it ended, unless a hook removes them. A `before_run` hook that runs `git reset --hard` discards every uncommitted change the previous session made.
 
 ## What happens to handoff-stage PRs
 

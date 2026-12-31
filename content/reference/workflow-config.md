@@ -1895,7 +1895,7 @@ It does not change the listen address and does not turn HTTPS on.
 
 Each entry is an IP address or a CIDR range, such as `10.42.0.0/16`. When a request comes from a listed address, Sortie believes its `X-Forwarded-Proto` and `Forwarded` headers about whether the client used HTTPS. It ignores these headers from any other address. A listed address gets no role and no access.
 
-A host name, a port, and an IPv6 zone are refused. In a range, the bits after the prefix are dropped, so `10.42.1.7/16` equals `10.42.0.0/16`. YAML requires quotes around an IPv6 entry in a bracketed list, as in `["::1"]`.
+A host name, a port, and an IPv6 zone are refused. An IPv4 range in IPv4-mapped form, such as `::ffff:10.42.0.0/112`, counts as the IPv4 range. In a range, the bits after the prefix are dropped, so `10.42.1.7/16` equals `10.42.0.0/16`. YAML requires quotes around an IPv6 entry in a bracketed list, as in `["::1"]`.
 
 #### `tls`
 
@@ -1946,14 +1946,13 @@ The key, the list index, and the type in a message follow the value that was ref
 
 #### What `sortie validate` checks
 
-[`sortie validate`](/reference/cli/#validate) reports the refused values in the table as errors, apart from those of `port` and `host`. It also warns about a `$VAR` reference to a variable that is unset or empty. It does not report:
+[`sortie validate`](/reference/cli/#validate) reports the refused values in the table as errors, under `config.server.<key>`. It checks `port` and `host` in the file even if you start with `--port` or `--host`. It also warns about a `$VAR` reference to a variable that is unset or empty. It does not report:
 
 - A misspelled key, such as `trust_netwrok` in `server` or `cert_fil` in `server.tls`. The start ignores such a key without a log message.
-- A wrong value of `port` or `host`. The start and `--dry-run` refuse it.
 - A `server` section that is not a map. The start then uses the defaults.
 - A certificate or key file that is missing, unreadable, or does not match. The command does not open these files.
 
-A reload applies the same checks. A value that `sortie validate` reports as an error rejects the whole reload, and the previous configuration stays active. A wrong `port` or `host` does not, and stops the next start.
+A reload applies the same checks, apart from those of `port` and `host`. A value that fails one rejects the whole reload, and the previous configuration stays active. A wrong `port` or `host` does not reject a reload, and stops the next start unless `--port` or `--host` replaces it.
 
 ### `logging`
 

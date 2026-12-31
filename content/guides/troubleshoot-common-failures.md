@@ -628,11 +628,9 @@ The administrator is kept in the database. Each new container starts with an emp
 
 Both commands find the database through the workflow file and environment you give them. Start by comparing the path in their message with `db_path` in the `database path resolved` line of the Sortie log.
 
-- **Wrong database.** `sortie admin` says `there is no database at` a path when your workflow file or `SORTIE_DB_PATH` differs from the service's. Pass the same ones.
-- **Wrong account.** `sortie admin` says `no permission to open the database` or `no permission to reach the running Sortie`. Run it on the machine that runs Sortie, as that account or as `root`; see [who can run `sortie admin`](/guides/recover-access/#who-can-run-sortie-admin).
+- **Wrong database.** Both commands say `there is no database at` a path when your workflow file or `SORTIE_DB_PATH` differs from the service's. Pass the same ones.
+- **Wrong account.** Both commands say `no permission to read` a file, and `sortie admin` can also say `no permission to reach the running Sortie`. Run it on the machine that runs Sortie, as that account or as `root`; see [who can run `sortie admin`](/guides/recover-access/#who-can-run-sortie-admin).
 - **Sortie does not answer.** `another Sortie is using this database and does not answer commands` is what you get on Windows while Sortie runs, so stop it first. On Linux and macOS, Sortie may still be starting or stopping.
-
-`sortie stats` reports `unable to open database file (14)` both for a path with no database and for an account that cannot read the file. Check the path first, then run it as the account that runs Sortie.
 
 For what to do about the other refusals of `sortie admin`, see [the command is refused](/guides/recover-access/#the-command-is-refused).
 

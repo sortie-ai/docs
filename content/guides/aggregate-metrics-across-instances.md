@@ -209,7 +209,7 @@ sortie stats --format json --since 24h /srv/frontend/WORKFLOW.md > report.json &
 
 Do not pipe one command into the other. If `sortie stats` failed, the pipe would post an empty body.
 
-On Linux and macOS, a new database is readable only by the account that runs Sortie and by root. Another account gets `unable to open database file`. A database created by version 1.33.0 or earlier keeps its file mode, which often lets other accounts read it while Sortie runs. When Sortie is stopped, `sortie stats` can fail for them.
+On Linux and macOS, a new database is readable only by the account that runs Sortie and by root. Another account gets `no permission to read` the file. A database created by version 1.33.0 or earlier keeps its file mode, which often lets other accounts read it while Sortie runs. When Sortie is stopped, `sortie stats` can fail for them.
 
 For several instances on one machine, run the command once for each workflow file, as the account of that instance. If an instance gets its database path from `SORTIE_DB_PATH`, set the same value for its command only. If the variable is set for all of them, every report comes from the same database.
 

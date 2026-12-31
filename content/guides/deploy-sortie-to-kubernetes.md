@@ -145,7 +145,7 @@ spec:
       storage: 5Gi
 ```
 
-The database needs up to about 4Gi: it keeps each finished run's agent events for at least 365 days, capped at 2 GiB of events across all runs, and SQLite does not shrink the file when old events are pruned. See [what Sortie persists](/concepts/persistence/#what-sortie-persists-and-why). The workspace root (where agents clone repos) lives inside this volume too, so increase the size if your repositories are large or you run many concurrent agents.
+The database needs up to about 4Gi. It keeps the agent events of finished runs for 365 days or longer, but removes the oldest runs' events sooner when the events of all runs pass 2 GiB. SQLite does not shrink the file when old events are pruned. See [what Sortie persists](/concepts/persistence/#what-sortie-persists-and-why). The workspace root (where agents clone repos) lives inside this volume too, so increase the size if your repositories are large or you run many concurrent agents.
 
 If your cluster has multiple storage classes, specify one explicitly:
 

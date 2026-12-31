@@ -104,7 +104,7 @@ The [`sortie validate`](/reference/cli/#validate) subcommand runs the checks nam
 
 ### Server settings
 
-Accepted values of each key are in [`server`](/reference/workflow-config/#server). A reload that fails a check named here keeps the previous configuration and logs `workflow reload rejected by validation`.
+Accepted values of each key are in [`server`](/reference/workflow-config/#server). A reload that fails a check named here, other than `config.server.port` and `config.server.host`, keeps the previous configuration and logs `workflow reload rejected by validation`.
 
 | Check | Log output | Action |
 |---|---|---|
@@ -117,8 +117,8 @@ Accepted values of each key are in [`server`](/reference/workflow-config/#server
 | `config.server.tls` | `config: server.tls: expected map, got <type>` | Write `tls` as a map with `cert_file` and `key_file`. |
 | `config.server.tls.cert_file`, `config.server.tls.key_file` | `config: server.tls.cert_file: must be set together with server.tls.key_file` / `config: server.tls.key_file: must be set together with server.tls.cert_file` | Add the key that the message names first, or remove both. |
 | `config.server.tls.cert_file`, `config.server.tls.key_file` | `config: server.tls.<key>: expected string, got <type>` / `config: server.tls.<key>: expected a file path, got an empty string` | Write the path as a string. An unset environment variable in the value also reads as an empty string. |
-| none (`sortie validate` reports nothing) | `server port configuration error` with `error="invalid server.port value <n>: must be between 0 and 65535"`, `error="invalid server.port value: unsupported type <type>, must be an integer"`, or `error="invalid --port value <n>: must be between 0 and 65535"` | Set the port to an integer from `0` to `65535`, without quotes. `0` turns the HTTP server off. |
-| none (`sortie validate` reports nothing) | `server host configuration error` with `error="invalid server.host value \"<value>\": not a valid IP address"`, `error="invalid server.host value: unsupported type <type>, must be a string"`, or `error="invalid --host value \"<value>\": not a valid IP address"` | Set the address to an IP address such as `127.0.0.1` or `0.0.0.0`. A name is refused, `localhost` included. |
+| `config.server.port` | `server port configuration error` with `error="invalid server.port value <n>: must be between 0 and 65535"`, `error="invalid server.port value: unsupported type <type>, must be an integer"`, or `error="invalid --port value <n>: must be between 0 and 65535"` | Set the port to an integer from `0` to `65535`, without quotes. `0` turns the HTTP server off. |
+| `config.server.host` | `server host configuration error` with `error="invalid server.host value \"<value>\": not a valid IP address"`, `error="invalid server.host value: unsupported type <type>, must be a string"`, or `error="invalid --host value \"<value>\": not a valid IP address"` | Set the address to an IP address such as `127.0.0.1` or `0.0.0.0`. A name is refused, `localhost` included. |
 | none (`sortie validate` reports nothing) | `http server listen failed` with `addr` and `error`, for example `error="listen tcp 127.0.0.1:7678: bind: address already in use"` | Free the port or set another with `server.port` or `--port`. This stops the start when the port is set explicitly. On the default port, Sortie logs `http server listen failed; running without HTTP server` and runs without the dashboard and the API. |
 
 ### TLS certificate files
@@ -157,6 +157,18 @@ See [a second Sortie won't start](/guides/troubleshoot-common-failures/#a-second
 | `failed to prepare setup` with `error="SORTIE_SETUP_TOKEN needs 32 to 256 characters from A-Z, a-z, 0-9, and -._+/="` | The variable holds a malformed setup token. The check runs on a new installation that serves an HTTP port and has no administrator. | Set [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables) to a value of that form, for example the output of `openssl rand -hex 32`, or unset it. |
 | `failed to prepare setup` with an `error` that starts with `start setup:` | The setup token could not be saved in the database. | Fix the cause in `error`, such as a full disk or another program that holds the database, then start again. |
 | `failed to read authentication state` or `failed to open database for authentication`, with `error` | Sortie cannot tell whether sign-in is on, so it does not start. | Fix the cause in `error`. If the file is damaged, restore a copy of the database. |
+
+### `sortie admin` and `sortie stats`
+
+These messages follow `sortie admin: ` or `sortie stats: `, and the command exits with status `1`. A `sortie admin` message about the database also says `so nothing changed`.
+
+| Message contains | Meaning | Action |
+|---|---|---|
+| `env file "<path>" does not exist, so nothing changed.` | `sortie admin` got an `--env-file` that is empty or names a missing file. | Correct the path, or leave the flag out. |
+| `there is no database at <file>` | The settings lead to a path without a database. | Give the command the settings of the running Sortie. If Sortie has not started yet, start it once. |
+| `no permission to read <file>` | The account cannot read the database or, on Linux and macOS, its `-wal` or `-shm` file. | Run the command as the account that runs Sortie, or as `root`. |
+| `SQLite has to create a file beside the database to read it, and this account may not` | The account cannot write to the directory of the database. | Run the command as the account that runs Sortie. |
+| `The account may have been created or may still be created` | `user create` or `service-account create` got no answer. | Repeat it. If the name is taken, the first try may have worked, so check with `sortie admin user list` or `sortie admin service-account list`. |
 
 ---
 
@@ -439,7 +451,7 @@ Messages of `authentication_required`:
 | `setup_required` | `409` | `No administrator exists.` Sign-in cannot be turned on, and no account can be given the `admin` role, before setup. | Open the link that `sortie admin setup-link` prints. |
 | `setup_complete` | `409` | `An administrator exists.` A setup link is no longer available. | Run `sortie admin user reset NAME` for a person who cannot sign in. When only a service account is an administrator, see [how to recover access](/guides/recover-access/#only-a-service-account-is-an-administrator). |
 | `invalid_setup_token` | `400` | `SORTIE_SETUP_TOKEN` in the environment of the command is malformed. | Set 32 to 256 characters from `A-Z`, `a-z`, `0-9`, and `-._+/=`, or unset the variable. |
-| `no_link_address` | `409` | `Sortie serves no HTTP port, so nobody could open the link.` | Start Sortie on a free port with `server.port` or `--port`, then run the command again. |
+| `no_link_address` | `409` | `Sortie serves no HTTP port now, so nobody could open the link.` | Start Sortie on a free port, with `server.port` or `--port` if the default one is taken. On a new database, that start makes a new link. It prints the link in a terminal, and its log names the file that holds the token unless the log level is `warn` or `error`. On Linux and macOS you can also run the command again while Sortie serves the port. |
 
 For full endpoint documentation, request/response shapes, and curl examples, see [HTTP API reference](/reference/http-api/).
 

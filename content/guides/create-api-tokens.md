@@ -21,7 +21,7 @@ The commands read `./WORKFLOW.md`. To use another file, put its path at the end.
 | Triggers work, such as a CI job that calls `POST /api/v1/refresh` | `operator` |
 | Manages users, service accounts, and tokens | `admin` |
 
-Use `viewer` for everything that only reads. If that token gets out, its holder can read what Sortie shows but can't change anything.
+Use `viewer` for everything that only reads. If that token gets out, its holder can read what Sortie shows but can't change anything. An `admin` token needs far more care, because [an administrator controls every account](/concepts/security/#what-sign-in-does-not-protect).
 
 Create one service account per program. In Sortie's log, a served request names the account and not the token, so a shared account hides which program sent a request. Give one account several tokens when the same program runs in several places, or while you replace a token.
 
