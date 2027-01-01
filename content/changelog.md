@@ -11,6 +11,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [1.34.0] - 2027-01-01 { #1.34.0 }
 
+People and scripts can now sign in to Sortie 1.34.0 with their own accounts and API tokens, and fewer issues start again after the agent has stopped making progress.
+
+Each person signs in with a user name and a password as a viewer, an operator, or an administrator. On a new installation, a one-time setup code creates the first administrator. The new `sortie admin` command manages users, turns sign-in on or off, and restores access when an administrator is locked out. Scripts, CI jobs, and monitoring tools get their own API tokens, which an administrator can limit to a role and revoke at any time. Sortie warns at start and in the dashboard when other computers can use it without signing in.
+
+An issue is now parked, which means set aside until a person acts, when the agent refuses it, asks for input, or stops for an unclear reason. The same happens when the agent reaches a context or output limit that Sortie recognizes. Before, these issues ran again and spent quota. On Jira and other trackers that show recent changes with a delay, a parked issue no longer starts again by itself. When the agent cannot start, for example because it is not installed, Sortie tries less and less often and continues by itself once you fix the problem.
+
+Pull request follow-up misses less work. On GitLab and GitHub, review replies written after the commented line changed now reach the agent. After a run for failing checks, review comments, or a merge conflict, Sortie keeps watching the pull request, and a fix cut off by a stop or restart starts again. Sortie no longer starts an extra run for a problem the agent has just fixed. With `reactions.ci_failure.hold_handoff`, Sortie waits for the checks to finish before it passes the issue to a person.
+
+Before you upgrade, check three things. A workflow that names the `copilot-cli` or `opencode` agent kind now fails at start. Switch to `agent-client-protocol` and set its options again, because the old settings, tool permissions included, do not carry over. Existing installations stay open until you turn sign-in on, but a container that does not keep its database counts as new at every start and then requires an administrator account. Keep the database, or set `server.trust_network: true`. Sortie no longer starts on a database that another running copy uses, so give each project its own database.
+
 ### Added
 
 - People can now sign in to Sortie with a user name and a password, as a viewer, an operator, or an administrator. ([#1757](https://github.com/sortie-ai/sortie/issues/1757))
