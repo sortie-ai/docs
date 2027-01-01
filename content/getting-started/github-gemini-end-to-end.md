@@ -1,5 +1,5 @@
 ---
-title: "Run the Full Cycle with Gemini CLI"
+title: "Run Gemini CLI on GitHub Issues, End to End"
 linkTitle: "GitHub + Gemini CLI End-to-End"
 description: "Tutorial: connect Sortie to GitHub Issues and Gemini CLI over the Agent Client Protocol, clone a repo, let the agent write code, push to a branch, and watch the issue move to review."
 author: Sortie AI
@@ -73,7 +73,7 @@ mkdir sortie-gemini-e2e && cd sortie-gemini-e2e
 
 Create `WORKFLOW.md` with the configuration below. Replace `yourorg/yourrepo` in both places it appears: the tracker project and the clone URL.
 
-```jinja {filename="WORKFLOW.md",hl_lines=["33-34",37]}
+```jinja {filename="WORKFLOW.md",hl_lines=["38-39",42]}
 ---
 tracker:
   kind: github
@@ -94,10 +94,15 @@ workspace:
 
 hooks:
   after_create: |
-    git clone --depth 1 git@github.com:yourorg/yourrepo.git .
+    git clone --depth 1 --no-single-branch git@github.com:yourorg/yourrepo.git .
   before_run: |
-    git fetch origin main
-    git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+    set -e
+    git fetch origin
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
+    fi
   after_run: |
     git add -A
     git diff --cached --quiet || \
@@ -188,11 +193,11 @@ The limits that bound this run sit in the file either way: `max_turns: 3` caps t
 
 ### Workspace and hooks
 
-The hooks are the Copilot walkthrough's, unchanged: `after_create` clones the repository, `before_run` cuts a `sortie/<issue>` branch from `origin/main`, and `after_run` commits what the agent left and pushes the branch. Nothing in this file opens a pull request. The [workspace and hooks section of the Copilot walkthrough](/getting-started/github-copilot-end-to-end/#workspace-and-hooks) covers the hook lifecycle and the variables hooks receive.
+The hooks are the Copilot walkthrough's, unchanged: `after_create` clones the repository, `before_run` switches to the `sortie/<issue>` branch, creating it from `origin/main` on the first run, and `after_run` commits what the agent left and pushes the branch. Nothing in this file opens a pull request. The workspace hooks guide covers [when each hook fires](/guides/setup-workspace-hooks/#understand-when-each-hook-fires) and [the environment variables hooks receive](/guides/setup-workspace-hooks/#use-hook-environment-variables).
 
 ### Prompt template
 
-The body after the closing `---` is the Copilot walkthrough's template, unchanged and with nothing specific to Gemini. Its [prompt template section](/getting-started/github-copilot-end-to-end/#prompt-template) explains how it renders.
+The body after the closing `---` is the Copilot walkthrough's template, unchanged and with nothing specific to Gemini. The prompt template guide explains [how the first run, continuation, and retry branches render](/guides/write-prompt-template/#branch-on-first-run-continuation-and-retry).
 
 ### Validate the configuration
 
@@ -212,41 +217,52 @@ Start Sortie:
 sortie ./WORKFLOW.md
 ```
 
-You should see output similar to this (timestamps and IDs will differ, a few startup lines are trimmed, and the `tick completed` lines carry more fields than shown):
+You should see output similar to this (timestamps and IDs will differ, and some lines and fields are left out):
 
 ```
-level=INFO msg="sortie starting" version=0.x.x workflow_path=/home/you/sortie-gemini-e2e/WORKFLOW.md server_addr=127.0.0.1:7678
+level=INFO msg="sortie starting" version=1.x.x workflow_path=/home/you/sortie-gemini-e2e/WORKFLOW.md server_addr=127.0.0.1:7678
+level=INFO msg="database path resolved" db_path=/home/you/sortie-gemini-e2e/.sortie.db
 level=INFO msg="sortie started"
-level=INFO msg="http server listening" addr=127.0.0.1:7678
+level=INFO msg="http server listening" addr=127.0.0.1:7678 transport=http
+No administrator exists. Create one with this link. It works once, and the next start replaces it.
+http://127.0.0.1:7678/ui/setup#<setup-token>
 level=INFO msg="tick completed" candidates=1 dispatched=1 ... running=1 retrying=0 ...
 level=INFO msg="running hook" issue_id=8 issue_identifier=8 hook=after_create workspace=…/workspaces/8
 level=INFO msg="running hook" issue_id=8 issue_identifier=8 hook=before_run workspace=…/workspaces/8
 level=INFO msg="workspace prepared" issue_id=8 issue_identifier=8 workspace=…/workspaces/8
 level=INFO msg="agent implementation" component=clientprotocol-adapter session_id=… name=gemini-cli version=0.x.x
 level=INFO msg="agent credential verified" issue_id=8 issue_identifier=8 duration_ms=…
-level=INFO msg="agent session started" issue_id=8 issue_identifier=8 session_id=dae20664-…
-level=INFO msg="agent implementation" component=clientprotocol-adapter session_id=dae20664-… name=gemini-cli version=0.x.x
-level=INFO msg="turn started" issue_id=8 issue_identifier=8 session_id=dae20664-… turn_number=1 max_turns=3
+level=INFO msg="agent implementation" component=clientprotocol-adapter session_id=… name=gemini-cli version=0.x.x
+level=INFO msg="agent session started" issue_id=8 issue_identifier=8 session_id=…
+level=INFO msg="turn started" issue_id=8 issue_identifier=8 session_id=… turn_number=1 max_turns=3
 ```
 
-Notice the `agent implementation` line: it names the runtime and version that answered Sortie's protocol handshake, logged once per session. It appears twice here: once for the credential-verification session, before `agent credential verified`, and again for the working session that follows it.
+The `agent implementation` line names the runtime and version that answered Sortie's protocol handshake. It appears once for the credential check and again for the working session.
 
-This task took one to two minutes in our runs. A larger repository takes longer; the 30-minute `turn_timeout_ms` is the backstop, not the expected duration.
+This task took one to two minutes in our runs. A larger repository takes longer.
 
-When Gemini finishes, you will see:
+### Create the administrator
+
+Sortie printed a setup link under `No administrator exists`. The integration tutorial did not need it, but this time you will look at the dashboard. Click or copy the link, choose a name and a password of 15 to 256 characters, and select **Create administrator**.
+
+You are now on the dashboard, signed in. Do this without stopping Sortie, because the next start replaces an unused link. No link, or a refused one? See [how to get the setup link](/guides/set-up-sign-in/#get-the-setup-link).
+
+### Watch the run finish
+
+When Gemini finishes, the terminal shows:
 
 ```
-level=INFO msg="turn completed" issue_id=8 issue_identifier=8 session_id=dae20664-… turn_number=1 max_turns=3
-level=INFO msg="agent signaled status, exiting worker" issue_id=8 issue_identifier=8 session_id=dae20664-… status=needs-human-review turns_completed=1
-level=INFO msg="running hook" issue_id=8 issue_identifier=8 session_id=dae20664-… hook=after_run workspace=…/workspaces/8
-level=INFO msg="worker exiting" issue_id=8 issue_identifier=8 session_id=dae20664-… exit_kind=normal turns_completed=1
-level=INFO msg="handoff transition succeeded, releasing claim" issue_id=8 issue_identifier=8 session_id=dae20664-… handoff_state=review target_state=review no_change_declared=false
+level=INFO msg="turn completed" issue_id=8 issue_identifier=8 session_id=… turn_number=1 max_turns=3
+level=INFO msg="agent signaled status, exiting worker" issue_id=8 issue_identifier=8 session_id=… status=needs-human-review turns_completed=1
+level=INFO msg="running hook" issue_id=8 issue_identifier=8 session_id=… hook=after_run workspace=…/workspaces/8
+level=INFO msg="worker exiting" issue_id=8 issue_identifier=8 session_id=… exit_kind=normal turns_completed=1
+level=INFO msg="handoff transition succeeded, releasing claim" issue_id=8 issue_identifier=8 session_id=… handoff_state=review target_state=review no_change_declared=false
 level=INFO msg="tick completed" candidates=0 dispatched=0 ... running=0 retrying=0 ...
 ```
 
-The `agent signaled status` line is Gemini saying it is done: Sortie's first-turn prompt asks every agent to write `.sortie/status` once its work is ready for review, so Sortie ended the session after one turn. Had Gemini skipped that step, you would see `issue state refreshed` and another turn, up to three. No line marks the Gemini process ending; Sortie stops it after the last turn, silently at the default log level.
+The `agent signaled status` line is Gemini saying it is done. Sortie's first prompt asks every agent to write `.sortie/status` once its work is ready for review, so Sortie ended the session after one turn. Had Gemini skipped that step, you would see `issue state refreshed` and another turn, up to three.
 
-Here is the full lifecycle, step by step:
+Here is the full lifecycle:
 
 1. Sortie polled GitHub and found issue #8 with the `backlog` label.
 2. `after_create` cloned the repository into `workspaces/8/`.
@@ -255,13 +271,23 @@ Here is the full lifecycle, step by step:
 5. Gemini wrote the endpoint and its test, ran its checks, and signaled that the work was ready.
 6. Sortie stopped Gemini, and `after_run` committed the change and pushed `sortie/8`.
 7. Sortie removed the `backlog` label and added `review`, leaving the issue open for a human.
-8. The next poll found zero candidates and went idle.
+8. The next poll found nothing to do.
 
-Press **Ctrl+C** to stop Sortie.
+### Check the dashboard
+
+Go back to the dashboard tab, at the `127.0.0.1` address from the link. [Overview](/reference/dashboard/#overview) lists issue `8` under **Ended today** with the ending "review". On [History](/reference/dashboard/#history), its run reads `Succeeded` with `1` in the **Turns** column.
+
+The **Tokens** column carries this run's tokens. With the model left to Gemini's `auto` selector, the figure is a lower bound: the column shows it cut down, never rounded up, with a dotted underline, and hovering it reads "Some turns were not fully counted, so the real figure is higher. It will not be corrected later." followed by where the figure was measured from. The run's [session view](/reference/dashboard/#session-view) splits the tokens under **Cost per model** by the model that served each request.
+
+If the column reads "N/A", Sortie received no usable figure from Gemini, and hovering it says why.
+
+On the **Workflow** screen, **Usage reporting** reads `agent-client-protocol: reports tokens` either way, because that is what the kind declares before the runtime has answered for itself. The [Gemini CLI runtime reference](/reference/agent-client-protocol-gemini/) has the rest.
+
+Press **Ctrl+C** in the terminal to stop Sortie.
 
 ### Verify the results
 
-Check four places: the workspace, your remote, the issue on GitHub, and the dashboard.
+Now check the workspace, your remote, and the issue on GitHub.
 
 ### Check the workspace
 
@@ -275,7 +301,7 @@ git log --oneline -5
 You should see the agent's commit at the top (`grafted` marks the edge of the shallow clone):
 
 ```
-f979781 (HEAD -> sortie/8) sortie(8): automated changes
+f979781 (HEAD -> sortie/8, origin/sortie/8) sortie(8): automated changes
 20cbd65 (grafted, origin/main, origin/HEAD, main) Initial commit
 ```
 
@@ -285,7 +311,7 @@ Check what the agent produced:
 git diff HEAD~1 --stat
 ```
 
-You should see the two files the issue asked for, similar to:
+You should see the files the issue asked for, similar to:
 
 ```
  server.js      | 20 ++++++++++++++++++++
@@ -313,17 +339,9 @@ gh issue view 8 --repo yourorg/yourrepo
 
 The issue is open, `backlog` is gone, and `review` is present. If the label did not change, check the Sortie log for the transition error; the usual culprit is a token without Issues write permission.
 
-### Check the dashboard
+{{% /steps %}}
 
-The dashboard is served only while Sortie runs, so start it again with `sortie ./WORKFLOW.md` and open `http://127.0.0.1:7678/`. [Overview](/reference/dashboard/#overview) lists issue `8` under **Ended today** with the ending "review". On [History](/reference/dashboard/#history), its run reads `Succeeded` with `1` in the **Turns** column.
-
-When the turn ends, the **Tokens** column carries this run's tokens. With the model left to Gemini's `auto` selector, the figure is a lower bound: the column shows it cut down, never rounded up, with a dotted underline, and hovering it reads "Some turns were not fully counted, so the real figure is higher. It will not be corrected later." followed by where the figure was measured from. The run's [session view](/reference/dashboard/#session-view) splits the tokens under **Cost per model** by the model that served each request.
-
-If the column reads "N/A", Sortie received no usable figure from Gemini, and hovering it says why.
-
-On the **Workflow** screen, **Usage reporting** reads `agent-client-protocol: reports tokens` either way, because that is what the kind declares before the runtime has answered for itself. The [Gemini CLI runtime reference](/reference/agent-client-protocol-gemini/) has the rest.
-
-### Troubleshooting
+## Troubleshooting
 
 **`sortie validate` prints `error: agent.command: agent.command is required for agent kind "agent-client-protocol"`.** The `command:` line is missing or empty, and this kind has no default. Restore `command: gemini --acp --skip-trust --approval-mode yolo`.
 
@@ -335,9 +353,7 @@ On the **Workflow** screen, **Usage reporting** reads `agent-client-protocol: re
 
 **A re-dispatched issue runs in a different Gemini session.** A first run never meets this, because every turn of a session goes to one Gemini process.
 
-When Sortie resumes an issue's earlier session, as it does for a continuation or the retry after a stall, it asks Gemini to reload that session. A confirmed reload keeps the earlier `session_id` on `agent session started`; otherwise Sortie opens a fresh session in the same workspace, sometimes after a `continuation call failed` or `continuation call timed out` warning, and the run carries on. Nothing needs fixing; the [session resume mechanism](/reference/adapter-agent-client-protocol/#session-resume-mechanism) and Gemini's [continuation notes](/reference/agent-client-protocol-gemini/#session-continuation-replays-history-with-two-traps) explain both outcomes.
-
-{{% /steps %}}
+When Sortie resumes an issue's earlier session, as it does for a continuation or the retry after a stall, it asks Gemini to reload that session. A confirmed reload keeps the earlier `session_id` on `agent session started`; otherwise Sortie opens a fresh session in the same workspace, and the run carries on. Nothing needs fixing; the [session resume mechanism](/reference/adapter-agent-client-protocol/#session-resume-mechanism) and Gemini's [continuation notes](/reference/agent-client-protocol-gemini/#session-continuation-replays-history-with-two-traps) explain both outcomes.
 
 ## What we built
 
@@ -345,7 +361,7 @@ We ran the complete Sortie lifecycle with Gemini CLI on GitHub Issues, from a la
 
 - **Poll**: Sortie watched GitHub for issues labeled `backlog`.
 - **Clone**: The `after_create` hook cloned the repository into a per-issue workspace.
-- **Branch**: The `before_run` hook created a clean feature branch.
+- **Branch**: The `before_run` hook created a feature branch.
 - **Code**: Gemini CLI, driven over the Agent Client Protocol, wrote the endpoint and its test.
 - **Push**: The `after_run` hook committed the change and pushed the branch.
 - **Handoff**: Sortie moved the issue to its `review` state.

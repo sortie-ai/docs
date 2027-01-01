@@ -15,6 +15,7 @@ Distribute agent sessions across a pool of remote build machines so your orchest
 - SSH key-based access from the orchestrator host to each build machine (no password prompts)
 - The agent binary (e.g., `claude`, `copilot`, or `codex`) installed and on `PATH` on every remote host
 - The standard `sleep` utility on every remote host, which the remote shell uses to notice that the SSH connection has ended and stop the agent
+- A `workspace.root` path that the SSH user can create on every remote host, because agents there work in the same path as on the Sortie machine
 - The standard `dd` utility on every remote host, which Sortie uses to deliver environment variables (see [give the remote agent its credentials](#give-the-remote-agent-its-credentials))
 - Remote port forwarding allowed by every remote host's `sshd`, if agents there should use Sortie's tools (see [let remote agents use Sortie's tools](#let-remote-agents-use-sorties-tools))
 - `~/.ssh/config` entries or DNS for your build hosts (recommended but not required)
@@ -76,7 +77,7 @@ worker:
     - NPM_TOKEN
 ```
 
-Two things to know before you write that list. It takes variable *names*, never values. Write `- $NPM_TOKEN` and the reference resolves while the workflow file is being read, so the entry reaches Sortie holding a token where a name should be; Sortie drops such an entry and warns with its position, never its contents. And a name whose value is unset, empty, or only whitespace is skipped, which Sortie says out loud at startup:
+The list takes variable *names*, never values. Write `- $NPM_TOKEN` and the reference resolves while the workflow file is being read, so the entry reaches Sortie holding a token where a name should be; Sortie drops such an entry and warns with its position, never its contents. A name whose value is unset, empty, or only whitespace is skipped, which Sortie says out loud at startup:
 
 ```
 level=WARN msg="ssh_pass_env variable is not set or empty in the orchestrator environment" variable=NPM_TOKEN
@@ -162,33 +163,35 @@ To keep such a server on remote sessions, run it as an HTTP service the worker h
 
 ## Update hooks for remote execution
 
-Sortie runs the agent command remotely over SSH, but hooks still execute locally on the orchestrator. When SSH mode is active, Sortie injects `SORTIE_SSH_HOST` into every hook's environment with the hostname assigned to that issue.
-
-Your hooks need to use this variable to prepare and clean up remote workspaces. Here is a complete set:
+Sortie runs the agent over SSH, but hooks still run on the Sortie machine. Each hook gets the issue's host in `SORTIE_SSH_HOST`, and has to prepare and clean up the workspace there:
 
 ```yaml
 # WORKFLOW.md (front matter excerpt)
 hooks:
-  after_create: |
-    if [ -n "$SORTIE_SSH_HOST" ]; then
-      ssh "$SORTIE_SSH_HOST" "mkdir -p \"$SORTIE_WORKSPACE\""
-      ssh "$SORTIE_SSH_HOST" "cd \"$SORTIE_WORKSPACE\" && git clone --depth 1 git@github.com:acme/backend.git ."
-    else
-      git clone --depth 1 git@github.com:acme/backend.git .
-    fi
   before_run: |
+    set -e
+    branch="sortie/$SORTIE_ISSUE_IDENTIFIER"
     if [ -n "$SORTIE_SSH_HOST" ]; then
-      ssh "$SORTIE_SSH_HOST" "cd \"$SORTIE_WORKSPACE\" && git fetch origin main && git checkout -B sortie/${SORTIE_ISSUE_IDENTIFIER} origin/main"
+      ssh "$SORTIE_SSH_HOST" "mkdir -p \"$SORTIE_WORKSPACE\" && cd \"$SORTIE_WORKSPACE\" &&
+        { test -d .git || git clone git@github.com:acme/backend.git .; } &&
+        git fetch origin &&
+        { git checkout $branch 2>/dev/null || git checkout -b $branch origin/main; } &&
+        { ! git rev-parse --verify --quiet refs/remotes/origin/$branch >/dev/null ||
+          git merge --ff-only origin/$branch; }"
     else
-      git fetch origin main
-      git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+      test -d .git || git clone git@github.com:acme/backend.git .
+      git fetch origin
+      git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+      if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+        git merge --ff-only "origin/$branch"
+      fi
     fi
   after_run: |
+    save='git add -A && { git diff --cached --quiet || git commit -m "sortie: automated changes"; } && git push origin HEAD'
     if [ -n "$SORTIE_SSH_HOST" ]; then
-      ssh "$SORTIE_SSH_HOST" "cd \"$SORTIE_WORKSPACE\" && git add -A && git diff --cached --quiet || git commit -m 'sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes'"
+      ssh "$SORTIE_SSH_HOST" "cd \"$SORTIE_WORKSPACE\" && $save"
     else
-      git add -A
-      git diff --cached --quiet || git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
+      sh -c "$save"
     fi
   before_remove: |
     if [ -n "$SORTIE_SSH_HOST" ]; then
@@ -197,67 +200,62 @@ hooks:
   timeout_ms: 120000
 ```
 
-The `if [ -n "$SORTIE_SSH_HOST" ]` guard keeps your hooks working in both modes. When running locally (no `ssh_hosts` configured), `SORTIE_SSH_HOST` is absent and the `else` branch runs. This means you can test locally and deploy with SSH hosts using the same `WORKFLOW.md`.
-
-Note the quotes around `$SORTIE_WORKSPACE` in the remote commands. Workspace paths can contain characters that break unquoted shell expansion.
+The clone sits in `before_run` because a later session of the same issue can run on another host, where `after_create` does not run again. The `git merge --ff-only` brings in what a session on another host pushed, so a host that worked on the issue earlier does not continue from an old copy of the branch. Without `ssh_hosts`, `SORTIE_SSH_HOST` is absent and the `else` branches run, so one `WORKFLOW.md` works locally and remotely.
 
 ## Start Sortie and verify
 
-Restart Sortie the same way you normally would:
+Before you start, check which host each waiting issue would get. A dry run starts no agent:
+
+```bash
+sortie --dry-run ./WORKFLOW.md
+```
+
+```
+level=INFO msg="dry-run: candidate" issue_id=42 issue_identifier=PROJ-42 ... would_dispatch=true ... ssh_host=build01.internal
+```
+
+A line with `would_dispatch=false skip_reason=ssh_hosts_at_capacity` is an issue that has to wait for a free slot. If no line carries `ssh_host`, Sortie does not see your `worker` block. Then start Sortie:
 
 ```bash
 sortie ./WORKFLOW.md
 ```
 
-Watch for the SSH mode confirmation in the startup logs:
-
-```
-level=INFO msg="SSH worker mode enabled" host_count=2 max_per_host=2
-```
-
-If you see this instead, something is wrong with your config:
+On a new installation, [create the administrator](/guides/set-up-sign-in/) before you open the dashboard or call the API. This warning at startup means `ssh_hosts` is missing or wrongly nested:
 
 ```
 level=WARN msg="max_concurrent_agents_per_host has no effect without worker.ssh_hosts"
 ```
 
-That warning means you set `max_concurrent_agents_per_host` but forgot `ssh_hosts`, or the YAML nesting is off.
-
-When Sortie dispatches an issue, the logs show which host was selected:
-
-```
-level=INFO msg="workspace prepared" issue_id=42 issue_identifier=PROJ-42 workspace=/tmp/sortie_workspaces/PROJ-42 ssh_host=build01.internal
-level=INFO msg="agent session started" issue_id=42 issue_identifier=PROJ-42 session_id=session-abc ssh_host=build01.internal
-```
-
 ## Monitor host utilization
 
-Sortie exposes per-host usage through two channels.
+The dashboard's session page names the host of each session. When every host is full, the dashboard lists the waiting issues under **Not dispatched** as "No free SSH host".
 
-**The state API** returns `ssh_host` on each running session. Hit the endpoint while agents are active:
+To read the same from the API, use a token with the role `viewer`, saved in the file `sortie-token`. See [create a token](/guides/create-api-tokens/#create-a-token). List the host of each running session:
 
 ```bash
-curl -s localhost:7678/api/v1/state | jq '.running[] | {issue_identifier, ssh_host}'
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+    curl --fail-with-body -sS -H @- http://127.0.0.1:7678/api/v1/state |
+    jq -c '.error // (.running[] | {issue_identifier, ssh_host})'
 ```
 
 ```json
-{"issue_identifier": "PROJ-42", "ssh_host": "build01.internal"}
-{"issue_identifier": "PROJ-43", "ssh_host": "build02.internal"}
+{"issue_identifier":"PROJ-42","ssh_host":"build01.internal"}
+{"issue_identifier":"PROJ-43","ssh_host":"build02.internal"}
 ```
 
-**Prometheus metrics** expose a gauge per host:
+List the issues that wait for a host:
+
+```bash
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+    curl --fail-with-body -sS -H @- http://127.0.0.1:7678/api/v1/state |
+    jq -r '.error // (.held[] | select(.hold.reason == "ssh_hosts_full") | .issue_identifier)'
+```
+
+[Prometheus metrics](/guides/monitor-with-prometheus/) include a gauge per host, to alert on full hosts or to size `max_concurrent_agents_per_host`:
 
 ```
 sortie_ssh_host_usage{host="build01.internal"} 2
 sortie_ssh_host_usage{host="build02.internal"} 1
-```
-
-Use this to alert on hosts nearing capacity or to right-size your `max_concurrent_agents_per_host` setting.
-
-When every host runs as many sessions as the setting allows, eligible issues wait. The dashboard lists them under **Not dispatched** as "No free SSH host", and the `held` list of the state endpoint carries them with the reason `ssh_hosts_full`:
-
-```bash
-curl -s localhost:7678/api/v1/state | jq '.held[] | select(.hold.reason == "ssh_hosts_full") | .issue_identifier'
 ```
 
 ## Configure SSH host key checking
@@ -310,26 +308,14 @@ For the full list of allowed values, see the [worker configuration reference](/r
 
 ## Handle SSH failures
 
-SSH connection problems (exit code 255) are transient infrastructure failures. Sortie retries them automatically with exponential backoff. The retry uses host affinity: it prefers dispatching back to the same host, but falls back to the least-loaded alternative if that host is at capacity or unreachable.
+SSH connection problems (exit code 255) are transient infrastructure failures. Sortie retries them automatically with exponential backoff. A retry goes back to the same host, or to the least-loaded one if that host is full or no longer listed.
 
 A remote "command not found" error (exit code 127) means the agent binary is missing on that host. The run fails with `port_exit`, its error carrying `exit status 127` and the remote shell's own message, and is retried with exponential backoff, so it keeps failing until the binary is installed. Check that your configured `agent.command` (e.g., `claude`, `copilot`, `codex app-server`) is installed and on `PATH` for the SSH user.
 
 A remote agent does not outlive its SSH connection. When Sortie cancels a turn, stops a session, or shuts down, or when the connection drops, the worker host sends the agent `SIGTERM` and, after `agent.stop_grace_ms`, `SIGKILL`. No host cleanup is needed. See [remote agent shutdown](/reference/workflow-config/#remote-agent-shutdown) for the details.
 
-## What we configured
+## Related pages
 
-You now have a Sortie setup where the orchestrator runs on one machine and agent sessions execute across remote build hosts. The orchestrator handles dispatch, retry, and state tracking. The build machines handle the CPU and I/O of running agents.
-
-The key pieces:
-
-- **`worker.ssh_hosts`**: the pool of remote machines
-- **`worker.max_concurrent_agents_per_host`**: per-host concurrency cap
-- **`worker.ssh_strict_host_key_checking`**: SSH host key verification policy (`accept-new`, `yes`, or `no`)
-- **`worker.ssh_pass_env`** and **`worker.ssh_disallow_pass_env`**: which of Sortie's own environment variables reach the remote agent, on top of the credential names its agent kind carries by default
-- **`SORTIE_SSH_HOST`** in hooks: the bridge between local orchestration and remote preparation
-- **Least-loaded dispatch**: Sortie balances work across hosts automatically
-- **Retry affinity**: failed sessions prefer the same host on retry, avoiding redundant workspace setup
-- **Agent tools**: available to every agent kind except `mock` over a reverse forward, provided each host's `sshd` allows it; a session on a host that refuses runs without them
-- **Token usage**: a runtime is measured over SSH exactly when it is measured locally; see [runs on SSH worker hosts](/concepts/spend-measurement/#runs-on-ssh-worker-hosts)
-
-For the full SSH configuration schema, see the [WORKFLOW.md reference](/reference/workflow-config/). For environment variables injected into hooks during SSH dispatch, see the [environment variables reference](/reference/environment/).
+- [`worker` configuration](/reference/workflow-config/#worker) for every SSH setting
+- [Environment variables](/reference/environment/) for what hooks and remote agents receive
+- [Runs on SSH worker hosts](/concepts/spend-measurement/#runs-on-ssh-worker-hosts) for how tokens are counted there

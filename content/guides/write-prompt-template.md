@@ -243,13 +243,16 @@ For the block's exact layout and the rules for which comments are delivered, see
 
 ## Hand the agent a person's answer after a park
 
-When an agent writes `blocked`, or its runs keep showing no evidence of work, Sortie parks the issue until a person acts. The person releases it by removing the parking label or moving the issue to another state. The next run then needs to know why the agent stopped and what the person said. Sortie sets `.park` on the first turn of that run, and it is `nil` on every other run, so the block below costs nothing when no park occurred:
+When an agent writes `blocked`, its runs keep showing no evidence of work, a run stops at a model token limit, or a run ends with the agent declining, asking for input, or leaving an outcome Sortie cannot read, Sortie parks the issue until a person acts. The person releases it by removing the parking label or moving the issue to another state. The next run then needs to know why the agent stopped and what the person said. Sortie sets `.park` on the first turn of that run, and it is `nil` on every other run, so the block below costs nothing when no park occurred:
 
 ```jinja
 {{ if .park }}
 ## You were parked and a person released the issue
 
 {{ if .park.statement }}You stopped earlier: {{ .park.statement }}{{ end }}
+{{ if eq .park.reason "turn_token_limit" }}
+An earlier run stopped because it reached a token limit of the model. Check what the workspace already holds, then work in small steps and keep command output short.
+{{ end }}
 
 {{ if .park.comments }}
 Comments written since then:
@@ -262,6 +265,8 @@ Nobody commented. Re-read the issue before you continue.
 {{ end }}
 {{ end }}
 ```
+
+After a token limit park there is no stop statement, so the block tests `.park.reason` to tell the agent what happened.
 
 Inside `range`, the dot is a comment, as in the comments section above. Sortie never lists a comment it posted in `.park.comments`, so when it posted the stop statement as a tracker comment, the statement still prints once, through `.park.statement`.
 

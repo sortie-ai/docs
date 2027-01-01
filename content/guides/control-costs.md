@@ -16,11 +16,11 @@ Set hard spending caps, limit retries, throttle concurrency, and pick the right 
 
 ## The cost levers
 
-Several independent controls affect API spending. The limits on sessions, tokens, dollars per issue, dollars per day or month for the whole instance, turns, and concurrency are orchestrator settings that apply to every adapter. The per-turn money cap and the model and effort level live in the extension block for your agent, and which of them exist depends on the kind. Together they determine your worst-case cost. Here they are, ordered by impact.
+The limits on sessions, tokens, dollars per issue, dollars per day, week, or month, turns, and concurrency are `agent.*` settings that apply to every agent kind. The per-turn money cap and the model and effort level live in the extension block of your agent, and which of them exist depends on the kind.
 
 ## Set a per-turn budget
 
-The most effective cost control is a spending cap on each turn. Of the built-in agent kinds, only `claude-code` has one: `claude-code.max_budget_usd` tells the CLI to stop when the cumulative API cost of that turn reaches the given dollar amount. The agent exits with a `max_budget_reached` signal when the cap hits.
+The most effective cost control is a spending cap on each turn. Of the built-in agent kinds, only `claude-code` has one: `claude-code.max_budget_usd` tells the CLI to stop when the cumulative API cost of that turn reaches the given dollar amount. A turn that hits the cap ends as failed, and the run is retried like any other failed run.
 
 ```yaml
 # Claude Code adapter example
@@ -49,17 +49,15 @@ agent:
   max_sessions: 3
 ```
 
-With `max_sessions: 3`, Sortie makes three attempts. If all three fail or produce incomplete results, the issue stays in its current tracker state and Sortie moves on. You will see it in the dashboard's [History](/reference/dashboard/#history) with the outcome of each attempt.
+With `max_sessions: 3`, Sortie runs up to three sessions for the issue. If the issue is still not resolved after the third, it stays in its current tracker state, and the dashboard's [History](/reference/dashboard/#history) shows the outcome of each session.
 
-Set this to a real number in production. A value of `0` is fine for local testing.
+Set a real number in production. A value of `0` is fine for local testing.
 
 ## Cap tokens per issue
 
 `agent.max_tokens` is a cumulative per-issue token ceiling. The orchestrator sums the tokens reported for every completed session of an issue from its run history, and once the sum reaches the budget it stops dispatching new sessions: the claim is released, the retry entry is dropped, and the issue stays in its current tracker state. While a session is running, its own spend counts toward that same sum. The default is `0`, which means unlimited.
 
 The count leaves out prompt-cache reads, for every agent kind, so an issue is held and a run stopped later than a count that included them would do it: each session contributes its `total_tokens` less its `cache_read_tokens`, never below zero, and cache writes still count. A long conversation re-reads its history from the cache on every request, so those reads grow with the length of the conversation rather than with the work done, and the ceiling would otherwise fill on conversation length alone. When you pick a value, take the issue's spend from a figure that uses the same count: the **Tokens** meter in the dashboard's [Budget panel](/reference/dashboard/#issue-page), `used_tokens` on a running entry of the JSON API, or `used_tokens` from the `cost_budget` tool. A total that includes cache reads, such as `tokens.total_tokens` or the `sortie_tokens_total` counter, is larger and does not match what the ceiling compares.
-
-If you upgrade with `max_tokens` already set, the same value now lets an issue spend more before it is held. An issue already held at the ceiling runs again on the next poll tick once its count without cache reads is below the value, and the history of past runs is counted the new way as well. Re-check the value against the figures above, and lower it if you meant it as a spending limit.
 
 ```yaml
 agent:
@@ -69,6 +67,8 @@ agent:
 This cap lives in the orchestrator, not in the agent's own budget field, so it applies whether or not your agent has one. It enforces against what your agent runtime actually reports: a run that reports no token figure adds nothing to the sum, so it can never reach the ceiling. [`sortie validate`](/reference/cli/#validate) warns with `agent.kind.no_usage_reporting`, naming the kind, when an agent kind reports no token usage for any session the configuration produces. It reads the kind, not the runtime a command starts, so a Kiro CLI command on `agent-client-protocol`, whose runs report only credits, draws no warning. See [bound runs the token and money ceilings do not count](#bound-runs-the-token-and-money-ceilings-do-not-count) for those runs.
 
 `max_sessions` bounds how many attempts an issue gets. `max_tokens` and [`max_cost_usd`](#cap-an-issues-spend-in-dollars) are the two orchestrator-level caps on what those attempts consume, in tokens and in dollars. The three ceilings are independent, and whichever is reached first wins.
+
+An issue held at any of these ceilings also gets no fix run for failing checks, review comments, or merge conflicts on its pull request. Raising the ceiling releases the fix. A [label command](/guides/use-label-commands/) waits too, and its label stays on the pull request. An issue whose [handoff is held](/guides/wait-for-ci-before-review/) does not wait when a required check fails and no fix is allowed. It goes to review with the escalation label and a comment saying so. Under `max_sessions`, a fix for failing checks needs [a limit at least two above the sessions used](/reference/reactions/#failing-checks-and-agentmax_sessions).
 
 The ceiling binds the session in progress, not only the next one. Each token figure your agent runtime reports goes against the issue's total as it arrives. The moment that total reaches the budget, Sortie cancels the running session.
 
@@ -135,7 +135,7 @@ The figure differs from the token count in two ways:
 - **Cache reads are priced.** `max_tokens` leaves them out, but the estimated cost includes them at the cache-read rate, so a long conversation raises the cost even when it raises no token count.
 - **It is an estimate.** It is Sortie's figure from its price rates, not your provider's bill, and can differ from a cost your runtime reports.
 
-To pick a value, read the figure the ceiling compares: the **Cost** meter in the **Budget and cost** panel of the dashboard's [issue page](/reference/dashboard/#issue-page), `issue_estimated_cost_usd` on a running entry of the JSON API, or `used_usd` from the `cost_budget` tool. The meter appears once the ceiling is set and a rate source is available. Built-in prices cover common models with no configuration; [`token_rates`](/reference/workflow-config/#token_rates) and [`price_table`](/reference/workflow-config/#price_table) describe where prices come from and how to change them.
+To pick a value, read the figure the ceiling compares: the **Cost** meter in the **Budget and cost** panel of the dashboard's [issue page](/reference/dashboard/#issue-page), `issue_estimated_cost_usd` on a running entry of the JSON API (the call takes an [API token](/guides/create-api-tokens/#create-a-token)), or `used_usd` from the `cost_budget` tool. The meter appears once the ceiling is set and a rate source is available. Built-in prices cover common models with no configuration; [`token_rates`](/reference/workflow-config/#token_rates) and [`price_table`](/reference/workflow-config/#price_table) describe where prices come from and how to change them.
 
 ### What you see when the ceiling bites
 
@@ -225,7 +225,7 @@ agent:
   max_concurrent_agents: 2
 ```
 
-- [`agent.max_sessions`](#cap-sessions-per-issue) caps the runs an issue gets. A run that a provider usage limit refused with a future reset time is left out of that count only when its token figure records no output token, so a refused run with no token figure still counts.
+- [`agent.max_sessions`](#cap-sessions-per-issue) caps the runs an issue gets. A run that a [provider usage limit refused](/guides/configure-retry-behavior/#wait-for-a-provider-usage-limit) is left out of that count only when Sortie knows it did no work.
 - [`agent.max_turns`](#limit-turns-per-session) caps the turns of each run, and `agent.turn_timeout_ms` caps the wall-clock time of each turn. Its default is `3600000` (one hour), and it cannot be turned off. With the values above, an issue gets at most 3 runs of 5 turns of 30 minutes each: 7.5 hours of agent time.
 - `agent.stall_timeout_ms` stops a session that has gone silent, and `agent.max_consecutive_absences` parks an issue whose runs leave no evidence of work. See [catch stalled sessions](/guides/configure-retry-behavior/#catch-stalled-sessions) and [park issues stuck in a loop of empty runs](/guides/configure-retry-behavior/#park-issues-stuck-in-a-loop-of-empty-runs).
 - [`agent.max_concurrent_agents`](#throttle-concurrency) caps how many such runs spend at the same time.
@@ -234,10 +234,12 @@ Sortie has no ceiling in a vendor unit, so a cap on credits themselves comes fro
 
 To find these runs, look for:
 
-- `unmeasured_cause` set to `amounts_only` on a run of the JSON API, with the units in `unmeasured_units` and the amounts in `vendor_amounts`:
+- `unmeasured_cause` set to `amounts_only` on a run of the JSON API, with the units in `unmeasured_units` and the amounts in `vendor_amounts`. The call sends an [API token](/guides/create-api-tokens/#create-a-token) with the role `viewer` or higher from the file `sortie-token`, and a refused call prints its error code and message:
 
   ```sh
-  curl -s 'http://localhost:7678/api/v1/runs?issue=MT-649' | jq '.runs[] | select(.unmeasured_cause == "amounts_only") | {run_id, unmeasured_units, vendor_amounts}'
+  printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+    curl --fail-with-body -sS -H @- 'http://127.0.0.1:7678/api/v1/runs?issue=MT-649' |
+    jq '.error // (.runs[] | select(.unmeasured_cause == "amounts_only") | {run_id, unmeasured_units, vendor_amounts})'
   ```
 
 - The **Agent reported** line of a finished run's [session view](/reference/dashboard/#session-view), which lists the amounts per unit, and its **Tokens**, which reads "N/A" with the reason on hover.
@@ -326,6 +328,10 @@ tracker:
   terminal_states: [Done, Won't Do]
   handoff_state: Human Review
 
+notifications:
+  - kind: tracker_comment
+    events: [budget.held]      # comment on the issue when a budget holds it
+
 agent:
   kind: claude-code
   command: claude
@@ -365,13 +371,13 @@ With the config above, the maximum possible spend per issue:
 | Sessions per issue | 3 | `agent.max_sessions` |
 | **Worst case per issue** | **$27.00** | $3 × 3 × 3 |
 
-The maximum spend per poll cycle (all concurrent agents hitting their budget simultaneously):
+The most the issues running at the same time can spend, if each reaches its worst case:
 
 | Factor | Value | Source |
 |---|---|---|
 | Worst case per issue | $27.00 | Calculated above |
 | Concurrent agents | 2 | `agent.max_concurrent_agents` |
-| **Worst case per cycle** | **$54.00** | $27 × 2 |
+| **Worst case at once** | **$54.00** | $27 × 2 |
 
 `max_tokens` adds a second, independent bound on the same issue: with `max_tokens: 1500000`, cumulative spend across all of an issue's sessions, not counting cache reads, stops at roughly 1.5M tokens. The two bounds are complementary.
 
@@ -385,7 +391,7 @@ These are worst cases in the sense that the system stops itself once it reaches 
 
 ## Monitor spending
 
-These surfaces give you cost visibility without any extra infrastructure.
+You need no extra infrastructure to see costs. On a new installation, [set up sign-in](/guides/set-up-sign-in/) first. The dashboard and the API show no figures until then, although Sortie records costs and enforces the ceilings either way.
 
 **Dashboard.** The session view of a running or finished session carries an **Est. cost** figure under **Usage**, and the issue page adds the cost to each run card and totals it in the **Budget and cost** panel. While an instance spend ceiling is set, **Overview** also shows each window's spend against its ceiling in the **Budget** card of its **Usage** section. A figure appears once a rate prices the session's model. Sortie ships a price table for common models, so most sessions are priced with no configuration. A model the table does not list, and for which the agent reported no US dollar amount, reads "unpriced", and a cost that is only a lower bound, because a token class has no rate or a turn's usage was not fully reported, is cut and underlined, and hovering it says why the real cost is higher; see [lower bounds and hints](/reference/dashboard/#lower-bounds-and-hints). A run with no token figure reads "not measured" while it runs and "N/A" once it has finished, and hovering the finished figure says why, which tells a missing figure apart from a missing rate. Hovering a cost shows its exact amount, and a finished session lists its cost per model in the **Cost per model** panel and any amount the agent reported in a vendor unit under **Agent reported**. On a subscription, the dollar figures and ceilings are an estimate at API prices, not your bill, and what stops an agent is the provider's plan limit. Read that limit per agent in the **Usage** section of [Overview](/reference/dashboard/#overview), beside the budget.
 
@@ -432,14 +438,16 @@ Avoid keying an entry by an agent kind such as `claude-code` unless you want one
 **JSON API.** To see what one issue has spent and how much of its budget is left while a session runs, read the issue's running entry:
 
 ```sh
-curl -s http://localhost:7678/api/v1/MT-649 | jq '.running | {
-  used_tokens,
-  tokens_left: (if .budget_tokens != null and .used_tokens != null then .budget_tokens - .used_tokens else null end),
-  sessions_after_this: (if .budget_sessions != null and .used_sessions != null then .budget_sessions - .used_sessions - 1 else null end),
-  used_tokens_complete,
-  issue_estimated_cost_usd,
-  issue_cost_status
-}'
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl --fail-with-body -sS -H @- http://127.0.0.1:7678/api/v1/MT-649 |
+  jq '.error // (.running | {
+      used_tokens,
+      tokens_left: (if .budget_tokens != null and .used_tokens != null then .budget_tokens - .used_tokens else null end),
+      sessions_after_this: (if .budget_sessions != null and .used_sessions != null then .budget_sessions - .used_sessions - 1 else null end),
+      used_tokens_complete,
+      issue_estimated_cost_usd,
+      issue_cost_status
+    })'
 ```
 
 With `max_tokens: 500000` and `max_sessions: 5`, an issue whose third session is running (two have finished) might print:
@@ -464,10 +472,22 @@ Replace `/api/v1/MT-649` with `/api/v1/state` and `.running` with `.running[]` t
 What the issue spent across its finished runs is under `history.totals` of the same endpoint, whether or not a session is running, and it is the only spend figure for an issue with no `running` entry:
 
 ```sh
-curl -s http://localhost:7678/api/v1/MT-649 | jq '.history.totals'
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl --fail-with-body -sS -H @- http://127.0.0.1:7678/api/v1/MT-649 |
+  jq '.error // .history.totals'
 ```
 
-When `tokens_complete` is `false`, some runs reported no usage, reported their spend only in a vendor unit, or ended a turn before reporting its final usage, and the token figures are lower bounds. `unmeasured_runs` counts the runs with no token figure, `unmeasured_cause` says why, and `vendor_amounts` sums what the issue's runs reported in each unit other than US dollars. To see which runs cost the most, list them with `curl -s 'http://localhost:7678/api/v1/runs?issue=MT-649' | jq '.runs[] | {run_id, status, tokens: .tokens.total_tokens, estimated_cost_usd}'`. The [run history reference](/reference/http-api/#get-apiv1runs-run-history) defines the filters and every field.
+The answer is `null` until the issue's first run finishes.
+
+When `tokens_complete` is `false`, some runs reported no usage, reported their spend only in a vendor unit, or ended a turn before reporting its final usage, and the token figures are lower bounds. `unmeasured_runs` counts the runs with no token figure, `unmeasured_cause` says why, and `vendor_amounts` sums what the issue's runs reported in each unit other than US dollars. To see which runs cost the most, list them:
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
+  curl --fail-with-body -sS -H @- 'http://127.0.0.1:7678/api/v1/runs?issue=MT-649' |
+  jq '.error // (.runs[] | {run_id, status, tokens: .tokens.total_tokens, estimated_cost_usd})'
+```
+
+The [run history reference](/reference/http-api/#get-apiv1runs-run-history) defines the filters and every field.
 
 **Prometheus.** The `sortie_tokens_total` counter tracks cumulative token consumption with a `type` label (`input`, `output`, `cache_read`, `cache_write`). Cache reads and writes are subsets of input, so don't sum every type. The `model` label splits the counter per model, and a run that used several models counts each model's tokens under that model. A PromQL query for hourly input token rate:
 
@@ -496,17 +516,3 @@ sortie stats --since 24h WORKFLOW.md
 See the [`stats` subcommand reference](/reference/cli/#stats) for the flags, the range grammar, and every field it reports.
 
 **The agent itself.** Mid-session, an agent can call the `cost_budget` tool to read cumulative spend and remaining budget for its issue. The reading trails the figure the orchestrator enforces by at most one throttled write of the running session's spend, two seconds, and never leads it, so an agent acting on it acts early rather than late. Prompt patterns live in [how to use agent tools in prompts](/guides/use-agent-tools-in-prompts/); the response schema is in the [agent extensions reference](/reference/agent-extensions/).
-
-## What we configured
-
-You now have these layers of cost protection:
-
-1. A **per-turn hard cap** (adapter-specific) that stops the agent mid-session when spending exceeds the budget
-2. A **session limit** that prevents infinite retries on stuck issues
-3. A **per-issue token ceiling** that stops new sessions once measured cumulative spend crosses the budget
-4. A **per-issue money ceiling** that does the same for the estimated cost in dollars
-5. A **turn limit** that bounds orchestrator loop iterations per session
-6. A **concurrency cap** that limits parallel spending
-7. A **cost-efficient model and effort level** (adapter-specific) to reduce per-token spend
-
-The per-turn cap, session limit, and turn limit are multiplicative; they set your worst-case dollar ceiling. The token ceiling is an absolute cap on top of the multiplication: an issue stops consuming new sessions at the budget no matter how the factors line up. The concurrency cap and model choice control burn rate. The hard ceilings fail safe: when one is hit, the agent stops. The token ceiling enforces against measured spend and announces, rather than hides, the sessions it could not measure. The money ceiling counts only what Sortie could price and says so when the figure is a lower bound. A run whose spend is known only in a vendor unit, or not at all, escapes both ceilings and is bounded by the session, turn, and time limits alone.

@@ -9,16 +9,19 @@ url: /guides/connect-to-jira/
 ---
 This guide configures Sortie to poll issues from a Jira project, dispatch agents, and transition issues through your Jira workflow. By the end, you will have a working `WORKFLOW.md` that authenticates against your Jira instance, fetches the right issues, and reports back status changes.
 
+For a guided walkthrough of this setup against a live project, see the [Jira integration tutorial](/getting-started/jira-integration/).
+
 > **Jira Server and Data Center:** This guide walks through the Cloud setup (REST API v3, Basic auth with `email:token`). If you are connecting to a self-hosted Jira Server or Data Center instance, see the [Jira adapter reference](/reference/adapter-jira/#api_version) for v2 configuration, Bearer/PAT authentication, and the `api_version: "2"` field.
 
 ## Prerequisites
 
 - Sortie installed and on your `PATH` ([installation guide](/getting-started/installation/))
 - Quick start completed with the file adapter ([quick start](/getting-started/quick-start/))
-- A Jira Cloud instance with an API token, or a Jira Server / Data Center instance (see note above)
+- A Jira Cloud instance, or a Jira Server / Data Center instance (see note above)
 - An API token from [Atlassian account settings: Security: API tokens](https://id.atlassian.com/manage-profile/security/api-tokens) (Cloud) or a Personal Access Token from your instance profile (Server / Data Center)
 - Your Jira project key (the prefix on issue identifiers, `PROJ` in `PROJ-42`)
 - The workflow status names used in your project (e.g., "To Do", "In Progress", "Done")
+- A coding agent for the real run at the end, installed and signed in (the examples use [Claude Code](/reference/adapter-claude-code/))
 
 ## Create the API token
 
@@ -61,13 +64,13 @@ agent:
 Fix {{ .issue.identifier }}: {{ .issue.title }}
 ```
 
-Three fields are required:
+The tracker needs these fields:
 
 - **`endpoint`**: Jira Cloud base URL. Sortie strips trailing slashes.
 - **`api_key`**: `email:token` format. Sent as a Base64-encoded Basic Auth header on every request.
 - **`project`**: Jira project key. Must not be empty.
 
-The `$VAR` syntax expands environment variables at config load time. `endpoint` and `project` expand only when the entire value is a variable reference (`$VAR` or `${VAR}`). `api_key` expands variables anywhere in the string, so `$SORTIE_JIRA_API_KEY` works both ways.
+The `$VAR` syntax expands environment variables at config load time. `endpoint` and `project` expand only when the entire value is one variable reference (`$VAR` or `${VAR}`). `api_key` also expands variables inside a longer string.
 
 Sortie has no default `active_states`, and an empty list dispatches nothing. Write the status names of your project's workflow. State names are compared **case-insensitively**; `"to do"` matches Jira's `"To Do"`.
 
@@ -122,13 +125,15 @@ tracker:
   terminal_states: [Done]
 ```
 
-Sortie uses the Jira transitions API: it fetches available transitions for the issue, finds one whose target status matches `handoff_state` (case-insensitive), and executes it. If no matching transition exists (because the Jira workflow does not allow it from the current status), Sortie logs an error:
+Sortie uses the Jira transitions API: it fetches available transitions for the issue, finds one whose target status matches `handoff_state` (case-insensitive), and executes it. If no matching transition exists (because the Jira workflow does not allow it from the current status), Sortie logs a warning:
 
 ```
-level=WARN msg="handoff transition failed, scheduling continuation retry" handoff_state="Human Review" error="tracker: tracker_payload_error: no transition to state \"Human Review\" available for issue PROJ-42"
+level=WARN msg="handoff transition failed, scheduling continuation retry" handoff_state="Human Review" error="tracker: tracker_payload_error: no transition to state \"Human Review\" available for issue 10042"
 ```
 
-Three constraints:
+The number at the end of the error is Jira's internal issue ID, not the issue key.
+
+Constraints:
 
 - `handoff_state` must not collide with any value in `terminal_states`. A handoff parks the issue for a person; it is not a close. Sortie rejects this at startup.
 - `handoff_state` must not collide with any value in `active_states` either, or the issue would be dispatched again on the next poll. Sortie rejects this at startup too.
@@ -152,7 +157,7 @@ tracker:
 
 `in_progress_state` must be a value in `active_states`. If the issue is already in that state at dispatch time, the transition is skipped (debug log only). If the transition fails for other reasons (for example, the Jira workflow does not allow it), Sortie logs a warning and continues. The agent session proceeds regardless.
 
-Three constraints:
+Constraints:
 
 - `in_progress_state` must appear in `active_states`. Otherwise reconciliation would cancel the worker after the state change.
 - `in_progress_state` must not collide with `terminal_states` or `handoff_state`.
@@ -196,15 +201,25 @@ Run a single poll cycle without dispatching agents:
 sortie --dry-run ./WORKFLOW.md
 ```
 
-Watch the logs. A successful poll produces (the `tick completed` line carries more fields than shown here, and only the ones relevant to this check are called out):
+Watch the logs. A successful run prints one `dry-run: candidate` line per matching issue, followed by a summary:
 
 ```
-level=INFO msg="tick completed" candidates=3 dispatched=0 ... running=0 retrying=0 ...
+level=INFO msg="dry-run: complete" candidates_fetched=3 would_dispatch=3 ineligible=0 max_concurrent_agents=10
 ```
 
-`candidates=3` means Sortie found 3 issues in your active states (and matching your `query_filter`, if set). `dispatched=0` is expected in dry-run mode; no agents are launched.
+`candidates_fetched=3` means Sortie found 3 issues in your active states (and matching your `query_filter`, if set). No agent starts in a dry run.
 
-If `candidates=0` and you expected results, check that your `active_states` values match Jira's status names exactly (comparison is case-insensitive, but the names must otherwise match) and that your `query_filter` JQL is valid.
+If `candidates_fetched=0` and you expected results, check that your `active_states` values match Jira's status names exactly (comparison is case-insensitive, but the names must otherwise match) and that your `query_filter` JQL is valid.
+
+### Run Sortie
+
+Add [`handoff_state`](#configure-handoff-state) before the first real run, or Sortie keeps sending the agent back to an issue that stays active. A real run starts your coding agent, which spends tokens.
+
+```bash
+sortie ./WORKFLOW.md
+```
+
+When the agent finishes, the issue moves to your handoff status in Jira. On a new installation, the terminal also prints a setup link; use it to [set up sign-in](/guides/set-up-sign-in/#create-the-administrator) before you look for the run in the dashboard.
 
 ## Troubleshoot authentication and API errors
 
@@ -217,8 +232,8 @@ level=ERROR msg="failed to fetch candidate issues" error="tracker: tracker_auth_
 Verify your token is valid by testing it directly:
 
 ```bash
-curl -s -u "you@company.com:your-api-token" \
-  "https://yourcompany.atlassian.net/rest/api/3/myself" | head -5
+printf 'user = "%s"\n' "$SORTIE_JIRA_API_KEY" |
+    curl --fail-with-body -sS -K - "$SORTIE_JIRA_ENDPOINT/rest/api/3/myself"
 ```
 
 If this returns your user profile, the token works. If it returns 401, regenerate the token.
@@ -250,7 +265,7 @@ Jira enforces rate limits on API calls. Sortie does not throttle client-side; it
 ### Unreachable handoff transition
 
 ```
-level=WARN msg="handoff transition failed, scheduling continuation retry" handoff_state="Human Review" error="tracker: tracker_payload_error: no transition to state \"Human Review\" available for issue PROJ-42"
+level=WARN msg="handoff transition failed, scheduling continuation retry" handoff_state="Human Review" error="tracker: tracker_payload_error: no transition to state \"Human Review\" available for issue 10042"
 ```
 
 The target state isn't reachable from the issue's current status in your Jira workflow. Open the Jira workflow editor and confirm that a transition exists from the expected source status to your `handoff_state`.

@@ -1,5 +1,5 @@
 ---
-title: Run the Full Cycle with GitLab and Claude Code
+title: "Run Claude Code on GitLab Issues, End to End"
 linkTitle: "GitLab + Claude Code End-to-End"
 description: "Tutorial: connect Sortie to GitLab and the Claude Code CLI, clone a repository, let the agent write code, push a branch, and watch the issue move to a done state."
 author: Sortie AI
@@ -8,9 +8,9 @@ weight: 120
 ---
 In this tutorial, we will connect Sortie to GitLab and the Claude Code CLI, then watch the whole unattended cycle: GitLab offers a `backlog` issue, Sortie clones your repository, Claude Code writes and commits code, Sortie pushes a branch, and the issue moves to the state you configured for finished work.
 
-This builds on the [GitLab integration tutorial](/getting-started/gitlab-integration/) and adds three pieces: the Claude Code adapter, workspace hooks for git operations, and a prompt template. The agent is the same one the [Jira + Claude Code tutorial](/getting-started/jira-claude-end-to-end/) drives; only the tracker changed, from Jira to GitLab.
+This builds on the [GitLab integration tutorial](/getting-started/gitlab-integration/) and adds the Claude Code adapter, workspace hooks for git operations, and a prompt template. The agent is the same one the [Jira + Claude Code tutorial](/getting-started/jira-claude-end-to-end/) drives; only the tracker changed, from Jira to GitLab.
 
-One boundary is worth setting before you start: the cycle we build here ends at a pushed branch and a transitioned issue, and opening the merge request is yours to do in the GitLab UI afterward. Sortie opens no merge request itself. It can react to one after you open it, and that is a separate configuration step, covered in [how to set up PR reactions](/guides/setup-pr-reactions/).
+The cycle we build here ends at a pushed branch and a transitioned issue, and opening the merge request is yours to do in the GitLab UI afterward. Sortie opens no merge request itself. It can react to one after you open it, and that is a separate configuration step, covered in [how to set up PR reactions](/guides/setup-pr-reactions/).
 
 ## Prerequisites
 
@@ -69,7 +69,7 @@ mkdir sortie-gitlab-claude-e2e && cd sortie-gitlab-claude-e2e
 
 Create `WORKFLOW.md` with the full configuration:
 
-```jinja {filename="WORKFLOW.md",hl_lines=["32-37","39-43"]}
+```jinja {filename="WORKFLOW.md",hl_lines=["37-42","44-48"]}
 ---
 tracker:
   kind: gitlab
@@ -90,10 +90,15 @@ workspace:
 
 hooks:
   after_create: |
-    git clone --depth 1 "$SORTIE_REPO_URL" .
+    git clone --depth 1 --no-single-branch "$SORTIE_REPO_URL" .
   before_run: |
-    git fetch origin main
-    git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+    set -e
+    git fetch origin
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
+    fi
   after_run: |
     git add -A
     git diff --cached --quiet || \
@@ -166,15 +171,15 @@ One tracker detail is worth stating where you set the states. `handoff_state: re
 
 ### Workspace and hooks
 
-Nothing about the hooks is Claude-Code-specific. `workspace.root` gives each GitLab issue its own clone under `./workspaces/`, and the three hooks clone the repository, cut a clean branch, commit the agent's work, and push it upstream. For the hook-by-hook walkthrough, read the [workspace and hooks section of the Jira + Claude Code tutorial](/getting-started/jira-claude-end-to-end/#workspace-and-hooks); for the complete hook environment variable set, see [how to use hook environment variables](/guides/setup-workspace-hooks/#use-hook-environment-variables).
+Nothing about the hooks is Claude-Code-specific. `workspace.root` gives each GitLab issue its own clone under `./workspaces/`, and the hooks clone the repository, switch to the issue's branch, commit the agent's work, and push it upstream. For the hook-by-hook walkthrough, read the [workspace and hooks section of the Jira + Claude Code tutorial](/getting-started/jira-claude-end-to-end/#workspace-and-hooks); for the complete hook environment variable set, see [how to use hook environment variables](/guides/setup-workspace-hooks/#use-hook-environment-variables).
 
 One GitLab detail surfaces right where `before_run` names the branch. `SORTIE_ISSUE_IDENTIFIER` for GitLab is the project-scoped `iid`, a bare number, so the branch comes out as `sortie/2` rather than `sortie/PROJ-55` as it would on Jira. That is the same number GitLab shows as `#2` inside the project. GitLab's fully qualified display form for the same issue is `group/project#2`, but the identifier Sortie stores, logs, and hands to your hooks is the `iid` alone.
 
 ### Agent configuration
 
-Two blocks control the agent, and they have different scopes.
+The `agent` and `claude-code` blocks control the agent at different levels.
 
-The **`agent`** block configures the orchestrator's scheduling behavior. `kind: claude-code` selects the Claude Code adapter, registered under the `claude-code` kind, and `command: claude` names the binary it launches. `max_turns: 3` lets Sortie invoke the agent up to three times for this issue; after each turn Sortie re-checks the issue state in GitLab, and a move to a terminal state ends the session. `turn_timeout_ms: 1800000` gives each turn 30 minutes. `max_concurrent_agents: 1` runs one agent at a time, which is all a single issue needs.
+The **`agent`** block configures the orchestrator's scheduling behavior. `kind: claude-code` selects the Claude Code adapter, registered under the `claude-code` kind, and `command: claude` names the binary it launches. `max_turns: 3` lets Sortie run up to three turns per session. It stops earlier when the agent reports that it is done, or when the issue leaves the active states in GitLab. At the turn limit, Sortie hands the issue off. `turn_timeout_ms: 1800000` gives each turn 30 minutes. `max_concurrent_agents: 1` runs one agent at a time, which is all a single issue needs.
 
 The **`claude-code`** block is a pass-through to the CLI. Sortie translates each field into a flag on the `claude` invocation and leaves anything you omit off the command line entirely.
 
@@ -182,11 +187,13 @@ The **`claude-code`** block is a pass-through to the CLI. Sortie translates each
 
 The adapter runs no authentication preflight and never touches your API key. It launches Claude Code with the environment Sortie inherited, so `ANTHROPIC_API_KEY` has to be exported in the shell you start Sortie from. Claude Code also accepts AWS Bedrock and Google Vertex AI credentials through their own environment variables, and the [Claude Code adapter reference](/reference/adapter-claude-code/) covers those.
 
-Two credentials are in play here and they do different jobs: `SORTIE_GITLAB_TOKEN` authenticates Sortie to GitLab, and `ANTHROPIC_API_KEY` authenticates Claude Code to Anthropic. Neither one substitutes for the other.
+The credentials do different jobs. `SORTIE_GITLAB_TOKEN` authenticates Sortie to GitLab, and `ANTHROPIC_API_KEY` authenticates Claude Code to Anthropic. Neither one substitutes for the other.
 
 #### Permission mode
 
 `permission_mode: bypassPermissions` auto-approves all tool calls. It is the value to use for unattended operation, and the only one Sortie accepts. Leaving the field out does not make the session interactive: the adapter falls back to the deprecated `--dangerously-skip-permissions`, which bypasses the same checks. Every other mode, `default` included, can stop and prompt, and an unattended run has nobody to answer, so Sortie refuses it before the run starts rather than letting the session reach the prompt.
+
+With that setting, Claude Code runs any tool the model picks, its shell included, with your user account's permissions, and nobody reviews the call first. Point this first run at a repository you can afford to lose, and put the agent in a hardened sandbox before you use this setup for real work: the workspace directory does not confine it. [How to use Sortie in Docker](/guides/use-sortie-in-docker/) covers running it in a container as a non-root user.
 
 #### Model
 
@@ -220,35 +227,48 @@ Start Sortie:
 sortie ./WORKFLOW.md
 ```
 
-You should see output similar to this. Timestamps, IDs, and paths will differ, and the `tick completed` lines carry more fields than shown here:
+You should see output similar to this. Timestamps, IDs, and paths will differ, and some lines and fields are left out:
 
 ```text
-level=INFO msg="sortie starting" version=0.x.x workflow_path=/home/you/sortie-gitlab-claude-e2e/WORKFLOW.md
+level=INFO msg="sortie starting" version=1.x.x workflow_path=/home/you/sortie-gitlab-claude-e2e/WORKFLOW.md server_addr=127.0.0.1:7678
 level=INFO msg="database path resolved" db_path=/home/you/sortie-gitlab-claude-e2e/.sortie.db
-level=INFO msg="http server listening" addr=127.0.0.1:7678
 level=INFO msg="sortie started"
+level=INFO msg="http server listening" addr=127.0.0.1:7678 transport=http
+No administrator exists. Create one with this link. It works once, and the next start replaces it.
+http://127.0.0.1:7678/ui/setup#<setup-token>
 level=INFO msg="tick completed" candidates=1 dispatched=1 ... running=1 retrying=0 ...
 level=INFO msg="running hook" issue_id=2 issue_identifier=2 hook=after_create workspace=…/workspaces/2
 level=INFO msg="running hook" issue_id=2 issue_identifier=2 hook=before_run workspace=…/workspaces/2
 level=INFO msg="workspace prepared" issue_id=2 issue_identifier=2 workspace=…/workspaces/2
 level=INFO msg="agent credential verified" issue_id=2 issue_identifier=2 duration_ms=…
 level=INFO msg="agent session started" issue_id=2 issue_identifier=2 session_id=…
-level=INFO msg="turn started" issue_id=2 issue_identifier=2 turn_number=1 max_turns=3
+level=INFO msg="turn started" issue_id=2 issue_identifier=2 session_id=… turn_number=1 max_turns=3
 ```
 
-The agent is now working, and this is the part where you wait. A Claude Code session for a task like this typically takes 5 to 15 minutes, depending on the size of the repository, the model, and your connection. The agent reads files, writes code, runs commands, and fixes what breaks. At `debug` level each of those actions appears as an event in the log.
+The agent is now working. A Claude Code session for a task like this typically takes 5 to 15 minutes, depending on the repository, the model, and your connection.
 
-When the agent finishes the turn, you will see:
+### Create the administrator
+
+The account you made in the integration tutorial lives in that directory's database. This directory has its own, so Sortie printed a new setup link. Open it, enter a name and a password of 15 to 256 characters, and select **Create administrator**.
+
+**Overview** opens with your issue still running. Leave the tab open. If the link is refused, see [how to get the setup link](/guides/set-up-sign-in/#get-the-setup-link).
+
+### Watch the run finish
+
+When the agent finishes the turn, the terminal shows:
 
 ```text
-level=INFO msg="turn completed" issue_id=2 issue_identifier=2 turn_number=1 max_turns=3
-level=INFO msg="running hook" issue_id=2 issue_identifier=2 hook=after_run workspace=…/workspaces/2
-level=INFO msg="worker exiting" issue_id=2 issue_identifier=2 exit_kind=normal turns_completed=1
-level=INFO msg="handoff transition succeeded, releasing claim" issue_id=2 issue_identifier=2 handoff_state=review
+level=INFO msg="turn completed" issue_id=2 issue_identifier=2 session_id=… turn_number=1 max_turns=3
+level=INFO msg="agent signaled status, exiting worker" issue_id=2 issue_identifier=2 session_id=… status=needs-human-review turns_completed=1
+level=INFO msg="running hook" issue_id=2 issue_identifier=2 session_id=… hook=after_run workspace=…/workspaces/2
+level=INFO msg="worker exiting" issue_id=2 issue_identifier=2 session_id=… exit_kind=normal turns_completed=1
+level=INFO msg="handoff transition succeeded, releasing claim" issue_id=2 issue_identifier=2 session_id=… handoff_state=review target_state=review no_change_declared=false
 level=INFO msg="tick completed" candidates=0 dispatched=0 ... running=0 retrying=0 ...
 ```
 
-Here is the full lifecycle, step by step:
+`agent signaled status` means Claude Code reported its work ready for review, so Sortie did not start another turn.
+
+Here is the full lifecycle:
 
 1. Sortie polled GitLab and found issue `#2` carrying the `backlog` label.
 2. `after_create` cloned the repository into `workspaces/2/`.
@@ -257,13 +277,17 @@ Here is the full lifecycle, step by step:
 5. Claude Code read the codebase, wrote the change, ran the tests, and completed the turn.
 6. `after_run` committed the changes and pushed the branch to GitLab.
 7. Sortie removed the `backlog` label and added `review` in a single request. Because `review` is not terminal, the issue stays open.
-8. The next poll found zero candidates and went idle.
+8. The next poll found nothing to do.
 
-Press **Ctrl+C** to stop Sortie.
+### Check the dashboard
+
+In the browser, **Ended today** now names issue `2` with the ending "review". The run is also a row on [History](/reference/dashboard/#history), with its status, turns, and duration. Stay on `127.0.0.1`, because `localhost` is a separate sign-in.
+
+Press **Ctrl+C** in the terminal to stop Sortie.
 
 ### Verify the results
 
-Three things should be visible now: the code in the workspace, the branch on your GitLab remote, and the issue state in GitLab.
+Now look at the workspace, your GitLab remote, and the issue.
 
 Look at the git log in the workspace:
 
@@ -275,8 +299,8 @@ git log --oneline -5
 You should see the agent's commit at the top:
 
 ```text
-a1b2c3d sortie(2): automated changes
-f4e5d6c (origin/main) Initial commit
+a1b2c3d (HEAD -> sortie/2, origin/sortie/2) sortie(2): automated changes
+f4e5d6c (grafted, origin/main, origin/HEAD, main) Initial commit
 ```
 
 Check what the agent produced:
@@ -295,13 +319,11 @@ git ls-remote "$SORTIE_REPO_URL" "refs/heads/sortie/2"
 
 You should see a commit hash.
 
-Now open the issue in GitLab. It carries the `review` label, the `backlog` label is gone, and the issue is still open, because `review` is not a terminal state. Had the transition targeted `done` or `wontfix`, Sortie would have closed the issue in the same request that swapped the label.
+Now open the issue in GitLab. It carries the `review` label, the `backlog` label is gone, and the issue is still open, because `review` is not a terminal state. Had the transition targeted `done` or `wontfix`, Sortie would also have closed the issue, with a second request after the label swap.
 
 Neither change shows up as a comment on the issue. GitLab records a label swap and a state change as system notes in the activity feed, and Sortie filters system notes out when it reads an issue's comments, so nothing Sortie did here pollutes the thread an agent would later read.
 
-Open `http://127.0.0.1:7678/`. Sortie serves the dashboard there by default, with no configuration required. The address opens [Overview](/reference/dashboard/#overview), and **Ended today** names issue `2` with the ending "review". The completed session is a row on [History](/reference/dashboard/#history), with its status, turns, and duration.
-
-The loop is closed, and the last step is honestly yours. The `sortie/2` branch is pushed and ready, the issue is sitting in `review` with a link to the work, and opening the merge request from that branch is one click in GitLab.
+The `sortie/2` branch is pushed and the issue waits in `review`. To finish, open a merge request from that branch in GitLab.
 
 {{% /steps %}}
 
@@ -311,12 +333,12 @@ We ran the complete Sortie lifecycle with the Claude Code CLI on top of the GitL
 
 - **Poll**: Sortie watched GitLab for open issues carrying the `backlog` label.
 - **Clone**: The `after_create` hook cloned the repository into a per-issue workspace.
-- **Branch**: The `before_run` hook created a clean feature branch named from the issue's `iid`.
+- **Branch**: The `before_run` hook created a feature branch named from the issue's `iid`.
 - **Code**: Claude Code read the codebase, wrote an implementation, and ran tests.
 - **Push**: The `after_run` hook committed and pushed the branch to GitLab.
 - **Handoff**: Sortie moved the issue to `review` and released it for a human.
 
-This is the same Claude Code loop that powers the [Jira + Claude Code tutorial](/getting-started/jira-claude-end-to-end/). We swapped the tracker from Jira to GitLab with a config change and nothing else. The agent block, the extension block, the hooks, and the prompt template are the ones you would write for any tracker, which is the whole point of Sortie's adapter design.
+This is the same Claude Code loop that powers the [Jira + Claude Code tutorial](/getting-started/jira-claude-end-to-end/). We swapped the tracker from Jira to GitLab with a config change. The agent block, the `claude-code` block, the hooks, and the prompt template are the ones you would write for any tracker.
 
 ## Where to go next
 

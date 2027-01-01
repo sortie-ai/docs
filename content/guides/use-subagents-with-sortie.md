@@ -44,10 +44,15 @@ agent:
   max_turns: 3
 hooks:
   after_create: |
-    git clone --depth 1 git@github.com:acme/backend.git .
+    git clone --depth 1 --no-single-branch git@github.com:acme/backend.git .
   before_run: |
-    git fetch origin main
-    git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+    set -e
+    git fetch origin
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
+    fi
 ---
 
 You are a senior engineer working on task:

@@ -16,10 +16,11 @@ For a guided walkthrough of this setup against a live project, see the [GitLab i
 - Sortie installed and on your `PATH`, with the quick start completed using the file adapter ([quick start](/getting-started/quick-start/))
 - A GitLab project whose issues you can write to, on GitLab.com or on a self-managed instance
 - A GitLab access token (creation steps below)
+- A coding agent for the real run at the end, installed and signed in (the examples use [Claude Code](/reference/adapter-claude-code/))
 
 ## Create an access token
 
-Three token types reach the issue surface: personal, project, and group access tokens. All three travel in the same header and all three work. Sortie does not use OAuth 2.0 access tokens, because it runs headless and implements no interactive authorization flow.
+Personal, project, and group access tokens all work, and all travel in the same header. Sortie does not use OAuth 2.0 access tokens, because it runs headless and implements no interactive authorization flow.
 
 Prefer a **project access token**. It is the least-privilege option, and the containment is enforced by the server rather than by convention: the token authenticates as a generated bot user confined to one project, and a request against a sibling project in the same group returns `404 Project Not Found`. Create it under the project's **Settings > Access tokens**.
 
@@ -53,8 +54,8 @@ The adapter runs no prefix or length check on the value. A GitLab administrator 
 Prove the token works before you wire it in. `GET /api/v4/user` is the cheapest call that both validates the credential and returns the automation identity:
 
 ```bash
-curl -s -H "PRIVATE-TOKEN: $SORTIE_GITLAB_TOKEN" \
-  https://gitlab.com/api/v4/user
+printf 'PRIVATE-TOKEN: %s\n' "$SORTIE_GITLAB_TOKEN" |
+    curl --fail-with-body -sS -H @- https://gitlab.com/api/v4/user
 ```
 
 Swap the host for your instance on self-managed. A valid token returns your user record on HTTP 200. An invalid token returns `401 {"message":"401 Unauthorized"}`, a revoked one returns `401 {"error":"invalid_token"}` naming the revocation, and a valid token missing the scope returns `403 {"error":"insufficient_scope"}`.
@@ -178,13 +179,13 @@ Filter by label, or combine constraints with `&`:
 query_filter: "labels=agent-ready&not[labels]=needs-triage"
 ```
 
-Eight keys are reserved. The adapter sets `state`, `issue_type`, `order_by`, `sort`, `page`, `per_page`, `pagination`, and `with_labels_details` itself, and a fragment naming any of them is rejected at construction, because overriding one changes correctness rather than scope:
+Some keys are reserved. The adapter sets `state`, `issue_type`, `order_by`, `sort`, `page`, `per_page`, `pagination`, and `with_labels_details` itself, and a fragment naming any of them is rejected at construction, because overriding one changes correctness rather than scope:
 
 ```
 gitlab: tracker.query_filter key "state" is owned by the adapter and cannot be overridden
 ```
 
-Everything else must be one of the eighteen keys the issue-list route honors, with GitLab's `not[...]` negation hash accepted for the subset it actually applies to. The [GitLab adapter reference](/reference/adapter-gitlab/#query-filter) lists the complete allowlist, the negatable subset, and the remaining construction-time rejections.
+Every other key must be one that the issue-list route honors, with GitLab's `not[...]` negation hash accepted for the subset it actually applies to. The [GitLab adapter reference](/reference/adapter-gitlab/#query-filter) lists the complete allowlist, the negatable subset, and the remaining construction-time rejections.
 
 The `labels` parameter carries edges worth knowing before you rely on it. It is AND across comma-separated names, so an issue must carry every name you list. It is case-sensitive, unlike the state matching above. A name that resolves to no label returns an **empty** set rather than dropping the filter, so a misspelling shows up as "no candidates" instead of "every candidate".
 
@@ -248,7 +249,7 @@ You are a senior engineer. Your work is tracked by Sortie.
 
 This configuration polls every 45 seconds, picks up issues assigned to the token's identity in `backlog` or `in-progress`, runs up to 3 agent turns per issue, and moves completed issues to the `review` label. Issues reaching `done` or `wontfix` are closed automatically.
 
-`in_progress_state` is an orchestrator-level field rather than a GitLab one: the adapter never reads it, and the orchestrator uses it to transition an issue at the start of each worker attempt. That move runs through the same label transition as any other, so `in-progress` must be a label your project uses and must appear in `active_states`.
+Sortie moves an issue to `in_progress_state` at the start of each attempt, with the same label transition as any other, so `in-progress` must be a label your project uses and must appear in `active_states`.
 
 For every tracker field and its validation rules, see the [GitLab adapter reference](/reference/adapter-gitlab/) and the [WORKFLOW.md reference](/reference/workflow-config/). For prompt template syntax, see [How to write a prompt template](/guides/write-prompt-template/).
 
@@ -286,7 +287,7 @@ The `owner` and `repo` your hook writes to `.sortie/scm.json` are joined with a 
 
 Auto-merge, branch deletion, and label removal need no scope beyond the `api` you already granted: GitLab has one coarse write scope rather than a split between contents and merge requests. At startup Sortie reads the token's own introspection route once. A classic token whose scopes omit `api` fails that check and auto-merge stays off for the life of the process. A fine-grained token reports no permission detail there, so the check cannot classify it and auto-merge proceeds; confirm such a token's permissions yourself.
 
-Two GitLab behaviors are worth knowing before you turn auto-merge on. `strategy: rebase` is not a per-call option on GitLab, so it merges the same way as `merge` and logs a warning; the project's own **Merge method** setting under **Settings > Merge requests** governs whether a merge rebases.
+Before you turn auto-merge on, know how GitLab differs. `strategy: rebase` is not a per-call option on GitLab, so it merges the same way as `merge` and logs a warning; the project's own **Merge method** setting under **Settings > Merge requests** governs whether a merge rebases.
 
 And branch protection refuses a merge with `401` rather than the `403` the rest of the API uses for a permission failure, so an auth error from the merge route means either an invalid token or a token identity that may not merge into the target branch. Sortie's message names both.
 
@@ -300,13 +301,13 @@ For the routes behind these operations, the mergeability mapping, and the full t
 sortie validate ./WORKFLOW.md
 ```
 
-`sortie validate` parses the front matter, compiles the prompt template, and runs the GitLab checks **without contacting GitLab**. It catches the endpoint and project shape faults described above, the state-list advisories (an empty or padded entry, an `active_states` and `terminal_states` overlap), and any `query_filter` allowlist violation, reported by the same parser the constructor uses so the offline verdict cannot drift from the startup one.
+`sortie validate` parses the front matter, compiles the prompt template, and runs the GitLab checks **without contacting GitLab**. It catches the endpoint and project shape faults described above, the state-list advisories (an empty or padded entry, an `active_states` and `terminal_states` overlap), and any `query_filter` allowlist violation.
 
 It also warns on an `http` endpoint, on an endpoint already ending in `/api/v4`, on an `api_key` with surrounding whitespace, and, when `api_key` is empty, points you at `$SORTIE_GITLAB_TOKEN`.
 
 With a `reactions` block present, validation also covers the forge configuration offline: an `auto_merge` `strategy` outside `merge`, `squash`, and `rebase`, a `bot_usernames` value that is not a list of strings, and a reaction `provider` that names no registered adapter or differs across the active reactions.
 
-Being offline is the limit worth holding on to: validation does not resolve your project, your token, or your labels. Those are construction-time checks, and the token's scope is checked later still, when the auto-merge preflight runs at startup.
+Validation does not check your project, your token, or your labels. Sortie checks those at startup, and checks the token's scope when auto-merge is on.
 
 ### Run one read-only poll
 
@@ -314,7 +315,7 @@ Being offline is the limit worth holding on to: validation does not resolve your
 sortie --dry-run ./WORKFLOW.md
 ```
 
-Building the adapter runs three calls before any issue is fetched:
+Building the adapter makes these calls before it fetches any issue:
 
 1. **Token introspection** against `GET /personal_access_tokens/self` is advisory. It reports the credential's scopes, activity, and expiry, warns when the token is revoked or inactive, and never blocks construction.
 2. **The project read** against `GET /projects/{project}` is the authoritative gate. A failure here fails startup.
@@ -328,9 +329,9 @@ level=ERROR msg="failed to construct tracker adapter" error="tracker: tracker_no
 
 That message names both possibilities because GitLab cannot tell them apart for you. A project-scoped 404 is byte-identical whether the project does not exist or your token's identity is not a member of it: GitLab masks the existence of private resources rather than returning 403, so an unauthorized caller cannot enumerate them.
 
-The asymmetry to hold on to is that a bad *token* returns 401, so a 401 is a credential problem and a 404 is one of those two. The `token authenticated` value in the message tells you which introspection saw, which usually resolves it: a `true` alongside a 404 points at the project path or at the token's membership, not at the token itself.
+The asymmetry to hold on to is that a bad *token* returns 401, so a 401 is a credential problem and a 404 is one of those two. The `token authenticated` value in the message usually settles it. A `true` alongside a 404 points at the project path or at the token's membership, not at the token itself.
 
-Once the adapter builds, `--dry-run` fetches one page of candidates and reports them without dispatching:
+When these checks pass, `--dry-run` fetches one page of candidates and reports them without dispatching:
 
 ```
 level=INFO msg="dry-run: candidate" issue_identifier=42 state=backlog would_dispatch=true
@@ -341,18 +342,10 @@ level=INFO msg="dry-run: complete" candidates_fetched=3 would_dispatch=3 ineligi
 
 ### Run Sortie
 
+A real run starts your coding agent, which spends tokens.
+
 ```bash
 sortie ./WORKFLOW.md
 ```
 
-A real run dispatches an eligible candidate, and when the agent finishes Sortie transitions the issue to your `handoff_state`. Watch one issue move to the `review` label in GitLab, which GitLab creates if the project does not carry it yet, and watch the same session appear in the dashboard.
-
-## What we configured
-
-1. **Created a scoped token**, preferring a project access token for its server-enforced single-project containment, with the `api` scope and an access level that permits issue writes, sent verbatim in the `PRIVATE-TOKEN` header.
-2. **Pointed Sortie at the instance** by setting `tracker.endpoint` for a self-managed deployment, and omitting it on GitLab.com, where it defaults to `https://gitlab.com`.
-3. **Set the project** with `tracker.project` as a plain namespace path of any depth, or as the numeric project ID when the deployment must survive a rename.
-4. **Mapped the label-driven states** with `active_states`, `terminal_states`, and `handoff_state`, project labels GitLab creates on demand, with the adapter resolving stored casing so a variant does not become a duplicate. A terminal target closes the issue, an active target reopens it, and a handoff target leaves it open for a reviewer.
-5. **Scoped candidates** with a `query_filter` URL fragment, using `scope=assigned_to_me` to select the automation identity's work, checked against a closed allowlist so a typo fails at startup instead of widening the candidate set.
-6. **Reacted to merge requests** with `provider: gitlab` on each reaction kind, reusing the tracker's credentials, and relying on the `api` scope you already granted for auto-merge, branch deletion, and label removal.
-7. **Verified the connection** offline with `sortie validate`, then online with `sortie --dry-run`, watching candidates fetch before running Sortie for real.
+A real run dispatches an eligible candidate, and when the agent finishes Sortie transitions the issue to your `handoff_state`. Watch one issue move to the `review` label in GitLab, which GitLab creates if the project does not carry it yet. The session also shows in the dashboard. A new installation shows it only after you open the setup link from the terminal and [create the administrator](/guides/set-up-sign-in/#create-the-administrator).

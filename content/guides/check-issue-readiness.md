@@ -77,7 +77,7 @@ Title: {{ .issue.title }}
 
 An issue is ready when a person who has never seen it could tell from the text alone what behavior to change or add, where in the product it happens, and how to tell the work is done. Read the repository to check that what the issue names exists. Do not create, edit or delete any file other than .sortie/status.
 {{ if .park }}
-You stopped on this issue earlier and a person has since released it: {{ .park.statement }}
+A person released this issue after it was parked.{{ if .park.statement }} You stopped on it earlier: {{ .park.statement }}{{ end }}
 Check it again against the description above and any new comments.
 {{ end }}
 When you have decided, write the verdict to .sortie/status and stop.
@@ -193,7 +193,7 @@ For the vague issue:
   What should it do instead of what it does now?
   ```
 
-- `GET /api/v1/state` lists the issue under `parked` with `"reason": "agent_blocked"`, `"rule_name": "readiness"`, and `"label": "needs-human"`. The dashboard shows the attention item "Parked: the agent needs a person". See the [HTTP API reference](/reference/http-api/#get-apiv1state-system-state) and the [dashboard attention items](/reference/dashboard/#attention-items).
+- `GET /api/v1/state`, called with an [API token](/guides/create-api-tokens/#create-a-token), lists the issue under `parked` with `"reason": "agent_blocked"`, `"rule_name": "readiness"`, and `"label": "needs-human"`. The dashboard has the attention item "Parked: the agent needs a person". On a new installation, [set up sign-in](/guides/set-up-sign-in/) to see either one. See the [HTTP API reference](/reference/http-api/#get-apiv1state-system-state) and the [dashboard attention items](/reference/dashboard/#attention-items).
 - The issue never gets `stage-implement`, and no `implement` run starts.
 
 The parking label is `needs-human` unless `reactions.review_comments.escalation_label` names another. A parked issue stays in its active state; it is held out of dispatch, not closed.

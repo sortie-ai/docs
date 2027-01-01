@@ -156,7 +156,7 @@ Under the launch flags Sortie passes, Claude Code exposes no route for answering
 
 | Denied tool | Consequence |
 |---|---|
-| `AskUserQuestion` | A genuine question addressed to a person. The attempt ends at once with the [`turn_input_required`](/reference/errors/#agent-errors) error, the claim is released rather than retried, and the run is recorded with status `needs_person`. |
+| `AskUserQuestion` | A genuine question addressed to a person. The attempt ends at once with the [`turn_input_required`](/reference/errors/#agent-errors) error, is not retried, and is recorded with status `needs_person`. An ordinary run [parks its issue](/reference/state-machine/#runs-that-wait-for-a-person). |
 | Any other tool | A request for consent to act, already denied by the runtime. The session continues, and the agent may reach the result another way. |
 
 ---
@@ -374,7 +374,10 @@ The outcome is not decided by the exit code alone. The shared decision table eva
 | Orchestrator cancelled the turn while the process was still running | `turn_cancelled` | `turn_cancelled` |
 | Exit code `127`, after writing output | `turn_failed` | `agent_not_found` |
 | `result` event with subtype `success` and `is_error` false | `turn_completed` | _(none)_ |
-| `result` event that is `is_error` or has any other subtype | `turn_failed` | `turn_failed` |
+| Failed `result` (`is_error`, or any other subtype) after an `assistant` event reporting `authentication_failed` | `turn_failed` | `credential_unverified` |
+| Failed `result` with `api_error_status` 429 after a `rejected` `rate_limit_event` whose `overageStatus` is empty or `rejected` | `turn_failed` | `usage_limit` |
+| Failed `result` that reports a [token limit](#token-limits) | `turn_failed` | `turn_token_limit` |
+| Any other failed `result` | `turn_failed` | `turn_failed` |
 | No `result` event, the process exited before writing a line the adapter decodes as an event, whatever its exit status | `turn_failed` | `port_exit`, as the [early exit report](/reference/errors/#early-exit-report) |
 | No `result` event, non-zero exit, including death by a signal Sortie did not send | `turn_failed` | `port_exit` |
 | No `result` event, exit `0`, no message from the agent and no tool call this turn | `turn_failed` | `turn_failed` |
@@ -385,6 +388,26 @@ The human-input, cancellation, and exit-`127` rows are decided before the adapte
 A process ended by a signal Sortie did not send, such as the kernel's out-of-memory killer, is a non-zero exit, and the error text names the signal, for example `signal: killed`.
 
 The work test reads this turn's own stream rather than the run-cumulative token figure. A message from the agent is a `text` content block carrying text on an `assistant` message; a tool call is a `tool_use` or `tool_result` block. Stderr from a failing turn is re-emitted at WARN level.
+
+### Token limits
+
+A failed `result` with `is_error` true reports a token limit in these cases:
+
+| `terminal_reason` | Reports a token limit |
+|---|---|
+| `rapid_refill_breaker` (the context fills again right after each compaction) | Yes |
+| `prompt_too_long` or `blocking_limit` | Yes, unless the turn's newest compaction failed with a `compact_error` other than `exhausted` or `too_few_groups` |
+| Any other | Only when the turn's newest `assistant` event carries the error `max_output_tokens` (an answer cut at the output limit or at a full window) |
+
+The compaction condition keeps a healthy session out: a compaction that fails during a provider outage ends the same way, and the session works again once the provider is back.
+
+These endings are not reported as a token limit:
+
+| Ending | Outcome |
+|---|---|
+| A refused prompt after a compaction that failed for another cause | `turn_failed`, retried |
+| A request too large for the API (`terminal_reason` `image_error`) | `turn_failed`, retried |
+| A prompt above about 128 KiB on Linux, which fails before the CLI reads it, because it is passed on the command line | `port_exit`, retried |
 
 ### Stdout read failure
 

@@ -45,11 +45,16 @@ workspace:
 # --- Hooks ------------------------------------------------------------
 hooks:
   after_create: |                     # Runs once, in the freshly created (empty) workspace
-    git clone --depth 1 git@github.com:myorg/myrepo.git .
+    git clone --depth 1 --no-single-branch git@github.com:myorg/myrepo.git .
     go mod download
   before_run: |                       # Runs before each agent attempt
-    git fetch origin main
-    git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+    set -e
+    git fetch origin
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
+    fi
   after_run: |                        # Runs after each agent attempt
     make fmt 2>/dev/null || true
     git add -A
@@ -107,6 +112,11 @@ dispatch:
 
 # --- Reactions (post-PR feedback loops) ---------------------------
 reactions:
+  ci_failure:
+    provider: github                      # CI status provider
+    hold_handoff: true                    # hand off after the checks finish; default false
+    hold_timeout_ms: 7200000              # longest hold (2h)
+    ignore_checks: [codecov/patch]        # check names to leave out
   review_comments:
     provider: github                      # SCM adapter for review polling
     escalation: label                     # "label" or "none" ("comment" is deprecated)
@@ -171,8 +181,10 @@ claude-code:
 
 # --- Server -----------------------------------------------------------
 server:
-  port: 9090                          # HTTP observability server (default: 7678, 0 to disable)
-  host: "0.0.0.0"                     # Bind address (default: 127.0.0.1)
+  port: 9090                          # Dashboard, API, and metrics (default: 7678, 0 to disable)
+  host: "127.0.0.1"                   # Bind address, an IP address (default: 127.0.0.1)
+  public_url: https://sortie.example.com  # Address people open; setup, invite, and reset links start with it
+  trusted_proxies: ["127.0.0.1"]      # HTTPS proxy whose X-Forwarded-Proto is believed
 
 # --- Logging ----------------------------------------------------------
 logging:
@@ -188,7 +200,7 @@ token_rates:
     cache_write_per_mtok: 3.75        # USD per million cache-write tokens
 
 # --- Database ---------------------------------------------------------
-db_path: .sortie.db                   # SQLite file (relative to WORKFLOW.md)
+db_path: .sortie.db                   # SQLite file beside WORKFLOW.md; one running Sortie per database
 ---
 
 You are a senior engineer working on {{ .issue.identifier }}.
@@ -225,9 +237,9 @@ Issue tracker connection and query settings.
 | `active_states`   | list of strings | `[]`                  | Issue states eligible for dispatch. No tracker supplies a default list, and an empty list dispatches nothing. |
 | `terminal_states` | list of strings | `[]`                  | Issue states that trigger workspace cleanup. This is the primary removal ground and is always on; the opt-in age bound in [`workspace.retention_days`](#workspace) is the second. No tracker supplies a default list. Required and non-empty for `github`, `gitea`, and `gitlab`. |
 | `query_filter`    | string          | `""`                  | Query fragment that narrows candidate and terminal-state queries. For Jira: a JQL expression appended to the query. For Linear: an `IssueFilter` JSON object merged into the query (see the Linear example below). For Gitea: a URL query fragment merged into the repository issue-list query (see the Gitea example below). For GitLab: a URL query fragment merged into the project issue-list query, key-checked against a closed allowlist (see the GitLab example below). |
-| `handoff_state`   | string          | _(absent)_            | Target state after a successful agent run. A run whose dispatch rule carries `next` advances the issue to the next stage instead and writes no state; it takes this write only when the hop is not made. See [Stage chains](#stage-chains). Absent disables handoff, and a rule that carries `next` requires it. |
+| `handoff_state`   | string          | _(absent)_            | Target state after a successful agent run, written when the run ends, or after the pull request's checks finish under [`reactions.ci_failure.hold_handoff`](#reactionsci_failure), which requires this field. A run whose dispatch rule carries `next` advances the issue to the next stage instead and writes no state; it takes this write only when the hop is not made. See [Stage chains](#stage-chains). Absent disables handoff, and a rule that carries `next` requires it. |
 | `no_change_state` | string          | _(absent)_            | Target state for a run that declared the requested outcome already held (`no-change-needed` on `.sortie/status`). Absent falls back to `handoff_state`. A declared run on a rule that carries `next` advances to the next stage instead, and this target applies only when that hop is not made. Requires `handoff_state` to be set, and must equal `handoff_state` or name a member of `terminal_states`. It is the one target-state field allowed to name a terminal state. See [handoff evidence: declaring that nothing needed changing](/reference/state-machine/#declaring-that-nothing-needed-changing). |
-| `handoff_evidence` | string         | `"observed"`           | Evidence policy consulted before the handoff write. `observed` withholds the write only on a positively observed absence of workspace change; `strict` also withholds it when evidence cannot be determined; `off` performs no evidence check and leaves the write governed by the other handoff conditions alone. See [state machine reference](/reference/state-machine/#handoff-evidence). |
+| `handoff_evidence` | string         | `"observed"`           | Evidence policy consulted before the handoff write, and before a [handoff hold](/reference/reactions/#handoff-hold) begins. `observed` withholds the write only on a positively observed absence of workspace change; `strict` also withholds it when evidence cannot be determined; `off` performs no evidence check and leaves the write governed by the other handoff conditions alone. See [state machine reference](/reference/state-machine/#handoff-evidence). |
 | `in_progress_state` | string        | _(absent)_            | Target state for dispatch-time transition at the start of each worker attempt. Absent disables dispatch-time transitions. |
 | `api_version`     | string          | `"3"`                 | Jira REST API version: `"3"` for Jira Cloud, `"2"` for Jira Server / Data Center. Quote the value; a bare integer draws a `sortie validate` advisory. Adapters other than Jira ignore this field. `sortie validate` rejects a value other than `"2"` or `"3"`, and rejects `"2"` against an `.atlassian.net` endpoint. See the [Jira adapter reference](/reference/adapter-jira/#api_version) for deployment-mode behavior and [offline validation](/reference/adapter-jira/#offline-validation) for the full check list. |
 | `comments.on_dispatch`   | bool   | `false`               | Deprecated. Post a tracker comment when a worker is dispatched. See [Tracker comments](#tracker-comments).                     |
@@ -421,7 +433,7 @@ Base directory for per-issue workspaces, and the optional age bound on how long 
 | Field            | Type    | Default                           | Description                                                          |
 | ---------------- | ------- | --------------------------------- | -------------------------------------------------------------------- |
 | `root`           | path    | `<system-temp>/sortie_workspaces` | Base directory. Per-issue subdirectories are created under this path. |
-| `retention_days` | integer | `0`                               | Maximum age in days of a workspace's latest recorded activity before the periodic sweep removes it. `0` disables the bound. |
+| `retention_days` | integer | `0`                               | Maximum age in days of a workspace's latest recorded activity before the periodic sweep removes it. It also limits how long a pull request fix reaction can stay [held](/reference/reactions/#held-fix-reactions). `0` disables both. |
 
 `~` expands to the user's home directory. All `$VAR` and `${VAR}` references are expanded at any position. Issue identifiers are sanitized to `[A-Za-z0-9._-]` for subdirectory names; other characters become `_`.
 
@@ -457,13 +469,15 @@ Directory modification time is not used, and was rejected deliberately: lifecycl
 
 A workspace with neither timestamp is retained, never removed. Absence of a record is not evidence of age, and that case covers a run that never completed, a directory produced by an operator or a hook, and a directory Sortie did not create.
 
-Two exclusions are absolute. A workspace whose issue holds an entry in the running map or the retry map is never removed, whatever its age and however large the directory. A workspace pinned by an unexpired pending reaction is excluded until that entry expires, a bound set by that reaction kind's `watch_window_ms` (30 minutes by default, up to 24 hours by default for `ci_failure`), or until its standing escalation ends, which no window ages out. A `review_comments` entry whose pull request is [waiting on a required approval](/reference/reactions/#waiting-on-a-required-approval) is held past the window too; see the [reactions reference](/reference/reactions/#retry-budgets) for which reaction kinds pin a workspace and which do not. Everything else on disk is a candidate.
+Two exclusions are absolute. A workspace whose issue holds an entry in the running map or the retry map is never removed, whatever its age and however large the directory. A workspace pinned by an unexpired pending reaction is excluded until that entry expires, a bound set by that reaction kind's `watch_window_ms` (30 minutes by default, up to 24 hours by default for `ci_failure`), counted from the point the [reactions reference](/reference/reactions/#retry-budgets) gives for that kind, or until its standing escalation ends, which no window ages out. A `review_comments` entry whose pull request is [waiting on a required approval](/reference/reactions/#waiting-on-a-required-approval) is held past the window too, and a [held fix reaction](/reference/reactions/#held-fix-reactions) keeps restarting its window; see the [reactions reference](/reference/reactions/#retry-budgets) for which reaction kinds pin a workspace and which do not. Everything else on disk is a candidate.
 
-The bound removes directories and does nothing else. It performs no tracker write, no source-control write, and no change to reaction state, so a workspace removed by age leaves every reaction latch exactly as it found it. Removal runs through the same path as terminal cleanup, so workspace key sanitization, containment under `root`, and the [`before_remove` hook](/guides/setup-workspace-hooks/) all apply unchanged.
+The sweep removes directories and does nothing else. It performs no tracker write, no source-control write, and no change to reaction state, so a workspace removed by age leaves every reaction latch exactly as it found it. Removal runs through the same path as terminal cleanup, so workspace key sanitization, containment under `root`, and the [`before_remove` hook](/guides/setup-workspace-hooks/) all apply unchanged.
 
-`retention_days` reloads dynamically. A change applies on the next sweep pass, with no restart.
+`retention_days` reloads dynamically, with no restart. A change applies on the next sweep pass, and to a held reaction at its next check.
 
 The bound never removes a workspace whose latest activity is inside the window, so a deployment that processes many issues quickly still holds every workspace produced during the last window. Size the disk for that, not for the steady state.
+
+Outside the sweep, the same number of days limits a hold. A fix reaction that stays held for longer, because the issue is parked, over a budget, or outside the handoff state, stops watching its pull request. Sortie applies this at the reaction's next check.
 
 > [!WARNING]
 > Changing `workspace.root` and restarting leaves old workspace directories on disk. Sortie scans only the currently configured root during startup cleanup. Remove old directory contents manually before switching roots.
@@ -548,8 +562,8 @@ For the practical walkthrough, see [how to set up workspace hooks: start a servi
 
 Hook subprocesses do not inherit the full parent process environment. They receive:
 
-- A POSIX allowlist: `PATH`, `HOME`, `SHELL`, `TMPDIR`, `USER`, `LOGNAME`, `TERM`, `LANG`, `LC_ALL`, `SSH_AUTH_SOCK`.
-- All parent environment variables prefixed with `SORTIE_`.
+- On Linux and macOS, this allowlist: `PATH`, `HOME`, `SHELL`, `TMPDIR`, `USER`, `LOGNAME`, `TERM`, `LANG`, `LC_ALL`, `SSH_AUTH_SOCK`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`. Windows has [its own list](/reference/environment/#inherited-variables).
+- Parent environment variables prefixed with `SORTIE_`, except [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables), which Sortie removes from its environment at start.
 - The orchestrator-injected variables listed above.
 
 All other parent variables are stripped. Secrets such as `JIRA_API_TOKEN` or `AWS_ACCESS_KEY_ID` are not available unless exposed under a `SORTIE_` prefix in the parent environment.
@@ -560,10 +574,16 @@ All other parent variables are stripped. Secrets such as `JIRA_API_TOKEN` or `AW
 ```yaml
 hooks:
   after_create: |
-    git clone --depth 1 git@github.com:myorg/myrepo.git .
+    git clone --depth 1 --no-single-branch git@github.com:myorg/myrepo.git .
     npm ci
   before_run: |
-    git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+    set -e
+    git fetch origin
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
+    fi
   after_run: ./hooks/post-run.sh
   timeout_ms: 120000
 ```
@@ -579,10 +599,10 @@ Coding agent adapter, concurrency, timeouts, and retry behavior. These fields co
 
 | Field                            | Type    | Default         | Description                                                                           |
 | -------------------------------- | ------- | --------------- | ------------------------------------------------------------------------------------- |
-| `kind`                           | string  | `claude-code`   | Agent adapter identifier. Built-in adapters: `claude-code`, `codex`, `agent-client-protocol` (a generic kind driving any runtime that speaks the [Agent Client Protocol](/reference/adapter-agent-client-protocol/), named by `command`), and `mock`, which simulates a session for local testing and launches no process. A workflow that names `copilot-cli` or `opencode` is not refused as an unknown kind. It loads converted onto `agent-client-protocol`; see [Converted agent kinds](#converted-agent-kinds). |
+| `kind`                           | string  | `claude-code`   | Agent adapter identifier. Built-in adapters: `claude-code`, `codex`, `agent-client-protocol` (a generic kind driving any runtime that speaks the [Agent Client Protocol](/reference/adapter-agent-client-protocol/), named by `command`), and `mock`, which simulates a session for local testing and launches no process. Any other name fails the load. |
 | `command`                        | string or list of strings | the kind's default command | Command that launches the agent, read for the default kind only: `dispatch.default.agent` when set, otherwise `agent.kind`. It applies to kinds that run a local subprocess (`claude-code`, `codex`, `agent-client-protocol`). Every one of them except `agent-client-protocol` has a default command (`claude`, `codex app-server`), so `command` can be left out; `agent-client-protocol` has none and requires it, and it also carries the flag or subcommand that puts the named binary into protocol mode. A kind that a [`dispatch` rule](#dispatch) selects, and that is not the default kind, never reads this field and launches its own default command. Adapters that do not start a local process ignore this field. Written as a string, the value is split on whitespace into an argument vector on a local launch and run without a shell, so shell syntax is not interpreted and `~` and `$VAR` are not expanded. When [`worker.ssh_hosts`](#worker) sends the agent to a remote host, the string reaches the remote shell unsplit, so shell syntax in it is interpreted there. Sortie waits for the agent it starts and talks to it, so a string ending in `&` detaches the agent and the session cannot work. Written as a list, element zero is the program and each later element is one argument, passed exactly as written: a local launch neither splits nor expands it, and over SSH each element reaches the remote shell as one word. Use the list form when the program path or an argument contains a space. A list must not be empty, and every element must be a non-empty string. [`SORTIE_AGENT_COMMAND`](/reference/environment/#agent-variables) sets the string form and replaces a list written in the file. |
 | `max_turns`                      | integer | `20`            | Maximum turns per worker session. The worker re-checks tracker state after each turn. |
-| `max_sessions`                   | integer | `0` (unlimited) | Maximum completed sessions per issue before the orchestrator stops retrying. Must be non-negative. The separate `max_consecutive_absences` governs the consecutive-absence ceiling below. A run that a provider usage limit refused is not counted when the provider reported a future reset time and the run's usage report shows no output tokens. Every other refused run counts, including one refused with no reset time and one with no usage report. Reaching this ceiling also posts one comment on the issue naming the session budget and `agent.max_sessions` as the setting that raises it. |
+| `max_sessions`                   | integer | `0` (unlimited) | Maximum completed sessions per issue before the orchestrator stops retrying. Must be non-negative. The separate `max_consecutive_absences` governs the consecutive-absence ceiling below. A run that a provider usage limit refused is not counted when the provider reported a future reset time, the run produced no output tokens, no turn made a model request that no token figure covers, and either the run has a token figure or the runtime is known to show every model request it makes. OpenCode is such a runtime while Sortie has its [session titles off](/reference/adapter-agent-client-protocol/#token-accounting). Every other refused run counts. Reaching this ceiling also posts one comment on the issue naming the session budget and `agent.max_sessions` as the setting that raises it. A failed CI check that Sortie queues a fix for counts too, which affects [how far to raise this ceiling](/reference/reactions/#failing-checks-and-agentmax_sessions) for a waiting fix. |
 | `max_tokens`                     | integer | `0` (unlimited) | Cumulative per-issue token ceiling, counted in tokens without prompt-cache reads: for each session, `total_tokens` less `cache_read_tokens`, floored at zero, with cache writes still counted. This holds for every agent kind; a kind that reports no cache reads counts its full `total_tokens`. Sortie sums that count over every completed session of the issue from run history, adds the running session's own, and stops once the sum reaches a non-zero budget. The dashboard, the JSON API, and the `cost_budget` tool report the same count. Three lanes evaluate it: the retry timer and the poll tick's rebuild each block the next dispatch, and Sortie stops the session already running as soon as a usage figure carries the sum to the ceiling. When this cancellation is what ends the session, it is recorded with status `budget_stopped` and increments `sortie_runs_stopped_by_budget_total`. See [how to control agent costs](/guides/control-costs/#cap-tokens-per-issue). Independent of `max_sessions` and `max_cost_usd`; the first ceiling reached wins. A run whose agent reported no token usage contributes nothing to the sum; that case and a failed token-sum query both allow the dispatch with a warning instead of blocking it. On the in-flight lane a failed read leaves the run going, unless the running session's own spend has reached the ceiling by itself, which needs no read to establish. Must be non-negative. Reaching this ceiling also posts one comment on the issue naming the token budget and `agent.max_tokens` as the setting that raises it, and counting the sessions stopped in flight when there were any. `token_warning_percent`, below, warns before this ceiling stops a run. |
 | `max_cost_usd`                   | number  | `0` (unlimited) | Per-issue ceiling on the issue's estimated cost, in US dollars. The figure is the cost recorded with each of the issue's finished runs plus the running session's live estimate, each priced under the rates in force; see [`token_rates`](#token_rates) and [`price_table`](#price_table) for where prices come from. It is Sortie's estimate, not your provider's bill, and can differ from a cost your runtime reports. Unlike `max_tokens`, it counts prompt-cache reads, because they are priced. Three lanes evaluate it, the same three as `max_tokens`: the retry timer and the poll tick's rebuild each block the next dispatch, and Sortie stops the session already running as soon as a usage figure carries the figure to the ceiling. A held issue is recorded with reason `money_budget`; when several ceilings are reached at once, `money_budget` wins over `token_budget`, which wins over `session_budget`. A session stopped in flight is recorded with status `budget_stopped`, its error stating the estimated cost against the ceiling (`Sortie stopped the run because the issue's estimated cost, $12.40, reached its limit of $10.00.`), and increments `sortie_runs_stopped_by_budget_total` with reason `money_budget`. Reaching the ceiling also posts one comment on the issue naming the money budget and `agent.max_cost_usd` as the setting that raises it, stating the estimated cost against the ceiling (prefixed `at least` when the cost is a lower bound), and counting the sessions stopped in flight when there were any. The hold clears on the next poll tick after the ceiling is raised above what the issue has used, or removed. A session stops at the first usage figure after the spend, so a run can pass the ceiling by what the agent spends before that report: about one model request for a kind whose figures arrive during each turn, a whole turn for a kind whose figures arrive when a turn ends. Leave headroom below the amount you cannot afford to exceed. A run Sortie cannot fully price, because no rate prices its model or a token class it spent has no rate, or whose usage was not fully reported, makes the figure a lower bound: the ceiling counts only what was priced, and while that lower bound is below the ceiling Sortie logs `money budget cannot be fully evaluated, allowing dispatch` and dispatches. A failed read of the issue's run history also allows the dispatch, with a warning. On the in-flight lane a failed read leaves the run going, unless the running session's own estimate has reached the ceiling by itself. The ceiling cannot be reached for a kind whose sessions report no token usage, and it holds no issue while no rate source is available. [`sortie validate`](/reference/cli/#validate) and the running service report these as the warnings `agent.max_cost_usd.no_usage_reporting` and `agent.max_cost_usd.no_rate_source`; neither blocks dispatch. The built-in price table is on by default, so runs are priced with no configuration. Must be a finite, non-negative number, written as a number or a quoted number. Overridable through `SORTIE_AGENT_MAX_COST_USD`. `token_warning_percent` applies to `max_tokens` only. While the ceiling is above `0`, the `cost_budget` tool also reports the issue's money figures; see the [agent extensions reference](/reference/agent-extensions/#cost_budget). See [how to control agent costs](/guides/control-costs/#cap-an-issues-spend-in-dollars). |
 | `max_daily_cost_usd`             | number  | `0` (no ceiling) | Instance-wide ceiling on estimated cost, in US dollars, for the current UTC calendar day, across all issues. The day starts at 00:00 UTC. Its spend is the cost recorded with every run that ended in it plus the live estimate of the sessions running now, each priced under the rates in force; see [`token_rates`](#token_rates) and [`price_table`](#price_table). It is Sortie's estimate, not your provider's bill. While the spend is at or above the ceiling, Sortie starts no new agent session. The poll tick dispatches nothing, and each candidate it holds increments `sortie_candidate_holds_total` with reason `daily_spend_ceiling`. A retry that comes due, whether a failure retry, a continuation, or a pull request reaction, is kept, not dispatched: its attempt number, error, and stored entry stay as they were, and it is checked again after `polling.interval_ms`. Sessions already running are not stopped, so the day's total can pass the ceiling by what they spend. Nothing in this setting counts against an issue's own `max_sessions`, `max_tokens`, or `max_cost_usd`. The hold ends on the first poll tick or retry check after the UTC day ends, after the ceiling is raised above the day's spend, or after it is removed, and dispatch resumes only once every reached window (day, week, month) has cleared. A run Sortie cannot fully price, or whose usage was not fully reported, makes the figure a lower bound: the ceiling counts only what was priced, and while that lower bound is below the ceiling Sortie logs `spend ceiling cannot be fully evaluated, allowing dispatch` once for the window and dispatches. A failed read of run history keeps the last result and logs `spend ceiling check failed, keeping the last result`; with no earlier result the window does not hold. [`sortie validate`](/reference/cli/#validate) and the running service warn with `agent.max_daily_cost_usd.no_usage_reporting` for a kind that reports no token usage, which the ceiling cannot count, and `agent.max_daily_cost_usd.no_rate_source` while no price source is available; neither blocks dispatch. A hold shows as the `spend_ceiling_reached` attention item, in the **Budget** card of the **Usage** section of the dashboard's **Overview**, and in the `spend_ceiling` member of `GET /api/v1/state`. Must be a finite, non-negative number, written as a number or a quoted number. Overridable through `SORTIE_AGENT_MAX_DAILY_COST_USD`. See [how to control agent costs](/guides/control-costs/#cap-what-the-whole-instance-spends). |
@@ -606,56 +626,9 @@ All other fields apply to future dispatches only, except where the per-field Dyn
 
 ### Converted agent kinds
 
-Sortie has no `copilot-cli` or `opencode` agent kind. A workflow that names one of them in `agent.kind`, `dispatch.default.agent`, or a `dispatch.rules[i].agent` loads converted onto `agent-client-protocol`, the kind that runs Copilot CLI as `copilot --acp` and OpenCode as `opencode acp`. Sortie reports one warning per converted kind, the [`agent.kind.retired` check](/reference/cli/#advisory-warnings), from `sortie validate` and in the run log.
+A retired agent kind has no adapter, but Sortie converts it onto a replacement kind at load instead of refusing it. The list of retired kinds is empty: every unregistered name fails the load.
 
-The conversion happens in memory each time the configuration loads. Sortie never rewrites `WORKFLOW.md`, so the warning stays until no field names the converted kind. The conversion is temporary, and the warning says a later release ends it. Converted runs are recorded under `agent-client-protocol` in run history and `sortie stats`.
-
-A key the workflow's own `agent-client-protocol` block already sets keeps its value whole: a block that sets `args`, for example, receives none of the switches a `copilot-cli` conversion writes. The conversion creates the block when the file has none, and the warning lists each setting it wrote.
-
-A dispatch rule's own `copilot-cli` or `opencode` block converts into that rule's `agent-client-protocol` block, after the rule's block is laid over the kind's top-level block. The warning names a rule's setting as `dispatch.rules[<i>].agent-client-protocol.<key>` where it differs from the top-level one.
-
-When `agent-client-protocol` is already the default kind, the conversion writes nothing. The sessions keep `agent.command` and the `agent-client-protocol` settings as written, every setting of the converted kind is dropped, and a remote launch carries no credential variable on the converted kind's account. The warning says so.
-
-A value the conversion cannot carry stops the load with a configuration error, and so does a workflow that names both kinds while `agent-client-protocol` is not its default kind, because the two conversions launch different commands; see [conversion errors](/reference/errors/#startup-and-configuration-errors).
-
-#### `copilot-cli`
-
-A `copilot-cli` conversion puts every switch it derives from the settings in `agent-client-protocol.args`, never in the command. While the conversion governs the sessions, a remote launch carries `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, and `GITHUB_TOKEN` from Sortie's environment, as listed under [variables carried to a remote agent](/reference/environment/#variables-carried-to-a-remote-agent), with no `worker.ssh_pass_env` entry.
-
-| What the workflow sets | What the conversion writes |
-|---|---|
-| `agent.command`, while `copilot-cli` is the default kind | A launch of that command followed by `--acp`. Without a command, or while another kind is the default, the launch is `copilot --acp`. |
-| `copilot-cli.model` | `--model <value>` in `args`, and `agent-client-protocol.model`. |
-| `copilot-cli.effort` | `--reasoning-effort <value>` in `args`, and `agent-client-protocol.effort`. |
-| `copilot-cli.agent` | `agent-client-protocol.config_options` with `agent` set to the value. |
-| `copilot-cli.allowed_tools` | `--allow-tool <value>` in `args`. `--allow-all` goes in `args` whenever this key is absent or holds only whitespace. |
-| `copilot-cli.denied_tools`, `copilot-cli.available_tools`, `copilot-cli.excluded_tools` | `--deny-tool`, `--available-tools`, and `--excluded-tools` with the value, in `args` beside `--allow-all`. |
-| `copilot-cli.disable_builtin_mcps: true`, `copilot-cli.experimental: true` | `--disable-builtin-mcps` and `--experimental` in `args`. |
-| `copilot-cli.disable_builtin_mcps: false`, `copilot-cli.experimental: false`, `copilot-cli.no_custom_instructions: false`, an empty `copilot-cli.mcp_config` | Nothing. |
-| `copilot-cli.no_custom_instructions: true`, a non-empty `copilot-cli.mcp_config`, `copilot-cli.max_autopilot_continues`, any other `copilot-cli` key | Nothing. The warning lists each one after `not carried:`, with `(use agent.max_turns)` after `max_autopilot_continues`. |
-
-[How to run Copilot CLI in ACP mode](/guides/run-copilot-cli-in-acp-mode/) gives the steps that end the conversion.
-
-#### `opencode`
-
-Every `opencode` conversion sets `OPENCODE_DISABLE_AUTOUPDATE` to `"true"` in `agent-client-protocol.env` and writes OpenCode's configuration document beside it as `OPENCODE_CONFIG_CONTENT`. The document always carries `share` set to `disabled` and the switch that turns off OpenCode's session titles. What else the conversion writes depends on the workflow:
-
-| What the workflow sets | What the conversion writes |
-|---|---|
-| `agent.command`, while `opencode` is the default kind | A launch of that command followed by `acp`. Without a command, or while another kind is the default, the launch is `opencode acp`. |
-| `opencode.model` | The document's `model` member and `agent-client-protocol.model`, both without a `#` suffix. |
-| `opencode.effort`, `opencode.variant`, or a `#` suffix on `opencode.model` | `agent-client-protocol.effort`. `effort` or `variant` takes precedence over the suffix. |
-| `opencode.agent` | The document's `default_agent` member. |
-| `opencode.allowed_tools`, `opencode.denied_tools` | The document's `permission` member. A non-empty `allowed_tools` sets each listed key to `allow` and every other tool key the conversion knows to `deny`. `denied_tools` sets each listed key to `deny`. |
-| `opencode.dangerously_skip_permissions` | Absent or `true` sets `agent-client-protocol.permissions` to `approve-all`. `false` sets no `permissions` value and adds a `"*": "deny"` rule to the document's `permission` member, unless a tool list already names `*`. |
-| `opencode.disable_autocompact` | Absent or `true` adds `compaction` with `auto` set to `false` to the document. `false` adds nothing. |
-| `opencode.mcp_config` | `agent-client-protocol.mcp_config`, when the value is a string. |
-| `opencode.thinking`, `opencode.pure: false` | Nothing. |
-| `opencode.pure: true`, an `opencode.mcp_config` that is not a string, any other `opencode` key | Nothing. The warning lists each one after `not carried:`. |
-
-A block that sets `env` receives neither of those variables from the conversion.
-
-[How to run OpenCode in ACP mode](/guides/run-opencode-in-acp-mode/) gives the steps that end the conversion.
+When a kind is retired, the conversion covers `agent.kind`, `dispatch.default.agent`, each `dispatch.rules[i].agent`, and the kind's settings blocks. It happens in memory, and Sortie never rewrites `WORKFLOW.md`. Sortie reports one [`agent.kind.retired`](/reference/cli/#advisory-warnings) warning per converted kind, and a setting the conversion cannot carry fails the load. The conversion is temporary: a later release removes it, and the name then fails like any other unknown kind.
 
 ### Credential verification
 
@@ -771,7 +744,7 @@ Each entry in `rules` accepts:
 | `stage`    | string | _(absent)_   | Stage label that selects the rule. An issue that carries the label runs on this rule wherever it sits in the list. Compared case-insensitively with the issue's labels, taken literally: no glob characters, no `$VAR` resolution, and surrounding white space is part of the label. A rule with `stage` cannot carry `match` and must have a `name`. See [Stage chains](#stage-chains). |
 | `next`     | string | _(absent)_   | `name` of the rule a successful run advances the issue to. The named rule must exist, must not be this rule, and must carry `stage`. The rule that carries `next` must have a `name`, may be any rule, with or without `stage`, and requires `tracker.handoff_state`. See [Stage chains](#stage-chains). |
 | `match`    | map    | _(absent)_   | Predicate block. On a rule without `stage`, an absent or empty `match` matches every issue (catch-all).        |
-| `agent`    | string | _(fallback)_ | Agent kind for matching issues. Must name a registered adapter; `copilot-cli` and `opencode` are converted instead, see [Converted agent kinds](#converted-agent-kinds). Falls through to `default.agent`, then `agent.kind`. |
+| `agent`    | string | _(fallback)_ | Agent kind for matching issues. Must name a registered adapter. Falls through to `default.agent`, then `agent.kind`. |
 | `template` | string | _(fallback)_ | Prompt template path, relative to the WORKFLOW.md directory. Falls through to `default.template`, then the body template. |
 | `<kind>`   | map    | _(absent)_   | Settings block for the agent kind the rule runs, written under that kind's name, for example `claude-code:`. Holds the keys the kind's top-level block accepts. See [Rule settings blocks](#rule-settings-blocks). |
 
@@ -930,7 +903,7 @@ Errors fail the load, so `sortie validate` exits non-zero and Sortie does not st
 - `dispatch.default` carries a key other than `agent` or `template`, `stage` and `next` included.
 - A rule `name` does not match `^[a-z][a-z0-9_-]*$`, or two rules share a `name`.
 - A catch-all rule (no `stage` and an absent or empty `match`) precedes a rule without `stage`, reported as `unreachable_rules`. Only rules with `stage` may follow a catch-all.
-- A `rule.agent` or `default.agent` names an unregistered adapter kind. `copilot-cli` and `opencode` are not refused this way. Each converts, and draws the [`agent.kind.retired`](/reference/cli/#advisory-warnings) warning.
+- A `rule.agent` or `default.agent` names an unregistered adapter kind.
 - A `match` key is not one of `labels`, `issue_type`, `priority`, `identifier`, `assignee`, or `title`.
 - A `labels` or `identifier` glob is malformed.
 - A `priority` predicate carries no operator or more than one.
@@ -1172,7 +1145,7 @@ Polls `CHANGES_REQUESTED` review comments on Sortie-created PRs and dispatches c
 | `poll_interval_ms`       | integer | `120000`       | Minimum interval between review API polls per issue. Minimum: `30000`.                               |
 | `debounce_ms`            | integer | `60000`        | Wait time after last detected comment before dispatch. Non-negative.                                 |
 | `max_continuation_turns` | integer | `3`            | Hard cap on review-triggered continuations per PR before escalation. Positive integer.               |
-| `watch_window_ms`        | integer | `1800000`      | Milliseconds a pending entry is kept, measured from the last time the entry waited for the issue's retry slot, or from its creation when it never has. Non-negative, not above `9223372036854` (about 292 years); `0` removes the bound. A standing escalation is never aged out, and neither is an entry [waiting on a required approval](/reference/reactions/#waiting-on-a-required-approval). |
+| `watch_window_ms`        | integer | `1800000`      | Milliseconds a pending entry is kept, measured from the entry's latest [watch restart](/reference/reactions/#retry-budgets), or from its creation when it has had none. Non-negative, not above `9223372036854` (about 292 years); `0` removes the bound. A standing escalation is never aged out, and neither is an entry [waiting on a required approval](/reference/reactions/#waiting-on-a-required-approval). |
 
 `provider` is required when `reactions.review_comments` is present; omitting it does not produce an error, but review polling is inactive without a provider.
 
@@ -1180,7 +1153,7 @@ This kind also accepts the common `max_retries` field and validates it like ever
 
 `escalation` must be `"label"`, `"none"`, or the deprecated `"comment"`; other values produce a configuration error. `poll_interval_ms` has a minimum of `30000`; values below are rejected. `max_continuation_turns` must be positive. `watch_window_ms` must be non-negative and must not exceed `9223372036854`. When more than one SCM reaction kind is active, every active kind must name the same `provider`; a mismatch is a fatal startup error.
 
-Review feedback requires `.sortie/scm.json` in the workspace to contain `pr_number` (integer > 0), `owner`, and `repo` fields. The agent or `after_run` hook writes these. When any field is missing or zero, review polling is skipped for that workspace. No error is logged; the feature degrades silently.
+Review feedback requires `.sortie/scm.json` in the workspace to contain `pr_number` (integer > 0), `owner`, `repo`, and `branch` fields. The agent or `after_run` hook writes these. When any field is missing or zero, review polling is skipped for that workspace. No error is logged; the feature degrades silently.
 
 > [!NOTE]
 > Environment variable overrides for `reactions` fields are not supported. Reaction configuration must come from WORKFLOW.md.
@@ -1214,6 +1187,35 @@ When a review-fix continuation dispatches, the prompt receives a `review_comment
 The variable is also set on the first turn of a new run of an issue that already has a pull request, when the pull request holds comments no earlier run was given; see [comments already given](/reference/reactions/#comments-already-given). See the [`.review_comments`](#review_comments) template variable reference below for the full schema, and [how to write a prompt template](/guides/write-prompt-template/) for syntax.
 
 For operational guidance on setting up review feedback, see [how to configure PR review feedback](/guides/configure-review-feedback/).
+
+### `reactions.ci_failure`
+
+Watches the checks on Sortie's pull requests and dispatches a fix run when one fails. With `hold_handoff`, it also decides when the issue moves to `tracker.handoff_state`. The block is active when `provider` is set. Behavior is on the reactions page under [`reactions.ci_failure`](/reference/reactions/#reactionsci_failure) and [handoff hold](/reference/reactions/#handoff-hold).
+
+| Field              | Type            | Default         | Description |
+| ------------------ | --------------- | --------------- | ----------- |
+| `provider`         | string          | _(required)_    | CI status provider (`github`, `gitea`, or `gitlab`). Without it the other keys are ignored. |
+| `max_retries`      | integer         | `2`             | CI fixes per issue before escalation. |
+| `escalation`       | string          | `"label"`       | `"label"`, `"none"`, or the deprecated `"comment"`. |
+| `escalation_label` | string          | `"needs-human"` | Label applied when `escalation` is `"label"`. |
+| `max_log_lines`    | integer         | `50`            | Lines of the failing check's log given to the agent. `0` disables the excerpt. |
+| `watch_window_ms`  | integer         | `86400000`      | How long the watch follows a pull request. `0` removes the bound. It does not apply while the issue is under a handoff hold. |
+| `hold_handoff`     | boolean         | `false`         | Holds the handoff until the pull request's checks finish. Requires `tracker.handoff_state`. |
+| `hold_timeout_ms`  | integer         | `7200000`       | Longest time a handoff is held, from `1` to `9223372036854`. See [time limit](/reference/reactions/#time-limit). |
+| `ignore_checks`    | list of strings | _(empty)_       | Check names, matched exactly, that count neither for the hold nor for starting a CI fix. Each entry must be a non-blank string. |
+| `triage`           | map             | _(none)_        | [Triage command](/reference/reactions/#triage-command). |
+
+A value of the wrong type or range fails the load with one of these errors:
+
+```text
+config: reactions.ci_failure.hold_handoff: expected bool, got string
+config: reactions.ci_failure.hold_timeout_ms: must be between 1 and 9223372036854, got 0
+config: reactions.ci_failure.ignore_checks: expected list of strings, got string
+config: reactions.ci_failure.ignore_checks[0]: must be a non-blank string
+config: tracker.handoff_state: tracker.handoff_state is required when reactions.ci_failure.hold_handoff is true
+```
+
+`sortie validate` reports an `ineffective_setting` warning for `hold_handoff: true` without `provider`, and for `hold_timeout_ms` while `hold_handoff` is not `true`.
 
 ### `reactions.merge_completion`
 
@@ -1360,7 +1362,8 @@ The catalog is closed. Validation accepts exactly these names and rejects any ot
 | `session.completed` | A worker exits normally. | `info` |
 | `session.stopped` | A worker exits on a status signal: `blocked`, `needs-human-review`, or `no-change-needed`. Carries the agent's [stop statement](/reference/agent-extensions/#stop-statement) when it wrote one. | `warning`; `info` for `no-change-needed` |
 | `session.failed` | A worker exits with an error, or exits normally but the [handoff-evidence policy](/reference/state-machine/#handoff-evidence) withheld the handoff. | `warning` |
-| `escalation.ci_failure`, `escalation.review_comments`, `escalation.bot_review`, `escalation.merge_conflicts`, `escalation.auto_merge`, `escalation.merge_completion` | The matching [reaction](/reference/reactions/#escalation-actions) hands its subject to a person, under any `escalation` value. | `warning` |
+| `handoff.held` | A [handoff hold](/reference/reactions/#handoff-hold) begins. | `info` |
+| `escalation.ci_failure`, `escalation.review_comments`, `escalation.bot_review`, `escalation.merge_conflicts`, `escalation.auto_merge`, `escalation.merge_completion` | The matching [reaction](/reference/reactions/#escalation-actions) hands its subject to a person, under any `escalation` value. `escalation.ci_failure` is also sent when a [handoff hold](/reference/reactions/#how-a-handoff-hold-ends) ends needing a person, or the tracker refuses its write. | `warning` |
 | `auto_merge.merged` | The auto-merge reaction merges a pull request. | `info` |
 | `budget.held` | An issue is held out of dispatch by `agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd`. | `warning` |
 | `stage.advanced` | A [stage hop](#stage-chains) is made, including one that left an old stage label on the issue. | `info` |
@@ -1379,6 +1382,8 @@ A `tracker_comment` entry posts each event it receives as a comment on the event
 | `session.completed` | `Sortie session completed.`, then the duration and the turns completed. The headline gains a `(re-queuing)` suffix when a continuation retry is scheduled. |
 | `session.stopped` | `Sortie session completed (agent signaled: <value>).`, then the duration and the turns completed, then the agent's stop statement after a blank line when it wrote one. |
 | `session.failed` | `Sortie session failed.`, then the duration and the retry status: `Retry: yes (attempt N)` with the next attempt number, or `Retry: no (not retryable)`. |
+
+A `handoff.held` comment reads ``Work is done. The handoff waits for the checks of commit `1a2b3c4`, for at most 2h.``, and names `the pull request` when the commit is unknown. The comments on the end of a hold are listed under [how a handoff hold ends](/reference/reactions/#how-a-handoff-hold-ends).
 
 A stage event comments with a headline, then one line each for the source rule, the target rule, the reason when the hop was not made, the hop count, and the chain identifier:
 
@@ -1401,9 +1406,9 @@ The destination follows these rules:
 
 - At most one entry has this kind, and it requires a configured `tracker.kind`.
 - It requires `events`, and `agent.message` is rejected there: messages from the agent never reach the issue.
-- It receives the union of three sets: the events its entry lists, the events that the deprecated [`tracker.comments`](#tracker-comments) flags and `escalation: comment` enable, and, while no `tracker_comment` entry exists, `auto_merge.merged` and `budget.held`. Writing the new form never withdraws a comment an old setting enabled. One event is delivered at most once to a destination however many of these select it, so keeping `tracker.comments.on_completion: true` and also listing `session.completed` on the entry gives one comment per completion, not two.
+- It receives the events its entry lists, the events that the deprecated [`tracker.comments`](#tracker-comments) flags and `escalation: comment` enable, and, while no `tracker_comment` entry exists, `auto_merge.merged`, `budget.held`, and the `escalation.ci_failure` that a handoff hold sends. Writing the new form never withdraws a comment an old setting enabled. One event is delivered at most once to a destination however many of these select it, so keeping `tracker.comments.on_completion: true` and also listing `session.completed` on the entry gives one comment per completion, not two.
 
-**An explicit entry is authoritative for two comments.** The auto-merge success comment and the budget-hold comment have no setting of their own: they post whenever a tracker is configured. They keep posting only while no `tracker_comment` entry exists. Once you write an entry, it posts `auto_merge.merged` and `budget.held` only when it lists them, so an entry that omits them stops those comments. With no `tracker.kind` there is no issue to comment on and nothing posts.
+**An explicit entry is authoritative for the comments without a setting.** The auto-merge success comment, the budget-hold comment, and the comment a handoff hold posts have no setting of their own. They post whenever a tracker is configured and their feature is on. They keep posting only while no `tracker_comment` entry exists. Once you write an entry, it posts `auto_merge.merged`, `budget.held`, and the hold's `escalation.ci_failure` only when it lists them, so an entry that omits them stops those comments. With no `tracker.kind` there is no issue to comment on and nothing posts.
 
 ### What each destination receives
 
@@ -1476,6 +1481,7 @@ Every form below keeps working. Each one the configuration relies on draws one w
 | `reactions.<kind>.escalation: comment` on an active reaction | Set `escalation: none` and list `escalation.<kind>` in a `tracker_comment` entry. |
 | The auto-merge success comment, with the auto-merge reaction active, a tracker configured, and no `tracker_comment` entry | Add an entry that lists `auto_merge.merged`. |
 | The budget-hold comment, with `agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd` above `0`, a tracker configured, and no `tracker_comment` entry | Add an entry that lists `budget.held`. |
+| The comment on a handoff without passed checks, with `hold_handoff` on, a CI provider set, a tracker configured, and no `tracker_comment` entry | Add an entry that lists `escalation.ci_failure`. |
 | An entry of a backend kind without `events` | Add `events: [agent.message]`. |
 
 A configuration in the old form:
@@ -1690,16 +1696,44 @@ SQLite database file path.
 
 | Field     | Type | Default      | Description                                                                                         |
 | --------- | ---- | ------------ | --------------------------------------------------------------------------------------------------- |
-| `db_path` | path | `.sortie.db` | Path to the SQLite database. Relative paths resolve against the directory containing `WORKFLOW.md`. |
+| `db_path` | path | `.sortie.db` | Path to the SQLite database. A relative path, the default included, resolves against the directory containing `WORKFLOW.md`, not the directory Sortie is started from. |
 
-Supports `~` home directory expansion and `$VAR` environment expansion. An explicit empty string (`db_path: ""`) is equivalent to omitting the field. Non-string values produce a configuration error.
+Supports `~` home directory expansion and `$VAR` environment expansion. A `~` that comes from a variable is not expanded. An explicit empty string (`db_path: ""`) or `null` is equivalent to omitting the field. A value that is not a string, and a `$VAR` reference that resolves to an empty string, produce a configuration error. [`SORTIE_DB_PATH`](/reference/environment/#top-level-variables) overrides the field.
+
+Sortie creates the file when it is missing, but not its directory. A path in a directory that does not exist stops the start with `failed to open database`.
 
 > [!WARNING]
-> Changing `db_path` requires a restart. The new path opens a fresh database. Retry queues and run history from the old file are not migrated automatically.
+> Changing `db_path` requires a restart. If the new path holds no file, Sortie starts with an empty database. Retry queues, run history, users, and API tokens stay in the old file, and the new database counts as a [new installation](/reference/authentication/#callers-without-a-credential).
 
 ```yaml
 db_path: /var/lib/sortie/state.db
 ```
+
+### One running Sortie per database
+
+One Sortie runs on a database at a time. A second start on the same file, `--once` included, waits up to 5 seconds for the first to end, then exits with code `1`. A symbolic link to the file counts as the same database. Two workflow files in one directory share the default `.sortie.db`, so running both at once requires a different `db_path` in one of them.
+
+`sortie stats`, `sortie validate`, and `--dry-run` also work while Sortie runs. See [One Sortie per database](/reference/state-machine/#one-sortie-per-database) for the lock and [startup and configuration errors](/reference/errors/#startup-and-configuration-errors) for the message of the refused start.
+
+### File mode and access
+
+On Linux and macOS, Sortie creates a new database file with mode `0600`, so only the account that runs Sortie can read it. An existing file keeps its mode. When that mode lets every local account read the file, each start logs a warning that lists the files:
+
+```text
+level=WARN msg="database file mode lets other local accounts read it; restrict it with chmod 600 unless another account runs sortie stats" files="[/srv/sortie/.sortie.db /srv/sortie/.sortie.db-wal /srv/sortie/.sortie.db-shm]"
+```
+
+A file that only its group can read, such as one with mode `0640`, draws no warning.
+
+[`sortie stats`](/reference/cli/#stats) reads the database file directly, so the file mode decides who can run it. With mode `0600`, that is the account that runs Sortie. Another account needs read access to the database and its `-wal` and `-shm` files. While Sortie is stopped, that account also needs write access to the directory, because SQLite creates those two files there.
+
+### Files beside the database
+
+| File | Content |
+| --- | --- |
+| `<database>-wal`, `<database>-shm` | SQLite working files with the mode of the database. The `-wal` file can hold changes that the database file does not have yet, so it belongs with the database in a move or a copy. |
+| `.sortie/` | The lock and the files for setup and `sortie admin`, readable only by the account that owns them. See [Files beside the database](/reference/authentication/#files-beside-the-database). |
+| `<database>.price-table-shared.json`, `<database>.price-table-operator.json` | Downloaded price tables. See [Runtime download](#runtime-download). |
 
 ---
 
@@ -1841,27 +1875,135 @@ file:
 
 ## Extensions
 
-Unknown top-level keys are collected into an extensions map for forward compatibility. The orchestrator does not validate extension fields at runtime; each consumer defines its own schema. However, [`sortie validate`](/reference/cli/#validate) emits advisory warnings for unknown top-level keys that are not recognized extensions or adapter pass-through blocks, catching typos before deployment.
+Unknown top-level keys are collected into an extensions map for forward compatibility. Each consumer defines its own schema and checks its own values. [`sortie validate`](/reference/cli/#validate) emits advisory warnings for unknown top-level keys that are not recognized extensions or adapter pass-through blocks, catching typos before deployment.
 
 ### `server`
 
-Embedded HTTP observability server. Exposes a JSON API, web dashboard, health probes, and Prometheus metrics on a single port. See the [HTTP API reference](/reference/http-api/) for endpoint details and the [Prometheus metrics reference](/reference/prometheus-metrics/) for metric definitions.
+Embedded HTTP server. Serves the web dashboard, a JSON API that reads state and accepts actions, health probes, and Prometheus metrics on a single port. The [authentication reference](/reference/authentication/) states who may use them. See the [HTTP API reference](/reference/http-api/) for endpoint details and the [Prometheus metrics reference](/reference/prometheus-metrics/) for metric definitions.
 
-| Field  | Type        | Default     | Description                                                                      |
-| ------ | ----------- | ----------- | -------------------------------------------------------------------------------- |
-| `port` | integer     | `7678`      | TCP port for the HTTP server. `0` disables the server.                           |
-| `host` | string (IP) | `127.0.0.1` | Bind address. Must be a parseable IP address. DNS hostnames are not accepted.    |
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `port` | integer | `7678` | TCP port for the HTTP server, from `0` to `65535`. `0` disables the server. |
+| `host` | string (IP) | `127.0.0.1` | Bind address. Must be a parseable IP address. DNS hostnames are not accepted. See [`host` beyond loopback](#host-beyond-loopback). |
+| `trust_network` | boolean | `false` | Serves callers without a credential as `operator` while sign-in is off. See [`trust_network`](#trust_network). |
+| `allowed_hosts` | list of strings | _(not set)_ | Host names under which Sortie serves callers without a credential. See [`allowed_hosts`](#allowed_hosts). |
+| `public_url` | string (URL) | _(none)_ | Address people use to reach Sortie. See [`public_url`](#public_url). |
+| `trusted_proxies` | list of IP addresses or CIDR ranges | _(empty)_ | Proxies that Sortie believes about HTTPS. See [`trusted_proxies`](#trusted_proxies). |
+| `tls.cert_file` | path | _(none)_ | Certificate for HTTPS from Sortie itself. Requires `tls.key_file`. See [`tls`](#tls). |
+| `tls.key_file` | path | _(none)_ | Private key of the certificate. Requires `tls.cert_file`. |
+| `allow_insecure_transport` | boolean | `false` | Accepts passwords, sessions, and API tokens over plain HTTP. See [`allow_insecure_transport`](#allow_insecure_transport). |
+| `metrics_anonymous` | boolean | `false` | Serves `/metrics` without a credential, also with sign-in on. See [`metrics_anonymous`](#metrics_anonymous). |
 
-The CLI `--port` flag takes precedence over `server.port`, and `--host` takes precedence over `server.host`. Both require a restart to change.
+The CLI `--port` flag takes precedence over `server.port`, and `--host` takes precedence over `server.host`. The other keys have no flag, and no `SORTIE_*` variable overrides a key of this section.
+
+Every key requires a restart to change. A renewed certificate behind the same paths does not.
 
 > [!NOTE]
 > The HTTP server starts by default on `127.0.0.1:7678` with no configuration required. Pass `--port 0` to disable it. When disabled, the orchestrator uses a no-op metrics implementation with zero overhead.
 
+An HTTPS proxy on the same machine:
+
 ```yaml
 server:
   port: 9090
-  host: "0.0.0.0"
+  public_url: https://sortie.example.com
+  trusted_proxies: ["127.0.0.1"]
 ```
+
+#### `host` beyond loopback
+
+With `host: "0.0.0.0"` or another address that is not loopback, other machines can reach the port. At a plain HTTP address such as `http://192.168.1.5:7678`, Sortie refuses every password, session, and API token with `403` and the code `insecure_transport`. [`tls`](#tls), a proxy in [`trusted_proxies`](#trusted_proxies), or [`allow_insecure_transport`](#allow_insecure_transport) changes that. See [Credentials and HTTPS](/reference/authentication/#credentials-and-https) for the full rule and [how to open Sortie to other machines](/guides/open-sortie-to-other-machines/) for the setup.
+
+While sign-in is off and Sortie serves callers without a credential, a non-loopback address makes each start log a warning and the dashboard show the [exposure banner](/reference/dashboard/#exposure-banner). A host name other than `localhost` in `allowed_hosts` or `public_url` has the same effect.
+
+#### `trust_network`
+
+`true` serves callers without a credential with the role `operator` while sign-in is off. Without it, a new installation refuses them, and an installation upgraded from a version without sign-in serves them. The key has no effect while sign-in is on. See [Callers without a credential](/reference/authentication/#callers-without-a-credential).
+
+#### `allowed_hosts`
+
+The list applies to callers that Sortie would serve without a credential. Such a caller under any other name gets `403` with the code `host_not_allowed`. Sortie accepts `localhost`, IP addresses, and the host name in `public_url` without an entry. A request with a valid session or API token is served under any name.
+
+On an installation upgraded from a version without sign-in, every name is accepted while sign-in is off and this key is not set. An empty list counts as set. `public_url` alone does not close the other names there.
+
+An entry is a host name without scheme, port, or path, of at most 253 characters. It consists of ASCII letters, digits, `-`, and `_` in parts separated by dots. Letter case and one trailing dot are ignored. A wildcard such as `*.example.com` is refused. See [Host names](/reference/authentication/#host-names) for the requests the rule covers.
+
+```yaml
+server:
+  allowed_hosts: ["sortie.internal", "build-box"]
+```
+
+#### `public_url`
+
+An absolute `http` or `https` URL. Sortie uses its scheme, host, and port, and drops a path, a query, and user information. The key has these effects:
+
+- Setup, invite, and reset links start with it. Without it, a setup link carries the listen address, and an invite or reset link is a path alone.
+- Its host name is accepted like an entry in `allowed_hosts`.
+
+It does not change the listen address and does not turn HTTPS on.
+
+#### `trusted_proxies`
+
+Each entry is an IP address or a CIDR range, such as `10.42.0.0/16`. When a request comes from a listed address, Sortie believes its `X-Forwarded-Proto` and `Forwarded` headers about whether the client used HTTPS. It ignores these headers from any other address. A listed address gets no role and no access.
+
+A host name, a port, and an IPv6 zone are refused. An IPv4 range in IPv4-mapped form, such as `::ffff:10.42.0.0/112`, counts as the IPv4 range. In a range, the bits after the prefix are dropped, so `10.42.1.7/16` equals `10.42.0.0/16`. YAML requires quotes around an IPv6 entry in a bracketed list, as in `["::1"]`.
+
+#### `tls`
+
+`cert_file` and `key_file` name PEM files, and both must be set. The port then speaks HTTPS only, and a plain HTTP request gets `400`. Each path supports `~` and `$VAR`, and a relative path resolves against the directory containing `WORKFLOW.md`.
+
+```yaml
+server:
+  host: "0.0.0.0"
+  public_url: https://sortie.example.com:7678
+  tls:
+    cert_file: /etc/sortie/tls/fullchain.pem
+    key_file: /etc/sortie/tls/privkey.pem
+```
+
+Sortie reads both files at the start and once a minute after it, so it serves a renewed certificate without a restart. When the new files cannot be loaded, it keeps serving the previous certificate and logs `failed to load the TLS certificate`. When the files cannot be loaded at the start, Sortie starts and logs the same message, and every HTTPS connection fails until they load.
+
+#### `allow_insecure_transport`
+
+`true` accepts passwords, sessions, and API tokens over plain HTTP under any address, so anyone on the network path can read them. Sign-in and roles still apply. While it is on, the `http server listening` log line contains `allow_insecure_transport=true`.
+
+#### `metrics_anonymous`
+
+`true` serves `/metrics` to callers without a credential, with sign-in on or off. The request has to use a host name that Sortie accepts, as described under [`allowed_hosts`](#allowed_hosts). A request without a token under any other name gets `403` with the code `host_not_allowed`. Sortie does not read an API token in a request that this key serves. The key opens no other route. See [Who can read the metrics](/reference/prometheus-metrics/#who-can-read-the-metrics).
+
+#### Refused values
+
+String values and list entries in this section expand `$VAR` references. A boolean must be an unquoted `true` or `false`. An expanded variable is a string, so a boolean key and `port` refuse a `$VAR` reference. For every key except `port` and `host`, `null` equals leaving the key out.
+
+The start ends with exit code `1` on these values:
+
+| Key | Refused | Message |
+| --- | --- | --- |
+| `port` | A quoted number, a `$VAR` reference, `null` | `invalid server.port value: unsupported type string, must be an integer` |
+| `port` | A fraction | `invalid server.port value 9.5: must be an integer` |
+| `port` | A number outside the range | `invalid server.port value 70000: must be between 0 and 65535` |
+| `host` | A name, an empty string | `invalid server.host value "localhost": not a valid IP address` |
+| `host` | `null`, a number | `invalid server.host value: unsupported type int, must be a string` |
+| `trust_network`, `allow_insecure_transport`, `metrics_anonymous` | `"true"`, `yes`, `1`, a `$VAR` reference | `server.trust_network: expected boolean, got string` |
+| `allowed_hosts`, `trusted_proxies` | A single value instead of a list | `server.allowed_hosts: expected list, got string` |
+| `allowed_hosts` | An entry with a scheme, port, path, or wildcard, or an empty one | `server.allowed_hosts[0]: expected a host name without scheme, port, or path` |
+| `public_url` | An address without `http://` or `https://`, an empty string | `server.public_url: expected an absolute http or https URL with a host` |
+| `trusted_proxies` | A host name, an address with a port or a zone, an empty entry | `server.trusted_proxies[0]: expected an IP address or a CIDR range without a zone` |
+| `tls` | A value that is not a map | `server.tls: expected map, got string` |
+| `tls.cert_file`, `tls.key_file` | One without the other | `server.tls.key_file: must be set together with server.tls.cert_file` |
+| `tls.cert_file`, `tls.key_file` | An empty string, a `$VAR` reference to an unset variable | `server.tls.cert_file: expected a file path, got an empty string` |
+
+The key, the list index, and the type in a message follow the value that was refused. With `--port` or `--host` given, the start does not check the key that the flag replaces.
+
+#### What `sortie validate` checks
+
+[`sortie validate`](/reference/cli/#validate) reports the refused values in the table as errors, under `config.server.<key>`. It checks `port` and `host` in the file even if you start with `--port` or `--host`. It also warns about a `$VAR` reference to a variable that is unset or empty. It does not report:
+
+- A misspelled key, such as `trust_netwrok` in `server` or `cert_fil` in `server.tls`. The start ignores such a key without a log message.
+- A `server` section that is not a map. The start then uses the defaults.
+- A certificate or key file that is missing, unreadable, or does not match. The command does not open these files.
+
+A reload applies the same checks, apart from those of `port` and `host`. A value that fails one rejects the whole reload, and the previous configuration stays active. A wrong `port` or `host` does not reject a reload, and stops the next start unless `--port` or `--host` replaces it.
 
 ### `logging`
 
@@ -2071,7 +2213,7 @@ The system `ssh` binary does not hand the orchestrator's environment to the remo
 | Literal names | Both fields take variable names, not values. An entry written as `$VAR` resolves before Sortie reads it, so the entry holds a value rather than a name; Sortie drops it and warns with the entry's position, never its contents. |
 | Entry that is not a variable name | Dropped with a warning naming the entry's position, never its contents. A valid name that Sortie reserves for the delivery mechanism itself is also dropped, with a warning that names it. |
 | Adapter-computed settings | Unaffected by either field. A kind that sets variables for its own runtime, such as the [`agent-client-protocol.env`](/reference/adapter-agent-client-protocol/#env) entries, sends them on the same carrier under neither field's control. |
-| Local launches | Unaffected by either field. A local agent subprocess already inherits Sortie's full environment. |
+| Local launches | Unaffected by either field. A local agent subprocess already inherits Sortie's environment, from which Sortie removes [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables) at start. |
 | Remote host requirement | Any launch that carries a variable needs the standard `dd` utility on the remote host. Every remote `agent-client-protocol` launch whose command names OpenCode, or whose `env` sets a variable, carries one, whatever these fields say, and every launch that delivers Sortie's tools needs `dd` whether or not it carries a variable. A host without `dd` fails the launch with `sortie: dd is required on the remote host to receive environment variables` on the agent's standard error. |
 
 ```yaml
@@ -2155,8 +2297,8 @@ Present on every render, so `{{ .park }}` and `{{ if .park }}` work in every tem
 
 | Field               | Type   | Description |
 | ------------------- | ------ | ----------- |
-| `.park.reason`      | string | `agent_blocked` when the agent wrote `blocked`, or `handoff_absence` when `agent.max_consecutive_absences` consecutive runs showed no evidence of work. |
-| `.park.statement`   | string | The stop statement of the run the park follows. Empty when that run gave none. |
+| `.park.reason`      | string | `agent_blocked` when the agent wrote `blocked`, `handoff_absence` when `agent.max_consecutive_absences` consecutive runs showed no evidence of work, `turn_token_limit` when a run stopped at a token limit of the model, or one of `agent_refused`, `input_required`, and `outcome_unknown` for a [run that waits for a person](/reference/state-machine/#runs-that-wait-for-a-person). |
+| `.park.statement`   | string | The stop statement of the run the park follows. Empty when that run gave none. A run parked for `turn_token_limit`, `agent_refused`, `input_required`, or `outcome_unknown` ends before the agent declares a stop, so it is empty then too. |
 | `.park.parked_at`   | string | When the park was recorded, RFC 3339 in UTC, whole seconds. |
 | `.park.released_at` | string | When Sortie observed the release, in the same form. |
 | `.park.gesture`     | string | `label_removed` or `state_changed`. |
@@ -2166,10 +2308,11 @@ With the [comment feed](#comment_feed) off, a comment is in `.park.comments` whe
 
 With the feed on, `.park.comments` holds the comments the feed delivers on that turn: the comments the agent's conversation has not been given, from the authors in scope. In a new session the list starts with the comments earlier sessions on the issue were given, ahead of the person's reply. The split between those and the new comments, and the mark on an edited comment, are in `.comment_feed.earlier` and `.comment_feed.new`, not in `.park.comments`. A template that renders `.park.comments` places those comments and receives no block for them; a template that does not render it receives them in the built-in block ([where the comments go](#where-the-comments-go-in-the-prompt)).
 
-The run continues the agent's earlier session when the agent kind supports resuming, the parked run was an ordinary run that ended normally, and the dispatch still selects the same agent kind and prompt template. Otherwise the run starts a new session, and `.park.statement` still says why the earlier run stopped. Sortie reads the issue's comments, and the record of the comments it posted itself, before it starts the run, with the feed on or off. When either read fails, no run starts, the issue shows under **Not dispatched** with the reason `park_comments_unread`, and the next poll reads again.
+The run continues the agent's earlier session when the agent kind supports resuming, the parked run was an ordinary run that ended normally, and the dispatch still selects the same agent kind and prompt template. Otherwise the run starts a new session, and `.park.statement`, when the earlier run gave one, says why it stopped. After a `turn_token_limit` park the session is always new and the statement is empty, so `.park.reason` is what names the cause. Sortie reads the issue's comments, and the record of the comments it posted itself, before it starts the run, with the feed on or off. When either read fails, no run starts, the issue shows under **Not dispatched** with the reason `park_comments_unread`, and the next poll reads again.
 
 ```
-{{ if .park }}A person released this issue ({{ .park.gesture }}). You stopped earlier: {{ .park.statement }}
+{{ if .park }}A person released this issue ({{ .park.gesture }}), parked as {{ .park.reason }}.
+{{ if .park.statement }}You stopped earlier: {{ .park.statement }}{{ end }}
 {{ range .park.comments }}{{ .author }}: {{ .body }}
 {{ end }}{{ end }}
 ```
@@ -2198,7 +2341,7 @@ Set on every turn of a CI-fix run. `nil` on normal dispatches and non-CI retries
 | Field                    | Type            | Description                                                                                       |
 | ------------------------ | --------------- | ------------------------------------------------------------------------------------------------- |
 | `.ci_failure.status`     | string          | Always `"failing"` when present.                                                                  |
-| `.ci_failure.check_runs` | list of objects | Individual check runs. Each has `.name` (string), `.status` (string), `.conclusion` (string), `.details_url` (string). |
+| `.ci_failure.check_runs` | list of objects | Individual check runs, without those named in `ignore_checks`. Each has `.name` (string), `.status` (string), `.conclusion` (string), `.details_url` (string). |
 | `.ci_failure.log_excerpt` | string         | Output of the failing step of the first failing check, or the end of its job log when that step cannot be found. A log-derived excerpt opens with a `[sortie]` line; see the [excerpt format](/reference/reactions/#reactionsci_failure). Empty when log fetching is disabled or logs are unavailable. |
 | `.ci_failure.failing_count` | integer      | Number of checks with a failure conclusion.                                                       |
 | `.ci_failure.ref`        | string          | The git ref (branch or SHA) that was checked.                                                     |
@@ -2207,7 +2350,7 @@ Set on every turn of a CI-fix run. `nil` on normal dispatches and non-CI retries
 
 Set on every turn of a review-fix run, and on the first turn of a new run of an issue whose pull request holds review comments no earlier run was given, under the conditions in [comments already given](/reference/reactions/#comments-already-given). `nil` on every other turn.
 
-A list of maps, one per actionable review comment. Outdated comments (referring to code modified by a subsequent push) are excluded.
+A list of maps, one per actionable review comment. The list can include [outdated comments](/reference/reactions/#outdated-comments).
 
 | Field              | Type    | Description                                                                                     |
 | ------------------ | ------- | ----------------------------------------------------------------------------------------------- |
@@ -2217,13 +2360,14 @@ A list of maps, one per actionable review comment. Outdated comments (referring 
 | `.end_line`        | integer | Last line of the commented range. `0` for single-line or non-inline comments.                   |
 | `.reviewer`        | string  | Username of the comment author.                                                                 |
 | `.body`            | string  | Comment text.                                                                                   |
+| `.outdated`        | boolean | `true` when the platform marks the comment's thread outdated. The line numbers then refer to an earlier version of the file. Always `false` on Gitea. |
 
 ```
 {{ if .review_comments }}
 ## Review Comments to Address
 
 {{ range .review_comments }}
-### {{ .reviewer }} on {{ .file }}{{ if .start_line }} (line {{ .start_line }}{{ if .end_line }}-{{ .end_line }}{{ end }}){{ end }}
+### {{ .reviewer }} on {{ .file }}{{ if .start_line }} (line {{ .start_line }}{{ if .end_line }}-{{ .end_line }}{{ end }}{{ if .outdated }} of an earlier version{{ end }}){{ end }}
 
 {{ .body }}
 
@@ -2235,7 +2379,7 @@ A list of maps, one per actionable review comment. Outdated comments (referring 
 
 Set on every turn of a bot-review-fix run, triggered by [`reactions.bot_review`](/reference/reactions/#reactionsbot_review), and on the first turn of a new run of an issue whose pull request holds bot comments no earlier run was given, under the same conditions as `.review_comments`. `nil` on every other turn.
 
-Same per-element shape as [`.review_comments`](#review_comments): a list of maps with `.id`, `.file`, `.start_line`, `.end_line`, `.reviewer` (the bot's login), and `.body`.
+Same per-element shape as [`.review_comments`](#review_comments): a list of maps with `.id`, `.file`, `.start_line`, `.end_line`, `.reviewer` (the bot's login), `.body`, and `.outdated`.
 
 ### `.merge_conflict`
 
@@ -2439,6 +2583,7 @@ Sortie watches `WORKFLOW.md` for filesystem changes and re-applies configuration
 | `reactions.ci_failure.max_retries`, `reactions.ci_failure.escalation`, `reactions.ci_failure.escalation_label` | Next reconcile tick. |
 | `reactions.ci_failure.provider`, `reactions.ci_failure.max_log_lines` | Requires restart. The CI provider is built once at startup with its log limit, so a reload neither swaps the provider nor turns CI feedback on or off. The reload is not refused; the running provider stays in use. |
 | `reactions.ci_failure.watch_window_ms` | Next reconcile tick.                   |
+| `reactions.ci_failure.hold_handoff`, `reactions.ci_failure.hold_timeout_ms`, `reactions.ci_failure.ignore_checks` | Next reconcile tick or worker exit. Turning `hold_handoff` off ends the current holds with the reason [`switched_off`](/reference/reactions/#how-a-handoff-hold-ends). A changed limit applies to holds already running. |
 | `reactions.ci_failure.triage.*`        | Requires restart. The triage configuration is frozen when the orchestrator is built. |
 | `comment_feed.*`                       | Future worker attempts, not in-flight sessions. A run reads the block once, when it starts, so a reload applies to runs that start after it. |
 | `self_review.*`                        | Next dispatch. Running workers use the snapshot captured at review-phase entry. |
@@ -2447,8 +2592,7 @@ Sortie watches `WORKFLOW.md` for filesystem changes and re-applies configuration
 | `notifications` (events Sortie produces) | The next poll tick, and each worker exit. Sortie routes an event against the configuration in force when it decides to send it, so a change to `events` or to a destination never affects an event already routed. A reload whose destinations for these events cannot be built is rejected and the previous configuration stays in force. The `escalation: comment` of every reaction other than `ci_failure` keeps the value read at startup, and so does the comment it posts, whatever a reload changes in `notifications`. |
 | `claude-code.*`, `codex.*`, `agent-client-protocol.*` | Next attempt of any claim, a claim already held included. Sortie resolves the block at the start of every attempt; a running session keeps the settings it started with. |
 | `db_path`                              | Requires restart.                      |
-| `server.port`                          | Requires restart.                      |
-| `server.host`                          | Requires restart.                      |
+| `server.*`                             | Requires restart. The reload is not refused; the values read at startup stay in use. A renewed certificate behind the paths in `server.tls` is served within about a minute without a restart or a reload. |
 | `logging.level`                        | Requires restart.                      |
 | `logging.format`                       | Requires restart.                      |
 | `token_rates.*`, `price_table.*`       | Next poll tick for the estimate of a running session; the next run that finishes for its recorded cost. A newly named download starts at once. A cost already recorded never changes. A `price_table.replace_file` that fails to load keeps the previous configuration. |

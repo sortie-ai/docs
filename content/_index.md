@@ -17,9 +17,9 @@ Sortie assumes your coding agent already produces useful results when you run it
 Autonomous coding agents can handle routine engineering tasks (bug fixes, dependency updates, test
 coverage, feature work) when they have good system prompts, appropriate tool permissions,
 and have been tested on representative issues. But running validated agents at scale
-requires AI agent orchestration infrastructure that doesn't exist yet: isolated workspaces, retry logic, state
-reconciliation, tracker integration, cost tracking. Teams build this ad-hoc, poorly, and
-differently each time.
+requires AI agent orchestration infrastructure. It has to give each issue an isolated workspace,
+retry failed runs, keep its state reconciled with the tracker, and track what the agents cost.
+A team that builds this for itself has to maintain all of it alongside its product.
 
 Sortie is that infrastructure.
 
@@ -63,6 +63,12 @@ The YAML front matter configures the tracker and agent. Everything after the clo
 Sortie watches this file, polls Jira for matching issues, creates an isolated workspace for each, and launches the configured coding agent with the rendered prompt. It handles the rest: stall detection, timeout enforcement, retries with backoff, state reconciliation with the tracker, and workspace cleanup when issues reach terminal states, plus an opt-in age bound for the workspaces that never do.
 
 Swap `agent.kind: claude-code` for [`codex`](/reference/adapter-codex/) or the generic [`agent-client-protocol`](/reference/adapter-agent-client-protocol/) kind, which runs [Copilot CLI](/guides/run-copilot-cli-in-acp-mode/), [Kiro CLI](/guides/run-kiro-cli-in-acp-mode/) and [OpenCode](/guides/run-opencode-in-acp-mode/), and the rest of the file stays the same. Supported trackers: [GitHub Issues](/reference/adapter-github/), [GitLab Issues](/reference/adapter-gitlab/), [Gitea Issues](/reference/adapter-gitea/), [Linear](/reference/adapter-linear/) and [Jira](/reference/adapter-jira/). Changes to the workflow are applied without restart.
+
+## Where to start
+
+- New to Sortie? Follow the [Quick Start](/getting-started/quick-start/), which needs no tracker account.
+- Before you use the dashboard or API of a new installation, [set up sign-in](/guides/set-up-sign-in/) or choose to skip it there.
+- To upgrade an installation that is already in use, follow [how to turn on sign-in](/guides/turn-on-sign-in/).
 
 ## Links
 

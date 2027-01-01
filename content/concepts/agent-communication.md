@@ -109,7 +109,9 @@ A comment can also fail to arrive for a mundane reason: the tracker read failed,
 
 The file protocol is deliberately minimal. The agent writes a single recognized token to `.sortie/status` in the workspace: `blocked`, `needs-human-review`, or `no-change-needed`. Sortie reads this file after every turn, and again inside the self-review phase, not once at the end of the run.
 
-If the file says `blocked`, Sortie does not schedule another attempt. Where the dispatch drives the issue's state, Sortie parks the issue instead of merely releasing it, attaching a label so it can be told apart from an abandoned one.
+If the file says `blocked`, Sortie does not schedule another attempt. Where the dispatch drives the issue's state, Sortie parks the issue instead of merely releasing it, attaching a label so it can be told apart from an abandoned one. The park covers the issue's pull request as well. Sortie starts no fix for failing checks, review comments, or merge conflicts until the park lifts. The park is there to stop further work until a person has looked, and a fix run is further work.
+
+A `blocked` signal is not the only way into a park. A run that the runtime declined, that asked for input, or that ended with an outcome Sortie could not read [parks the issue too](/reference/state-machine/#runs-that-wait-for-a-person), although the agent wrote nothing to say so.
 
 The park lifts when a person moves the issue to a tracker state different from the one it was parked in, when a person removes the label and Sortie has confirmed on a later fetch that the removal actually reached the tracker, or when a later run for the issue produces observable work. A `tracker.query_filter` that hides issues carrying the label does not change this: Sortie reads every parked issue the candidate query leaves out directly, state and labels both, so it confirms the label and sees its removal the same way.
 

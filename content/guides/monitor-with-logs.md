@@ -7,65 +7,50 @@ date: 2026-03-26
 weight: 160
 url: /guides/monitor-with-logs/
 ---
-Sortie emits structured logs to stderr. The default format is `key=value` text; an optional `json` mode produces newline-delimited JSON for log aggregation systems. Logs are always on. No configuration is needed. They are the first place to look when something goes wrong.
-
-> [!NOTE]
-> Sortie has no built-in log file or rotation option. Logs go to stderr only. File retention and rotation are the responsibility of your runtime environment. Use journald on systemd hosts, a Docker logging driver in containers, or a process supervisor such as supervisord elsewhere.
-
-## Prerequisites
-
-- Sortie installed and running
-
-That's it. Logs work with zero configuration.
+Sortie writes its logs to stderr, as `key=value` text by default or as one JSON object per line. Logging needs no configuration. Sortie has no log file or rotation of its own, so keep and rotate logs with journald, a Docker logging driver, or a process supervisor.
 
 ## Understand the log format
 
-Sortie supports two log formats: **text** (default) and **JSON**.
-
 ### Text format (default)
 
-Sortie uses `slog.TextHandler`. Every line is a flat `key=value` record:
+Each log record is one flat `key=value` line:
 
 ```
 time=2026-03-26T14:30:01.305+00:00 level=INFO msg="tick completed" candidates=2 dispatched=2 ... running=2 retrying=0 ...
 ```
 
-The `tick completed` line carries more fields than shown above and below throughout this guide. Dispatch-rule breakdown (`dispatched_by_rule`, `dispatched_by_default`, `dispatched_by_fallback`) and blocker-hold counters (`held_by_blockers`, `blockers_unresolved`, `blockers_not_read`, `blockers_incomplete`) also appear on every line. This guide calls out only the fields relevant to each example.
+The samples in this guide leave out some attributes and mark long gaps with `...`.
 
 ### JSON format
 
-When `--log-format json` is active (or `logging.format: json` in the workflow file), each line is a self-contained JSON object:
+With [JSON format](#switch-to-json-format), each line is a self-contained JSON object:
 
 ```json
-{"time":"2026-03-26T14:30:01.305+00:00","level":"INFO","msg":"tick completed","candidates":2,"dispatched":2,"dispatched_by_rule":0,"dispatched_by_default":2,"dispatched_by_fallback":0,"running":2,"retrying":0,"held_by_blockers":0,"blockers_unresolved":0,"blockers_not_read":0,"blockers_incomplete":0}
+{"time":"2026-03-26T14:30:01.305+00:00","level":"INFO","msg":"tick completed","candidates":2,"dispatched":2,"dispatched_by_rule":0,"dispatched_by_default":2,"dispatched_by_fallback":0,"running":2,"retrying":0,"held_by_blockers":0,"blockers_unresolved":0,"blockers_not_read":0,"blockers_incomplete":0,"budget_exhausted":0}
 ```
-
-JSON format is designed for log aggregation systems (Loki, Datadog, CloudWatch, ELK) that ingest newline-delimited JSON. See [switch to JSON format](#switch-to-json-format) below.
 
 ### Common fields
 
-Three structural fields appear on every line in both formats:
+Every record has these fields:
 
-- `time`: UTC timestamp
-- `level`: `INFO`, `WARN`, `ERROR`, or `DEBUG`
-- `msg`: human-readable message
+- `time`: local time of the machine, with its UTC offset
+- `level`: `DEBUG`, `INFO`, `WARN`, or `ERROR`
+- `msg`: what happened
 
-Context fields appear on all issue-related lines, added automatically by the logging subsystem:
+Records about an issue also carry:
 
-- `issue_id`: tracker-internal ID (e.g., `abc123`)
-- `issue_identifier`: human-readable ticket key (e.g., `MT-649`)
-- `session_id`: agent session identifier (present once a session starts)
+- `issue_id`: the tracker's internal ID (e.g., `abc123`)
+- `issue_identifier`: the ticket key (e.g., `MT-649`)
+- `session_id`: the agent session, once one has started
 
-The one rule you need to remember: **WARN means Sortie is handling it. ERROR means you need to.**
-
-WARN lines indicate automatic recovery: a retry is scheduled, a transient failure is being worked around. ERROR lines mean Sortie gave up and needs operator attention. If you grep for nothing else, grep for `level=ERROR`.
+Start with `level=ERROR`, which marks something that failed and needs you. A `WARN` often reports something Sortie works around, such as a scheduled retry, but [some ask you to act](#access-setup-and-the-database).
 
 ## Control log verbosity
 
 By default Sortie logs at `INFO` level. Use the `--log-level` flag to change it:
 
 ```bash
-# See debug-level detail: poll decisions, state transitions, adapter calls, tool calls
+# Show poll decisions, adapter calls, tool calls, and refused requests
 sortie --log-level debug ./WORKFLOW.md
 
 # Reduce noise in production: only warnings and errors
@@ -85,7 +70,40 @@ The CLI flag takes precedence when both are set. Changing `logging.level` in the
 
 ## Key log messages to watch
 
-Here are the log messages that matter most, grouped by lifecycle phase.
+The messages below are the ones worth watching. The [error reference](/reference/errors/) lists failures and their remedies.
+
+### Access, setup, and the database
+
+A new installation that has no administrator logs this at a start that serves the HTTP port:
+
+```
+time=2026-03-26T14:30:00.146+00:00 level=INFO msg="no administrator exists; put the token from the setup file after the # of the setup page, or run sortie admin setup-link" setup_file=/srv/sortie/.sortie/.sortie.db.setup-token setup_page=http://127.0.0.1:7678/ui/setup
+```
+
+[Set up sign-in](/guides/set-up-sign-in/#get-the-setup-link) to create one. The setup link is not a log record. Sortie prints it as plain text, and only when stderr is a terminal.
+
+Search for these messages too:
+
+| Message | Level | What to do |
+|---|---|---|
+| `http server serves callers beyond loopback without a credential; complete setup to require one` | `WARN` | Sortie serves callers who have not signed in, and it listens beyond loopback or has a host name configured. [Create an administrator](/guides/set-up-sign-in/), or on an upgraded installation [turn sign-in on](/guides/turn-on-sign-in/). |
+| `request host is outside the allowlist` | `WARN` | If you use the name in `host`, add the line shown in `remedy` to your workflow file and restart. `served` tells you whether the request was answered. See [host names](/reference/authentication/#host-names). |
+| `credential refused over insecure transport` | `WARN` | A password, token, or link arrived without HTTPS. Follow `remedy`. |
+| `cross-origin request rejected` | `WARN` | If a proxy is in front of Sortie, make it pass on the `Host` header unchanged. |
+| `failed to read authentication state` | `ERROR` | Sortie cannot read sign-in data from the database. Fix the cause in `error`. |
+| `database file mode lets other local accounts read it; restrict it with chmod 600 unless another account runs sortie stats` | `WARN` | Do what the message says for each file in `files`. |
+| `host socket is unavailable; sortie admin cannot reach this Sortie until the error is fixed and Sortie restarted` | `WARN` | Fix the cause in `error` and restart. |
+| `host socket refused a caller` | `WARN` | Another account ran `sortie admin`. Run it as the account that runs Sortie, or as `root`. |
+| `failed to load the TLS certificate` | `ERROR` | Fix the files named in your `server.tls` block. With `serving_previous=false`, HTTPS connections fail until they load. |
+| `TLS certificate expires soon`, `TLS certificate has expired` | `WARN` | Replace the certificate. |
+
+A second Sortie on the same database does not start. In text format it prints the reason as plain lines without `level` or `msg`, and in JSON format it logs one `ERROR` record. A search for `did not start` finds both. See [a second Sortie won't start](/guides/troubleshoot-common-failures/#a-second-sortie-wont-start).
+
+At the default level, a wrong password, a missing token, or a token with too low a role leaves no record. Run with `--log-level debug` to see each refusal:
+
+```
+time=2026-03-26T14:30:05.913+00:00 level=DEBUG msg="request refused" principal_id=TOKEN-ID auth_method=api_token method=POST path=/api/v1/refresh status=403 code=insufficient_role remote_addr=127.0.0.1:51604
+```
 
 ### Poll cycle
 
@@ -109,7 +127,7 @@ An empty `rule_name` means no rule routed the issue. An empty `model` or `effort
 
 These are the configured values. The model the runtime reports running can differ, and is on the [session view](/reference/dashboard/#session-view) of the dashboard and in the [state API](/reference/http-api/#configured-and-reported-model).
 
-A retry logs the same four fields, beside the attempt number:
+A retry logs the same settings, beside the attempt number:
 
 ```
 time=2026-03-26T14:35:42.150+00:00 level=INFO msg="retried issue dispatched" issue_id=abc123 issue_identifier=MT-649 attempt=2 agent_kind=claude-code rule_name=bugfix model=claude-sonnet-4-5 effort=medium
@@ -158,8 +176,8 @@ The file is written for every kind, but not every session can reach it.
 ```
 time=2026-03-26T14:30:03.150+00:00 level=INFO msg="agent credential verified" issue_id=abc123 issue_identifier=MT-649 duration_ms=270
 time=2026-03-26T14:30:03.420+00:00 level=INFO msg="agent session started" issue_id=abc123 issue_identifier=MT-649 session_id=session-abc-001
-time=2026-03-26T14:30:03.500+00:00 level=INFO msg="turn started" issue_id=abc123 issue_identifier=MT-649 turn_number=1 max_turns=5
-time=2026-03-26T14:31:45.800+00:00 level=INFO msg="turn completed" issue_id=abc123 issue_identifier=MT-649 turn_number=1 max_turns=5
+time=2026-03-26T14:30:03.500+00:00 level=INFO msg="turn started" issue_id=abc123 issue_identifier=MT-649 session_id=session-abc-001 turn_number=1 max_turns=5
+time=2026-03-26T14:31:45.800+00:00 level=INFO msg="turn completed" issue_id=abc123 issue_identifier=MT-649 session_id=session-abc-001 turn_number=1 max_turns=5
 ```
 
 `agent credential verified` is [credential verification](/reference/workflow-config/#credential-verification), a short-lived session Sortie opens for itself before a worker attempt, on every agent kind, to prove the credential actually works before spending a real turn on it; `duration_ms` is how long that check took. When Sortie already proved the same agent setup within the last 15 minutes, the attempt logs `agent credential verification skipped` with a `proven_at` time instead, and starts its working session without the check. A `WARN` line `credential verification did not reach the model, retrying with the full agent context` means the runtime rejected a switch that drops its instructions and tools; the check repeats once with the full context and its result stands. Each issue then gets a working session with one or more turns. `turn_number` and `max_turns` show where the agent is in its work budget.
@@ -169,7 +187,7 @@ When the session's kind delivers no tool channel, one more line lands between `a
 ```
 time=2026-03-26T14:30:03.420+00:00 level=INFO msg="agent session started" issue_id=abc123 issue_identifier=MT-649 session_id=session-abc-001
 time=2026-03-26T14:30:03.425+00:00 level=INFO msg="no tool execution channel for this session, withholding tool advertisement" issue_id=abc123 issue_identifier=MT-649 session_id=session-abc-001 agent_kind=mock
-time=2026-03-26T14:30:03.500+00:00 level=INFO msg="turn started" issue_id=abc123 issue_identifier=MT-649 turn_number=1 max_turns=5
+time=2026-03-26T14:30:03.500+00:00 level=INFO msg="turn started" issue_id=abc123 issue_identifier=MT-649 session_id=session-abc-001 turn_number=1 max_turns=5
 ```
 
 This is the line to look for when an agent never mentions Sortie's tools. Nothing is failing: the agent was deliberately not told about tools it could not call. The built-in `mock` kind and a custom adapter that declares no tool channel produce it, and so does a session whose gap was already known when the session started; for that, look for the `declared tool server gap for session` line below. See [delivery by agent kind](/reference/agent-extensions/#delivery-by-agent-kind).
@@ -233,7 +251,7 @@ Every tool invocation gets a line with the tool name, wall-clock duration, and `
 ### Worker exit
 
 ```
-time=2026-03-26T14:35:20.100+00:00 level=INFO msg="worker exiting" issue_id=abc123 issue_identifier=MT-649 exit_kind=normal turns_completed=5
+time=2026-03-26T14:35:20.100+00:00 level=INFO msg="worker exiting" issue_id=abc123 issue_identifier=MT-649 session_id=session-abc-001 exit_kind=normal turns_completed=5
 ```
 
 The worker finished its loop. `exit_kind=normal` means the agent completed its turns without error.
@@ -247,8 +265,6 @@ time=2026-03-26T14:30:02.140+00:00 level=INFO msg="sweep: pass complete" candida
 
 `sweep: pass complete` is emitted once per sweep pass, whether or not anything was removed. That is the point of it: a bound that removes nothing looks identical to a bound that is switched off, so the record reports why every candidate survived rather than only what it deleted.
 
-Read it as three questions.
-
 **Is the age bound on at all?** `age_pass` and `retention_days` answer that. `age_pass=on` means the window shown in `retention_days` was evaluated. `age_pass=off` means `retention_days` is unset or below the floor of 30, so no age evaluation ran. `age_pass=unavailable` means the pass could not run: the persistence store was absent, or the run-history query failed.
 
 **Did the tracker answer this pass?** `tracker_read=ok` or `tracker_read=failed`. On a failed read nothing is removed as terminal, but the age pass still evaluates, because it reads no tracker state.
@@ -257,13 +273,13 @@ Read it as three questions.
 
 - `excluded_running`: a worker is processing that issue. Not a fault.
 - `excluded_retry`: a retry is scheduled for that issue. Not a fault.
-- `excluded_reaction`: a pending reaction whose kind carries an expiry pins the workspace. It resolves itself when the watch window ends, 30 minutes by default and 24 hours for `ci_failure`. A reaction with a standing escalation has no window and pins the workspace until the escalation ends, so a workspace of an issue that waits on a person stays. Not a fault.
+- `excluded_reaction`: a pending reaction whose kind carries an expiry pins the workspace. It resolves itself when the watch window ends, 30 minutes by default and 24 hours for `ci_failure`. A [held fix reaction](/reference/reactions/#held-fix-reactions) keeps restarting its window, so its workspace stays pinned until the hold ends or outlasts `retention_days`. A reaction with a standing escalation has no window and pins the workspace until the escalation ends, so a workspace of an issue that waits on a person stays. Not a fault.
 - `retained_in_window`: the workspace's latest recorded activity is newer than `retention_days`. Not a fault; the bound is working as configured.
 - `retained_no_activity`: no run completion and no recorded push exist for that key, so there is no anchor to measure age from and the workspace is kept. This is the reason operators are least likely to guess. It covers a run that never completed and any directory Sortie did not create.
 - `retained_not_evaluated`: the age pass did not evaluate these candidates. Read `age_pass` for the reason.
 - `failed`: a removal or a path resolution failed, under either mechanism. Look for the adjacent WARN line naming the key.
 
-The nine counters after `candidates` partition the candidate set, so they always sum to `candidates`. In the pass above, `1 + 0 + 1 + 2 + 1 + 1 + 1 + 0 + 0 = 7`. `removed_terminal` counts the other mechanism, workspaces removed because the tracker reported their issues in a terminal state; it runs first on the same pass, so `removed_age` never counts a workspace the terminal check would have taken.
+The counters from `excluded_running` to `failed` put each candidate in one group, so they add up to `candidates`. In the pass above, `1 + 0 + 1 + 2 + 1 + 1 + 1 + 0 + 0 = 7`. `removed_terminal` counts the other mechanism, workspaces removed because the tracker reported their issues in a terminal state; it runs first on the same pass, so `removed_age` never counts a workspace the terminal check would have taken.
 
 Each age removal also emits `sweep: removed expired workspace`, carrying the `workspace_key` that was removed, `last_activity` (the RFC3339 anchor that was measured), and `age_days`. Configure the window itself through [`workspace.retention_days`](/reference/workflow-config/#workspace).
 
@@ -274,6 +290,8 @@ time=2026-03-26T14:35:21.500+00:00 level=INFO msg="handoff transition succeeded,
 ```
 
 Sortie transitioned the issue to the configured `handoff_state` in the tracker and released its claim. Sortie is done with the issue; the issue itself is now waiting on a person.
+
+With the [handoff hold](/guides/wait-for-ci-before-review/) on, the run logs `handoff held until the checks finish` in its place, and the move comes later as `handoff hold ended, handed off` with a `reason`.
 
 If the issue had already reached a terminal state by the time the worker exited, you get this instead and no transition happens:
 
@@ -337,10 +355,11 @@ time=2026-03-26T14:35:22.000+00:00 level=WARN msg="worker run failed, scheduling
 The WARN with `scheduling retry` means Sortie is recovering automatically. The `next_attempt` and `delay_ms` fields tell you when the retry fires.
 
 ```
-time=2026-03-26T14:35:22.500+00:00 level=ERROR msg="worker run failed, non-retryable, releasing claim" issue_id=abc123 issue_identifier=MT-649 session_id=session-abc-001 error="agent: agent_not_found: agent command \"claude\" not found: exec: \"claude\": executable file not found in $PATH"
+time=2026-03-26T14:35:22.500+00:00 level=ERROR msg="worker run failed, non-retryable, releasing claim" issue_id=abc123 issue_identifier=MT-649 session_id=session-abc-001 error="agent turn 2: agent: turn_refused: turn failed"
+time=2026-03-26T14:35:22.501+00:00 level=WARN msg="issue parked" issue_id=abc123 issue_identifier=MT-649 session_id=session-abc-001 reason=agent_refused parked_state="In Progress" label=needs-human
 ```
 
-The ERROR means Sortie gave up. This issue won't be retried. Fix the underlying problem (in this case, install the agent binary) and Sortie will pick the issue up on the next poll.
+The ERROR means Sortie schedules no retry. When `issue parked` follows, as here, the issue also waits for you to [release it](/guides/configure-retry-behavior/#park-issues-stuck-in-a-loop-of-empty-runs). A failure to start the agent, such as a missing binary, logs the WARN instead and is retried.
 
 ### Token budget exhaustion
 
@@ -356,9 +375,9 @@ A session whose coding agent reported no token usage at all is recorded as unmea
 time=2026-03-26T14:35:22.000+00:00 level=WARN msg="token budget cannot be fully evaluated, allowing dispatch" issue_id=abc123 issue_identifier=MT-649 used_tokens=31000 budget_tokens=50000 unmeasured_sessions=2 unaccounted_turns=0
 ```
 
-Two counts say what the sum leaves out, and the record carries both every time. `unmeasured_sessions` is how many of the issue's recorded sessions carry no token figure. `unaccounted_turns` is how many turns reached the model without a figure that covered them, which a session can accumulate even when every one of its figures arrived.
+The record says what the sum leaves out. `unmeasured_sessions` is how many of the issue's recorded sessions carry no token figure. `unaccounted_turns` is how many turns reached the model without a figure that covered them, which a session can accumulate even when every one of its figures arrived.
 
-Either count above `0` makes `used_tokens` a [lower bound](/concepts/spend-measurement/) rather than the whole story. The ceiling message above takes precedence: an issue whose measured total already reaches the ceiling is blocked and logs that instead.
+A count above `0` in either makes `used_tokens` a [lower bound](/concepts/spend-measurement/) rather than the whole story. The ceiling message above takes precedence: an issue whose measured total already reaches the ceiling is blocked and logs that instead.
 
 If Sortie can't read the token total at all, it fails open rather than blocking a retry on a persistence error:
 
@@ -366,7 +385,7 @@ If Sortie can't read the token total at all, it fails open rather than blocking 
 time=2026-03-26T14:35:21.900+00:00 level=WARN msg="token budget check failed, proceeding with dispatch" issue_id=abc123 issue_identifier=MT-649 error="database is locked"
 ```
 
-WARN in all three cases, but the outcome differs: dispatch proceeds for the latter two, where the ceiling message blocks it.
+All of these are `WARN`. Only `token budget exhausted` blocks the dispatch.
 
 ### Token ceiling stops a run in flight
 
@@ -384,16 +403,16 @@ Read `session_tokens` against `issue_tokens_completed` to see who spent the budg
 
 `sum_source` says how that sum was established. `confirmed_read` means a database read settled the completed total, and the record then carries `unmeasured_sessions` and `unaccounted_turns`, the two counts that report what the total leaves out. `session_spend_alone` means the read failed and the running session had spent the whole budget by itself, which needs no read to prove; neither count appears in that case, and `used_tokens` is a lower bound.
 
-Four more records surround the check, all WARN, all gated on `agent.max_tokens` being set. Two fire at dispatch and describe what the ceiling can bound for the session about to start:
+The records below are `WARN` and need `agent.max_tokens`. These fire at dispatch and describe what the ceiling can bound for the session about to start:
 
 ```
 time=2026-03-26T14:38:02.000+00:00 level=WARN msg="token ceiling cannot bound this run" issue_id=abc123 issue_identifier=MT-649 agent_kind=acme usage_arrival=none budget_tokens=50000
 time=2026-03-26T14:39:14.000+00:00 level=WARN msg="prior token spend unknown, token ceiling bounds this session only" issue_id=def456 issue_identifier=MT-702 error="database is locked" budget_tokens=50000
 ```
 
-The first means the agent kind attaches no source that counts tokens, so nothing will ever reach the ceiling; `agent.turn_timeout_ms` is the remaining cap. Every built-in kind attaches one, so only a custom adapter draws it. The second means the read of the issue's completed spend failed, so that session starts from a baseline of zero: it still stops at the full budget, but earlier sessions are not counted against it. One dispatch emits at most one of the two, which is why the two lines above are two different issues.
+The first means the agent kind attaches no source that counts tokens, so nothing will ever reach the ceiling; `agent.turn_timeout_ms` is the remaining cap. Every built-in kind attaches one, so only a custom adapter draws it. The second means the read of the issue's completed spend failed, so that session starts from a baseline of zero: it still stops at the full budget, but earlier sessions are not counted against it. One dispatch emits at most one of the two, which is why the lines above name different issues.
 
-The third fires later, when the read that would confirm a stop fails:
+A third fires later, when the read that would confirm a stop fails:
 
 ```
 time=2026-03-26T14:40:55.000+00:00 level=WARN msg="in-flight token ceiling check failed, run continues" issue_id=abc123 issue_identifier=MT-649 session_id=session-abc-002 error="database is locked" budget_tokens=50000
@@ -401,7 +420,7 @@ time=2026-03-26T14:40:55.000+00:00 level=WARN msg="in-flight token ceiling check
 
 The run keeps going and can pass the ceiling until a later read succeeds or the session ends. It logs once per run, no matter how many later reads fail, so read one of these as an interval during which the ceiling was not enforced rather than as a single moment.
 
-The fourth fires once, at the end of a run that reported nothing although its agent kind said figures would arrive:
+A fourth fires once, at the end of a run that reported nothing although its agent kind said figures would arrive:
 
 ```
 time=2026-03-26T14:52:18.000+00:00 level=WARN msg="run reported no token usage, token ceiling could not bound it" issue_id=abc123 issue_identifier=MT-649 session_id=session-abc-004 agent_kind=agent-client-protocol usage_arrival=turn_end budget_tokens=50000
@@ -433,7 +452,7 @@ time=2026-03-26T14:35:22.000+00:00 level=WARN msg="money budget exhausted, block
 time=2026-03-26T14:41:07.000+00:00 level=WARN msg="run stopped by money ceiling" issue_id=abc123 issue_identifier=MT-649 session_id=session-abc-002 reason=money_budget used_usd=25.31 budget_usd=25 issue_cost_completed=19.8 session_cost_usd=5.51 cost_complete=true sum_source=confirmed_read ceiling_setting=agent.max_cost_usd unmeasured_sessions=0 unaccounted_turns=0
 ```
 
-Read `session_cost_usd` against `issue_cost_completed` to see who spent the budget: the session's own estimate and what the issue's earlier runs had already recorded add up to `used_usd`. `cost_complete` is `false` when the figure is a lower bound. `sum_source` reads as it does for the token record, and the two counts at the end appear only with `confirmed_read`.
+Read `session_cost_usd` against `issue_cost_completed` to see who spent the budget: the session's own estimate and what the issue's earlier runs had already recorded add up to `used_usd`. `cost_complete` is `false` when the figure is a lower bound. `sum_source` reads as it does for the token record, and `unmeasured_sessions` and `unaccounted_turns` appear only with `confirmed_read`.
 
 An issue below the ceiling whose figure is only a lower bound dispatches, and Sortie says so:
 
@@ -441,9 +460,9 @@ An issue below the ceiling whose figure is only a lower bound dispatches, and So
 time=2026-03-26T14:35:22.000+00:00 level=WARN msg="money budget cannot be fully evaluated, allowing dispatch" issue_id=abc123 issue_identifier=MT-649 used_usd=11.2 budget_usd=25 unmeasured_sessions=0 unaccounted_turns=0 partial_sessions=1 unpriced_sessions=1
 ```
 
-`partial_sessions` counts the issue's runs recorded with only part of their spend priced, and `unpriced_sessions` counts the runs recorded with no price at all. The other two counts are the ones the token record carries.
+`partial_sessions` counts the issue's runs recorded with only part of their spend priced, and `unpriced_sessions` counts the runs recorded with no price at all. `unmeasured_sessions` and `unaccounted_turns` mean what they mean in the token record.
 
-Three more records mirror the token ceiling's failure cases and leave the work going: `money budget check failed, proceeding with dispatch` when the read before a retry fails, `prior spend unknown, money ceiling bounds this session only` when the read at dispatch fails, and `in-flight money ceiling check failed, run continues`, once per run, when the read that would confirm a stop fails.
+These records mirror the token ceiling's failure cases and leave the work going: `money budget check failed, proceeding with dispatch` when the read before a retry fails, `prior spend unknown, money ceiling bounds this session only` when the read at dispatch fails, and `in-flight money ceiling check failed, run continues`, once per run, when the read that would confirm a stop fails.
 
 ### Instance spend ceiling
 
@@ -489,7 +508,7 @@ A held candidate logs no per-issue record; `sortie_candidate_holds_total` counts
 time=2026-03-26T14:30:01.300+00:00 level=ERROR msg="dispatch preflight failed" error="dispatch preflight failed: unknown tracker adapter kind \"jra\"; registered: [file, gitea, github, gitlab, jira, linear]"
 ```
 
-This fires before any work is dispatched. It means your workflow configuration is invalid. Sortie can't dispatch anything until you fix the config and restart. Here a typo in `tracker.kind` is the cause, and the bracketed list is every kind the binary actually has registered, so it names the correction. Your own list grows as adapters are added.
+Your workflow configuration is invalid, so Sortie dispatches nothing. At startup, Sortie exits. A running Sortie logs this on each poll until you fix the file. Here the cause is a typo in `tracker.kind`, and the bracketed list shows the accepted kinds.
 
 ## Common grep patterns
 
@@ -668,32 +687,37 @@ jq 'select(.msg == "sweep: pass complete" and .removed_age > 0)' sortie.log
 
 ## Redirect logs to a file
 
-Sortie logs to stderr by default. Redirect to a file with shell redirection:
+On a new installation, a redirected stderr gets no setup link. Once Sortie runs, print one with [`sortie admin setup-link`](/guides/set-up-sign-in/#in-a-terminal).
 
 ```bash
 sortie ./WORKFLOW.md 2>sortie.log
 ```
 
-Or use `tee` to keep both console and file output:
+To keep console output as well, use `tee`:
 
 ```bash
 sortie ./WORKFLOW.md 2>&1 | tee sortie.log
 ```
 
-For systemd services, logs go to journald automatically. Watch them in real time with:
+Under systemd, logs go to journald:
 
 ```bash
 journalctl -u sortie -f
 ```
 
-Or filter for errors only:
+To see errors only, search the text. journald files every line of Sortie's stderr under the same priority, so `journalctl -p err` does not select them.
 
 ```bash
-journalctl -u sortie -p err
+journalctl -u sortie | grep 'level=ERROR'
 ```
 
-## What we covered
+## Know what the log holds
 
-You now know how to read Sortie's structured logs in both text and JSON formats, follow specific issues through the dispatch lifecycle, distinguish between warnings (automatic recovery) and errors (needs your attention), switch to JSON for log aggregation, filter JSON logs with `jq`, find tool call failures, and persist logs to a file.
+Sortie replaces credentials it knows, and text that looks like its API tokens, with `[redacted]`. The setup link is not a log record, but a container started with `-t` keeps the printed link in `docker logs`. Treat logs as sensitive all the same, because they carry issue data, tool errors, and the agent's error output, which can hold secrets Sortie was never given.
 
-For the complete error catalog, see the [error reference](/reference/errors/). For metric-based monitoring with Prometheus and Grafana, see [Monitor with Prometheus](/guides/monitor-with-prometheus/). For real-time visual monitoring, see the [dashboard reference](/reference/dashboard/).
+## Related pages
+
+- [Error reference](/reference/errors/) for failures and their remedies
+- [CLI reference](/reference/cli/#logging) for the startup records and context fields
+- [Authentication reference](/reference/authentication/) for the rules behind the access messages
+- [Monitor with Prometheus](/guides/monitor-with-prometheus/) for metrics

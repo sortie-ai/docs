@@ -82,7 +82,7 @@ hide = false
 # Footer.
 [params.footer]
 enable = true
-displayCopyright = true
+displayCopyright = false
 displayPoweredBy = false
 
 # Search (Hextra's built-in FlexSearch).

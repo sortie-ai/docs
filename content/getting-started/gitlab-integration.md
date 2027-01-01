@@ -1,7 +1,7 @@
 ---
-title: Connect Sortie to GitLab
+title: Try Sortie with GitLab and a Mock Agent
 linkTitle: "GitLab Integration"
-description: "Tutorial: connect Sortie to a GitLab project on GitLab.com or a self-managed instance, poll for issues, process them with a mock agent, and watch Sortie update the label-driven state automatically."
+description: "Tutorial: a first Sortie trial run on a real GitLab project with a mock agent. No coding agent needed; watch the issues' state labels change."
 author: Sortie AI
 date: 2026-08-06
 weight: 48
@@ -10,7 +10,7 @@ In this tutorial, we will connect Sortie to a live GitLab project, watch it disc
 
 We use the mock agent on purpose. The quick start taught you how Sortie works with local files. This tutorial isolates the next variable, a real issue tracker, and nothing else. Once GitLab works, swapping in a real coding agent is one config change.
 
-GitLab ships two ways, and both reach the same adapter: GitLab.com needs no install and is the path this tutorial walks, and a self-managed Community Edition container is available as an optional step if you would rather run the whole thing on your own machine.
+This tutorial uses GitLab.com, which needs no install. If you would rather run GitLab on your own machine, an optional step starts a self-managed Community Edition container.
 
 ## Prerequisites
 
@@ -37,25 +37,25 @@ Sortie authenticates with a GitLab access token carrying the **`api`** scope. Gi
 
 Create a personal access token from your [user settings](https://docs.gitlab.com/user/profile/personal_access_tokens/), select the `api` scope, and copy the value. GitLab shows it once.
 
-Two mechanics matter, and they matter here rather than later. The token travels in the **`PRIVATE-TOKEN`** header, not `Authorization: Bearer` and not `Authorization: token`. And Sortie sends it **verbatim**, with no trimming, so a trailing newline picked up from a copy-paste is part of the credential and authentication fails.
+Copy the token without extra spaces or line breaks. Sortie sends it unchanged in the `PRIVATE-TOKEN` header.
 
-There is a tighter option, and it is worth naming honestly. A project access token authenticates as a generated bot user that the server confines to one project, which is real least privilege rather than a convention. On GitLab.com it requires a Premium or Ultimate subscription, so a Free namespace cannot create one. That is why this tutorial uses a personal access token.
+A project access token is limited to one project, but GitLab.com offers it only on Premium and Ultimate. This tutorial uses a personal access token, which works on the Free plan.
 
 ### (Optional) Run GitLab Community Edition locally
 
-Skip this step if you are on GitLab.com. It replaces the two steps above, and it is not free: the pinned image `gitlab/gitlab-ce:19.2.1-ce.0` is multiple gigabytes on disk, and on a machine constrained to 4 CPUs and 16 GB of memory, two measured boots both took **111 seconds** to return the first HTTP 200 or 401 from `GET /api/v4/version`. Budget a few minutes before the API answers at all.
+Skip this step if you are on GitLab.com. It replaces the steps above. The image `gitlab/gitlab-ce:19.2.1-ce.0` takes multiple gigabytes of disk. On a machine with 4 CPUs and 16 GB of memory, the API needed 111 seconds to answer after a start, so allow a few minutes.
 
-GitLab also needs a different bootstrap than a smaller forge. There is no basic-auth route for minting the first token, so the first credential comes from a `gitlab-rails runner` invocation inside the container. Rather than reconstruct that sequence here, run the script the Sortie repository ships for exactly this purpose, `scripts/gitlab-integration-provision.sh`.
+GitLab cannot create its first token from a user name and password, so a script creates it inside the container. Run that script from the root of a clone of the [Sortie repository](https://github.com/sortie-ai/sortie). It needs `curl` and `jq`.
 
 It pulls the pinned image, starts it as a container named `sortie-gitlab-integration` on host port 8929, polls `GET /api/v4/version` until the instance answers, mints the bootstrap token, and creates a group, a project, the state labels, and seed issues.
 
-The script prints its coordinates to stdout as `export` lines, so you can load them straight into your shell:
+The script prints `export` lines, so load them straight into your shell:
 
 ```bash
 eval "$(scripts/gitlab-integration-provision.sh)"
 ```
 
-That exports `SORTIE_GITLAB_ENDPOINT`, `SORTIE_GITLAB_TOKEN`, and `SORTIE_GITLAB_PROJECT` (along with a few fixture coordinates the test suite reads and you can ignore). The next step is then already done for you, and everything after it is identical on both paths, with one configuration difference: on this path you set `tracker.endpoint` to the instance base URL, and on GitLab.com you omit it. The seeded project carries several labeled issues, so the counts in the log excerpt further down, which come from the GitLab.com path, will be higher here.
+That exports `SORTIE_GITLAB_ENDPOINT`, `SORTIE_GITLAB_TOKEN`, and `SORTIE_GITLAB_PROJECT` (along with a few fixture coordinates the test suite reads and you can ignore). The next step is then already done for you, and everything after it is identical on both paths, with one configuration difference: on this path you set `tracker.endpoint` to the instance base URL, and on GitLab.com you omit it. `sortie validate` then also warns that the endpoint uses plain HTTP. The seeded project carries several labeled issues, so the counts in the log excerpt further down, which come from the GitLab.com path, will be higher here.
 
 When you are finished, one command reclaims the container and everything in it:
 
@@ -145,13 +145,13 @@ Check the file before you run it:
 sortie validate ./WORKFLOW.md
 ```
 
-`sortie validate` runs entirely offline. It catches a malformed endpoint, a project value that is percent-encoded or otherwise malformed, and a `query_filter` naming a parameter outside the adapter's allowlist, and it warns when your active and terminal state lists overlap or the token resolves empty. The tracker half of the configuration above is clean, so the one line it prints is about the agent:
+`sortie validate` runs entirely offline. It catches a malformed endpoint, a project value that is percent-encoded or otherwise malformed, and a `query_filter` naming a parameter outside the adapter's allowlist, and it warns when your active and terminal state lists overlap. An empty token is an error. The tracker half of the configuration above is clean, so the one line it prints is about the agent:
 
 ```
 warning: agent.kind.no_tool_channel: agent kind "mock" has no tool execution channel: Sortie's tools are neither advertised nor callable for it
 ```
 
-That is the mock agent being honest: it launches no process, so Sortie's own agent tools cannot reach it, and the first-turn prompt does not offer them. A warning leaves the configuration valid and the exit code `0`; it disappears once you swap in a real coding agent.
+The mock agent launches no process, so Sortie's own agent tools cannot reach it. A warning leaves the configuration valid, and the warning goes away with a real coding agent.
 
 Validation never contacts GitLab, so it cannot tell you whether the token works or whether the project exists. A wrong token or an inaccessible project fails the construction preflight the moment Sortie starts, when the adapter introspects the credential and reads the project.
 
@@ -163,34 +163,48 @@ Start Sortie:
 sortie ./WORKFLOW.md
 ```
 
-You should see output like this (the `tick completed` lines carry more fields than shown here):
+You should see output like this. Each log line starts with a timestamp. Your terminal shows more lines than these, and most carry more fields.
 
 ```
-level=INFO msg="sortie starting" version=0.x.x workflow_path=/home/you/sortie-gitlab/WORKFLOW.md
+level=INFO msg="sortie starting" version=1.x.x workflow_path=/home/you/sortie-gitlab/WORKFLOW.md server_addr=127.0.0.1:7678
 level=INFO msg="database path resolved" db_path=/home/you/sortie-gitlab/.sortie.db
 level=INFO msg="sortie started"
+level=INFO msg="http server listening" addr=127.0.0.1:7678 transport=http
+No administrator exists. Create one with this link. It works once, and the next start replaces it.
+http://127.0.0.1:7678/ui/setup#<setup-token>
+level=WARN msg="configured active label missing from tracker labels" label=in-progress
+level=INFO msg="issue dispatched" issue_id=1 issue_identifier=1 agent_kind=mock ...
+level=INFO msg="issue dispatched" issue_id=2 issue_identifier=2 agent_kind=mock ...
 level=INFO msg="tick completed" candidates=2 dispatched=2 ... running=2 retrying=0 ...
-level=INFO msg="workspace prepared" issue_id=1 issue_identifier=1 workspace=…/1
-level=INFO msg="agent credential verified" issue_id=1 issue_identifier=1 duration_ms=…
-level=INFO msg="agent session started" issue_id=1 issue_identifier=1 session_id=mock-session-001
-level=INFO msg="turn started" issue_id=1 issue_identifier=1 turn_number=1 max_turns=1
-level=INFO msg="turn completed" issue_id=1 issue_identifier=1 turn_number=1 max_turns=1
-level=INFO msg="worker exiting" issue_id=1 issue_identifier=1 exit_kind=normal turns_completed=1
-level=INFO msg="handoff transition succeeded, releasing claim" issue_id=1 issue_identifier=1 handoff_state=review
+level=INFO msg="workspace prepared" issue_id=1 issue_identifier=1 ... workspace=…/1
+level=INFO msg="agent credential verified" issue_id=1 issue_identifier=1 ... duration_ms=…
+level=INFO msg="agent session started" issue_id=1 issue_identifier=1 ... session_id=mock-session-001
+level=INFO msg="turn started" issue_id=1 issue_identifier=1 ... turn_number=1 max_turns=1
+level=INFO msg="turn completed" issue_id=1 issue_identifier=1 ... turn_number=1 max_turns=1
+level=INFO msg="worker exiting" issue_id=1 issue_identifier=1 ... exit_kind=normal turns_completed=1
+level=INFO msg="handoff transition succeeded, releasing claim" issue_id=1 issue_identifier=1 ... handoff_state=review
 level=INFO msg="tick completed" candidates=0 dispatched=0 ... running=0 retrying=0 ...
 ```
 
-The first `tick completed` line reports `candidates=2 dispatched=2`: Sortie found both `backlog` issues and started a mock session for each. The lines that follow trace issue 1 from workspace to handoff. Issue 2 moves through the identical sequence in the same tick, and because Sortie runs the two sessions concurrently, the two issues' lines interleave in your terminal. By the next poll, neither issue sits in an active state, so the second `tick completed` reports `candidates=0` and Sortie goes idle.
+The `WARN` line is expected on GitLab.com, where your project has no `in-progress` label yet.
+
+The first `tick completed` line reports `candidates=2 dispatched=2`, so Sortie found both `backlog` issues and started a mock session for each. The lines that follow trace issue 1 from workspace to handoff. Issue 2 goes through the same steps at the same time, so the lines of both issues are mixed in your terminal. By a later poll, neither issue sits in an active state, so `tick completed` reports `candidates=0` and Sortie goes idle.
 
 Those bare numbers in `issue_identifier` and the workspace name are GitLab's project-scoped `iid`, the number GitLab shows as `#1` inside the project. GitLab's fully qualified display form for the same issue is `group/project#1`, but the identifier Sortie stores and logs is the `iid` alone.
 
-Press **Ctrl+C** to stop Sortie.
+Leave Sortie running.
+
+### Sign up as the first administrator
+
+The start printed a link that begins with `http://127.0.0.1:7678/ui/setup#`. This account belongs to your Sortie, not to GitLab. Open the link, type a name of your choice and a password of 15 to 256 characters, and select **Create administrator**.
+
+You land on **Overview**, signed in. Open the **Account** menu at the top to see your name. Keep `127.0.0.1` in the address bar, because a sign-in there does not carry over to `localhost`. No link, or a link that is refused? [Get a new setup link](/guides/set-up-sign-in/#get-the-setup-link).
 
 ### Verify the results
 
-Open the dashboard at `http://localhost:7678`. On [Overview](/reference/dashboard/#overview), **Ended today** names both issues with the ending "review". **History** in the side rail lists one finished mock run under each.
+**Ended today** on [Overview](/reference/dashboard/#overview) names both issues with the ending "review". **History** in the side rail lists a finished mock run for each.
 
-Now open the project in GitLab and look at the two issues. Each one carries the `review` label instead of `backlog`, and both are still open, because `review` is not a terminal state. Had the transition targeted `done` or `wontfix`, Sortie would have closed the issue in the same request that swapped the label. Notice a `review` label you never created in the project's label list: GitLab created it when Sortie first named it in a write.
+Now open the project in GitLab and look at the two issues. Each one carries the `review` label instead of `backlog`, and both are still open, because `review` is not a terminal state. Had the transition targeted `done` or `wontfix`, Sortie would also have closed the issue, with a second request after the label swap. Notice a `review` label you never created in the project's label list: GitLab created it when Sortie first named it in a write.
 
 Here is the lifecycle you watched, end to end:
 
@@ -200,13 +214,15 @@ Here is the lifecycle you watched, end to end:
 
 Neither change shows up as a comment. GitLab records a label swap as a system note in the issue's activity feed, and Sortie filters system notes out when it reads an issue's comments, so nothing Sortie did here pollutes the comment thread an agent would later read.
 
+Stop Sortie with **Ctrl+C** in its terminal.
+
 {{% /steps %}}
 
 ## What we built
 
 We connected Sortie to a live GitLab project and ran the full orchestration cycle without wiring a real coding agent. Sortie authenticated with the `PRIVATE-TOKEN` header, resolved the project from its namespace path, matched the two `backlog` issues against `active_states`, ran a mock session for each, and transitioned each to `review` in one request, letting GitLab create the `review` label along the way. The mock agent stood in for a real coding agent so we could confirm the tracker integration on its own.
 
-Swapping the mock agent for a real coding agent is one change: set `agent.kind` to a coding-agent adapter and configure that section. The tracker configuration stays exactly as you wrote it. That swap is the subject of the GitLab and Claude Code end-to-end tutorial.
+Swapping the mock agent for a real coding agent is one change: set `agent.kind` to a coding-agent adapter and configure that section. The tracker configuration stays exactly as you wrote it. That swap is the subject of the [GitLab and Claude Code end-to-end tutorial](/getting-started/gitlab-claude-end-to-end/).
 
 If you took the container path, reclaim the multiple gigabytes it is holding with one command:
 
@@ -216,8 +232,7 @@ docker rm -f sortie-gitlab-integration
 
 ## Where to go next
 
-- [Connect Sortie to GitLab](/guides/connect-to-gitlab/) scopes candidates with query filters, maps richer state sets, and covers project and group access tokens.
+- The [GitLab and Claude Code end-to-end tutorial](/getting-started/gitlab-claude-end-to-end/) swaps the mock agent for Claude Code.
+- [How to connect Sortie to GitLab](/guides/connect-to-gitlab/) scopes candidates with query filters, maps richer state sets, and covers project and group access tokens.
 - The [GitLab adapter reference](/reference/adapter-gitlab/) documents every tracker field, the label-driven state model, the `query_filter` allowlist, and the error mapping.
 - The [WORKFLOW.md reference](/reference/workflow-config/) lists every field and its default value.
-</content>
-</invoke>

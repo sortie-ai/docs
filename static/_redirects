@@ -53,7 +53,6 @@
 
 # Reference
 /reference/adapter-claude-code /reference/adapter-claude-code/ 301
-/reference/adapter-copilot /reference/adapter-copilot/ 301
 /reference/adapter-github /reference/adapter-github/ 301
 /reference/adapter-jira /reference/adapter-jira/ 301
 /reference/agent-extensions /reference/agent-extensions/ 301
@@ -65,6 +64,21 @@
 /reference/prometheus-metrics /reference/prometheus-metrics/ 301
 /reference/state-machine /reference/state-machine/ 301
 /reference/workflow-config /reference/workflow-config/ 301
+
+# Former adapter pages. These stay above the splat rules so that the Markdown
+# forms reach the target mirror in one hop.
+/reference/adapter-copilot /reference/agent-client-protocol-copilot/ 301
+/reference/adapter-copilot/ /reference/agent-client-protocol-copilot/ 301
+/reference/adapter-copilot.md /reference/agent-client-protocol-copilot.md 301
+/reference/adapter-copilot/index.md /reference/agent-client-protocol-copilot.md 301
+/reference/adapter-kiro /reference/agent-client-protocol-kiro/ 301
+/reference/adapter-kiro/ /reference/agent-client-protocol-kiro/ 301
+/reference/adapter-kiro.md /reference/agent-client-protocol-kiro.md 301
+/reference/adapter-kiro/index.md /reference/agent-client-protocol-kiro.md 301
+/reference/adapter-opencode /reference/agent-client-protocol-opencode/ 301
+/reference/adapter-opencode/ /reference/agent-client-protocol-opencode/ 301
+/reference/adapter-opencode.md /reference/agent-client-protocol-opencode.md 301
+/reference/adapter-opencode/index.md /reference/agent-client-protocol-opencode.md 301
 
 # Flat Markdown URLs: <path>.md serves the mirror, <path>/index.md redirects to it.
 # Order matters: the 301 must precede the proxy rule.

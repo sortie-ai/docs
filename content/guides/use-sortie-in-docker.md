@@ -1,38 +1,34 @@
 ---
 title: "How to Use Sortie in Docker"
 linkTitle: "Use Sortie in Docker"
-description: "Run Sortie in Docker: build the distroless image, compose Claude Code, Copilot, Codex, Kiro CLI, or OpenCode agent images with COPY --from, and configure volumes, health checks, and process reaping."
+description: "Run Sortie in Docker: build an image for your coding agent, keep the database on a volume, create the administrator, and set up health checks and logs."
 author: Sortie AI
 date: 2026-04-26
 weight: 180
 url: /guides/use-sortie-in-docker/
 ---
-Build a container image that pairs Sortie with your agent of choice. The published Sortie image is [distroless](https://github.com/GoogleContainerTools/distroless) and holds the binary plus a `NOTICE` file with third-party attributions. You copy the binary into your own image and choose the base OS, runtime, and packages your agent needs.
-
-This guide supports two valid starting points:
-
-- Use the maintained Dockerfiles under `examples/docker/` when you want the fastest path.
-- Create your own Dockerfile from the snippets below when you want to control the image layout yourself.
+Build a container image that pairs Sortie with your coding agent, run it with its database on a volume, and create the first administrator. The published Sortie image is [distroless](https://github.com/GoogleContainerTools/distroless) and holds the binary plus a `NOTICE` file with third-party attributions, so you copy the binary into an image that has what your agent needs.
 
 ## Prerequisites
 
 - Docker 20.10+ with BuildKit enabled
-- A working `WORKFLOW.md` tested locally ([quick start](/getting-started/quick-start/))
-- API credentials for your agent (for example, `ANTHROPIC_API_KEY` for Claude Code, `GITHUB_TOKEN` for Copilot, `CODEX_API_KEY` for Codex, `KIRO_API_KEY` for Kiro CLI, or provider-specific OpenCode credentials such as `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GOOGLE_API_KEY`)
+- A `WORKFLOW.md` that works outside Docker ([quick start](/getting-started/quick-start/))
+- API credentials for your agent and your tracker
 
 ## Use the maintained example Dockerfiles
 
-If you do not need to author your own Dockerfile, build one of the maintained examples from the repository root:
+The fastest way is to build one of the [example Dockerfiles](#example-dockerfiles) from the root of the [Sortie repository](https://github.com/sortie-ai/sortie). Pick the line for your agent:
 
 ```sh
 docker build -f examples/docker/claude-code.Dockerfile -t sortie-claude .
 docker build -f examples/docker/copilot.Dockerfile -t sortie-copilot .
 docker build -f examples/docker/codex.Dockerfile -t sortie-codex .
+docker build -f examples/docker/gemini.Dockerfile -t sortie-gemini .
 docker build -f examples/docker/kiro.Dockerfile -t sortie-kiro .
 docker build -f examples/docker/opencode.Dockerfile -t sortie-opencode .
 ```
 
-The rest of this guide shows how to create equivalent Dockerfiles yourself, then explains how to run, persist, and operate the containers.
+Then [run the container](#run-the-container). To write your own Dockerfile, continue here.
 
 ## Install Sortie into your image
 
@@ -51,11 +47,7 @@ Pin to a specific version for reproducible builds:
 FROM ghcr.io/sortie-ai/sortie:<version> AS sortie
 ```
 
-This pattern keeps Sortie agent-agnostic: it does not dictate your OS, package manager, or runtime environment. You pick the base image your agent requires.
-
 ## Build an agent image
-
-Sortie's own image is distroless and holds only the binary and its `NOTICE` file, so the image you run is your agent's runtime with Sortie copied into it. The recipe is the same whichever agent you pick: start from the published image as a named stage, choose a base that provides the agent's runtime, install the agent, create a non-root user, copy the binary across, and make Sortie the entrypoint.
 
 Create `Dockerfile.agent`:
 
@@ -64,11 +56,14 @@ FROM ghcr.io/sortie-ai/sortie:latest AS sortie
 
 FROM node:24-slim
 
-# Install your agent CLI here. The maintained example Dockerfiles carry a
-# working install step for each supported agent.
+# The health check needs wget, which this base image lacks.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates git wget && \
+    rm -rf /var/lib/apt/lists/*
 
-# Create a non-root user at UID 1000. A Node base image already has a
-# "node" user at that UID - remove it first.
+# Install your agent CLI here.
+
+# node:24-slim ships a "node" user at UID 1000.
 RUN userdel -r node 2>/dev/null; \
     useradd --create-home --shell /bin/bash --uid 1000 sortie
 
@@ -77,12 +72,19 @@ COPY --from=sortie /usr/bin/sortie /usr/bin/sortie
 USER sortie
 WORKDIR /home/sortie
 
+# A new named volume takes the owner of this directory, else root.
+RUN mkdir /home/sortie/data
+
+# Wins over workspace.root, so workspaces land on the mounted directory.
+ENV SORTIE_WORKSPACE_ROOT=/home/sortie/workspaces
+
 EXPOSE 7678
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD wget -qO /dev/null http://localhost:7678/readyz || exit 1
 
-ENTRYPOINT ["/usr/bin/sortie", "--host", "0.0.0.0", "--log-format", "json"]
+# --port wins over server.port, so the server listens where the health check probes.
+ENTRYPOINT ["/usr/bin/sortie", "--host", "0.0.0.0", "--port", "7678", "--log-format", "json"]
 ```
 
 Build the image:
@@ -91,248 +93,156 @@ Build the image:
 docker build -f Dockerfile.agent -t sortie-agent .
 ```
 
-Only the base image and the install step differ per agent, and how to install an agent is its vendor's to publish. Take the install step from the [maintained example Dockerfiles](#example-dockerfiles) and drop it into the placeholder above. Three differences change the shape of the image rather than one line of it:
+Take the install step for your agent from its [example Dockerfile](#example-dockerfiles). Some agents also change the image around it:
 
 | Agent | What changes |
 |---|---|
-| Claude Code | Its permission bypass refuses to run as root, so the non-root user is required rather than a hardening choice. |
-| Codex | Ships as a self-contained binary and needs no language runtime, so a plain Debian base is enough. |
-| Kiro CLI | Sortie drives it in [ACP mode](/guides/run-kiro-cli-in-acp-mode/). It ships as a binary dynamically linked against glibc, so it needs a glibc base such as `debian:bookworm-slim` rather than a musl-based image like Alpine. |
-| OpenCode | Authenticates per provider, so the image needs `git` and the run must forward the provider credentials your model selection uses. |
+| Claude Code | Its permission bypass refuses to run as root, so the non-root user is required. |
+| Codex | Ships as a self-contained binary, so a plain Debian base is enough. |
+| Gemini CLI | The example image records the API key sign-in in `.gemini/settings.json`, which resuming a session needs. |
+| Kiro CLI | Sortie drives it in [ACP mode](/guides/run-kiro-cli-in-acp-mode/). The binary links against glibc, so use a base such as `debian:bookworm-slim`, not Alpine. |
 
 ## Run the container
 
-Sortie needs two paths at runtime, plus credentials for both the agent and the tracker passed as environment variables:
+On Linux, create the workspace directory first. Otherwise Docker creates it as `root`, and Sortie cannot write to it. If `id -u` prints something other than `1000`, give the directory to the container user with `sudo chown 1000:1000 workspaces`.
 
-| Path | Purpose | Mount type |
-|---|---|---|
-| Workspace root | Agent working directories for each issue | Read-write volume |
-| `WORKFLOW.md` | Workflow configuration file | Read-only bind mount |
+```sh
+mkdir -p workspaces
+```
 
-### Pass environment variables
+Run this in the directory that holds `WORKFLOW.md`. It is the command for Claude Code with GitHub Issues:
 
-The container needs credentials for the **agent** (to run code) and the **tracker** (to poll issues and report status). Forward them with `-e`:
+```sh
+docker run --rm --init --name sortie \
+    --stop-timeout 125 \
+    -e ANTHROPIC_API_KEY \
+    -e SORTIE_GITHUB_TOKEN \
+    -e SORTIE_GITHUB_PROJECT \
+    -e SORTIE_DB_PATH=/home/sortie/data/.sortie.db \
+    -v sortie-data:/home/sortie/data \
+    -v "$(pwd)/workspaces:/home/sortie/workspaces" \
+    -v "$(pwd)/WORKFLOW.md:/home/sortie/WORKFLOW.md:ro" \
+    -p 127.0.0.1:7678:7678 \
+    sortie-claude /home/sortie/WORKFLOW.md
+```
 
-**Agent credentials:**
+To run it in the background, replace `--rm` with `-d`. The data stays on the `sortie-data` volume when the container is removed.
+
+| Flag | Purpose |
+|---|---|
+| `--rm` | Remove the container on exit |
+| `--init` | Run an init process that reaps orphaned processes |
+| `--name sortie` | The name that `docker exec` uses |
+| `--stop-timeout 125` | Give Sortie's [shutdown](/reference/cli/#signals) its bounded waits at the default `agent.stop_grace_ms` before `docker stop` kills the container, instead of Docker's 10 seconds for Linux containers. Raise it when you raise that value |
+| `-e` | Pass a variable from your shell into the container |
+| `-e SORTIE_DB_PATH` and `-v sortie-data:...` | [Keep the database](#persist-the-database) on a volume |
+| `-v .../workspaces:...` | Mount the directory where agents work on issues |
+| `-v .../WORKFLOW.md:...:ro` | Mount the workflow file read-only |
+| `-p 127.0.0.1:7678:7678` | Publish the dashboard and API to this machine |
+
+Keep the `127.0.0.1:` in `-p`. Without it Docker listens on every network interface, and its rules [bypass `ufw`](https://docs.docker.com/engine/network/packet-filtering-firewalls/#docker-and-ufw). The port speaks plain HTTP, and an upgraded installation without sign-in serves anyone who reaches it. Docker Engine older than 28.0.0 can still expose such a port to [hosts on the same network segment](https://docs.docker.com/engine/network/port-publishing/). For access from other machines, or from another container, see [how to open Sortie to other machines](/guides/open-sortie-to-other-machines/).
+
+### Pass credentials
+
+The container gets no variable from your shell unless you pass it with `-e`. In the command above, change the image name and the variables to match your setup.
 
 | Agent | Variable |
 |---|---|
 | Claude Code | `ANTHROPIC_API_KEY` |
 | Copilot | `GITHUB_TOKEN` (or `GH_TOKEN`, or `COPILOT_GITHUB_TOKEN`) |
 | Codex | `CODEX_API_KEY` |
-| Kiro CLI | `KIRO_API_KEY`, which delivers none of Sortie's tools; a stored login does (see [Kiro CLI on the Agent Client Protocol](/reference/agent-client-protocol-kiro/)) |
-| OpenCode | Provider-specific variables such as `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GOOGLE_API_KEY`. Vertex-backed runs typically also need `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT`, and `VERTEX_LOCATION`. |
+| Gemini CLI | `GEMINI_API_KEY` |
+| Kiro CLI | `KIRO_API_KEY`, which delivers none of Sortie's tools. A stored login does (see [Kiro CLI on the Agent Client Protocol](/reference/agent-client-protocol-kiro/)). |
+| OpenCode | The variables of your model's provider, such as `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GOOGLE_API_KEY`. Vertex-backed runs typically also need `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT`, and `VERTEX_LOCATION`. |
 
-**Tracker credentials:**
+For the tracker and your hooks, pass each variable that `WORKFLOW.md` refers to with `$`. A Jira workflow typically uses `SORTIE_JIRA_API_KEY`, `SORTIE_JIRA_ENDPOINT`, and `SORTIE_JIRA_PROJECT` in place of the two GitHub variables. See how to connect to [GitHub Issues](/guides/connect-to-github/) or [Jira](/guides/connect-to-jira/).
 
-| Tracker | Variables |
-|---|---|
-| GitHub Issues | `SORTIE_GITHUB_TOKEN`, `SORTIE_GITHUB_PROJECT` |
-| Jira | `SORTIE_JIRA_API_KEY`, `SORTIE_JIRA_ENDPOINT`, `SORTIE_JIRA_PROJECT` |
-| File (local testing) | None (configured in `WORKFLOW.md`) |
+## Create the administrator
 
-For tracker setup details, see [How to connect to GitHub Issues](/guides/connect-to-github/) or [How to connect to Jira](/guides/connect-to-jira/).
-
-If your workflow references other services (private package registries, cloud providers, CI systems), forward those variables too. The container inherits nothing from the host environment unless explicitly passed with `-e`.
-
-### Claude Code with GitHub Issues
+A new installation asks for an administrator before the dashboard shows data or the API answers. Sortie works on issues in the meantime. While the container runs, issue a setup link from a second terminal:
 
 ```sh
-docker run --rm --init \
-    -e ANTHROPIC_API_KEY \
-    -e SORTIE_GITHUB_TOKEN \
-    -e SORTIE_GITHUB_PROJECT \
-    -v "$(pwd)/workspaces:/home/sortie/workspaces" \
-    -v "$(pwd)/WORKFLOW.md:/home/sortie/WORKFLOW.md:ro" \
-    -p 7678:7678 \
-    sortie-claude /home/sortie/WORKFLOW.md
+docker exec sortie sortie admin setup-link
 ```
 
-### Claude Code with Jira
-
-```sh
-docker run --rm --init \
-    -e ANTHROPIC_API_KEY \
-    -e SORTIE_JIRA_API_KEY \
-    -e SORTIE_JIRA_ENDPOINT \
-    -e SORTIE_JIRA_PROJECT \
-    -v "$(pwd)/workspaces:/home/sortie/workspaces" \
-    -v "$(pwd)/WORKFLOW.md:/home/sortie/WORKFLOW.md:ro" \
-    -p 7678:7678 \
-    sortie-claude /home/sortie/WORKFLOW.md
+```text
+Database: /home/sortie/data/.sortie.db (a running Sortie uses it)
+...
+It works once, and only while Sortie serves its HTTP port.
+It replaces the setup link before it.
+http://localhost:7678/ui/setup#<setup-token>
 ```
 
-### Copilot with GitHub Issues
+The link is the line that starts with `http`. Open it in a browser on the Docker host and [create the administrator](/guides/set-up-sign-in/#create-the-administrator). Keep using `localhost` afterwards, because `127.0.0.1` is a separate sign-in. If you publish another host port, add `--base-url http://localhost:<port>` to the command. If your workflow file is not `/home/sortie/WORKFLOW.md`, add its path at the end.
 
-```sh
-docker run --rm --init \
-    -e GITHUB_TOKEN \
-    -e SORTIE_GITHUB_TOKEN \
-    -e SORTIE_GITHUB_PROJECT \
-    -v "$(pwd)/workspaces:/home/sortie/workspaces" \
-    -v "$(pwd)/WORKFLOW.md:/home/sortie/WORKFLOW.md:ro" \
-    -p 7678:7678 \
-    sortie-copilot /home/sortie/WORKFLOW.md
-```
+The same command works for a foreground and a background container. A container started with `-t` also prints a link in its log, where anyone who can read the log can use it before you do.
 
-### Codex with Jira
-
-```sh
-docker run --rm --init \
-    -e CODEX_API_KEY \
-    -e SORTIE_JIRA_API_KEY \
-    -e SORTIE_JIRA_ENDPOINT \
-    -e SORTIE_JIRA_PROJECT \
-    -v "$(pwd)/workspaces:/home/sortie/workspaces" \
-    -v "$(pwd)/WORKFLOW.md:/home/sortie/WORKFLOW.md:ro" \
-    -p 7678:7678 \
-    sortie-codex /home/sortie/WORKFLOW.md
-```
-
-### Kiro CLI with Jira
-
-```sh
-docker run --rm --init \
-    -e KIRO_API_KEY \
-    -e SORTIE_JIRA_API_KEY \
-    -e SORTIE_JIRA_ENDPOINT \
-    -e SORTIE_JIRA_PROJECT \
-    -v "$(pwd)/workspaces:/home/sortie/workspaces" \
-    -v "$(pwd)/WORKFLOW.md:/home/sortie/WORKFLOW.md:ro" \
-    -p 7678:7678 \
-    sortie-kiro /home/sortie/WORKFLOW.md
-```
-
-### OpenCode with Jira
-
-```sh
-docker run --rm --init \
-    -e ANTHROPIC_API_KEY \
-    -e SORTIE_JIRA_API_KEY \
-    -e SORTIE_JIRA_ENDPOINT \
-    -e SORTIE_JIRA_PROJECT \
-    -v "$(pwd)/workspaces:/home/sortie/workspaces" \
-    -v "$(pwd)/WORKFLOW.md:/home/sortie/WORKFLOW.md:ro" \
-    -p 7678:7678 \
-    sortie-opencode /home/sortie/WORKFLOW.md
-```
-
-If your OpenCode model uses OpenAI, Google, Vertex, GitLab Duo, or another provider, replace `ANTHROPIC_API_KEY` with the provider variables required by that model. See the [environment variables reference](/reference/environment/#agent-runtime-variables) for the supported pass-through variables.
-
-The flags explained:
-
-| Flag | Purpose |
-|---|---|
-| `--rm` | Remove the container on exit |
-| `--init` | Inject an init process (tini) for zombie reaping |
-| `-e <VAR>` | Forward an agent or provider credential into the container |
-| `-e SORTIE_*` | Forward tracker or Sortie runtime configuration into the container |
-| `-v .../workspaces:...` | Mount the workspace root as a read-write volume |
-| `-v .../WORKFLOW.md:...:ro` | Mount the workflow file as read-only |
-| `-p 7678:7678` | Expose the HTTP observability server |
+An upgraded database does not ask for setup. See [how to turn on sign-in](/guides/turn-on-sign-in/), which also covers what to stop and copy before an upgrade.
 
 ## Persist the database
 
-Sortie creates a SQLite database (`.sortie.db`) in the working directory. Without a volume mount, data is lost when the container stops.
+The database holds the administrator, users, API tokens, and run history. By default it is `.sortie.db` in the directory of the workflow file, which here is inside the container and goes away with it. A container without a volume for the database asks for setup again each time you create it.
 
-To persist it, mount a volume for the working directory:
+The `docker run` command above sets `SORTIE_DB_PATH` to a file in `/home/sortie/data` and mounts the `sortie-data` volume there. The two have to name the same directory. To confirm the file in use, find `db_path` in the `database path resolved` log line. If you already run a container that keeps its database, make sure the new command points at that same file.
+
+To keep the database in a host directory instead, create it, give it to UID 1000 as you did for `workspaces`, and replace the volume line:
 
 ```sh
-docker run --rm --init \
-    -e ANTHROPIC_API_KEY \
-    -v sortie-data:/home/sortie \
-    -v "$(pwd)/WORKFLOW.md:/home/sortie/WORKFLOW.md:ro" \
-    -p 7678:7678 \
-    sortie-claude /home/sortie/WORKFLOW.md
+mkdir -p data
+sudo chown 1000:1000 data
 ```
 
-Or point the database to a specific path with `--db`:
-
 ```sh
-docker run --rm --init \
-    -e ANTHROPIC_API_KEY \
-    -v sortie-db:/data \
-    -v "$(pwd)/workspaces:/home/sortie/workspaces" \
-    -v "$(pwd)/WORKFLOW.md:/home/sortie/WORKFLOW.md:ro" \
-    -p 7678:7678 \
-    sortie-claude --db /data/sortie.db /home/sortie/WORKFLOW.md
+-v "$(pwd)/data:/home/sortie/data" \
 ```
 
 ## Handle process reaping
 
-Sortie handles `SIGTERM` for graceful shutdown, but orphaned grandchild processes (agent subprocesses that outlive their parent) need an init process for zombie reaping.
+Agent subprocesses can outlive their parent, and an init process has to reap them. The `--init` flag does this by running [tini](https://github.com/krallin/tini) as PID 1. On Kubernetes, set `shareProcessNamespace: true` in the pod spec instead.
 
-The `--init` flag in the `docker run` examples above handles this. It injects Docker's built-in tini as PID 1.
-
-On Kubernetes, enable `shareProcessNamespace: true` in the pod spec instead.
-
-If you need tini baked into the image itself, install it in your Dockerfile:
+To build tini into the image, add it to your Dockerfile:
 
 ```dockerfile
+USER root
 RUN apt-get update && apt-get install -y --no-install-recommends tini \
     && rm -rf /var/lib/apt/lists/*
-ENTRYPOINT ["tini", "--", "/usr/bin/sortie", "--host", "0.0.0.0", "--log-format", "json"]
+USER sortie
+ENTRYPOINT ["tini", "--", "/usr/bin/sortie", "--host", "0.0.0.0", "--port", "7678", "--log-format", "json"]
 ```
 
 ## Run as non-root
 
-Claude Code enforces a non-root requirement: `--dangerously-skip-permissions` exits with an error under UID 0. Even for agents without this restriction, running as non-root is a security best practice.
-
-The example Dockerfiles above create a `sortie` user at UID 1000. On `node:*-slim` base images, UID 1000 is already claimed by the `node` user. Remove it first with `userdel -r node` before creating your own.
-
-If your base image has a different UID layout, adjust accordingly:
-
-```dockerfile
-RUN useradd --create-home --shell /bin/bash --uid 1000 sortie
-USER sortie
-```
+Claude Code requires it, because `--dangerously-skip-permissions` exits with an error under UID 0. The other agents benefit too, as a matter of security. The example images run as `sortie` at UID 1000. On `node:*-slim` bases the `node` user already holds that UID, so remove it first with `userdel -r node`.
 
 ## Add a health check
 
-Sortie exposes two health endpoints:
-
 | Endpoint | Purpose |
 |---|---|
-| `/readyz` | Readiness: checks database, preflight, and workflow state. Returns HTTP 503 if any subsystem is unhealthy. |
-| `/livez` | Liveness: returns HTTP 200 unless the server is draining (graceful shutdown in progress). |
+| `/readyz` | Readiness. Checks the database, preflight, and workflow, and returns HTTP 503 if one of them fails. |
+| `/livez` | Liveness. Returns HTTP 200 unless Sortie is shutting down. |
 
-Use `/readyz` for Docker `HEALTHCHECK` because it detects real failures (broken database, invalid workflow), not just process liveness:
+Both answer without a password or token, before and after setup. Use `/readyz` in `HEALTHCHECK`, because it detects a broken database or workflow and not only a dead process:
 
 ```dockerfile
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD wget -qO /dev/null http://localhost:7678/readyz || exit 1
 ```
 
-The tool (`wget`, `curl`) depends on your base image. `node:24-slim` includes `wget`. The distroless image has no shell, so the health check must be defined in your downstream image.
+Your image has to contain the tool that the check calls. The distroless Sortie image has no shell, so define the check in your own image. If Sortie serves HTTPS itself, [change the health check](/guides/open-sortie-to-other-machines/#health-checks).
 
 ## Emit JSON logs for aggregation
 
-Container runtimes route stdout/stderr to log aggregation pipelines (Loki, Datadog, CloudWatch, ELK). These systems expect newline-delimited JSON. Enable JSON log output with `--log-format json`:
-
-```dockerfile
-ENTRYPOINT ["/usr/bin/sortie", "--host", "0.0.0.0", "--log-format", "json"]
-```
-
-Or set it in the workflow file's front matter:
-
-```yaml
-logging:
-  format: json
-```
-
-With JSON active, each log line becomes a self-contained JSON object:
+The `--log-format json` flag in the entrypoint writes one JSON object per line, which log pipelines such as Loki, Datadog, or CloudWatch can index:
 
 ```json
-{"time":"2026-04-07T14:30:00.000Z","level":"INFO","msg":"tick completed","candidates":3,"dispatched":2,"dispatched_by_rule":0,"dispatched_by_default":2,"dispatched_by_fallback":0,"running":2,"retrying":0,"held_by_blockers":0,"blockers_unresolved":0,"blockers_not_read":0,"blockers_incomplete":0}
+{"time":"2026-04-07T14:30:00.000Z","level":"INFO","msg":"tick completed","candidates":3,"dispatched":2,"dispatched_by_rule":0,"dispatched_by_default":2,"dispatched_by_fallback":0,"running":2,"retrying":0,"held_by_blockers":0,"blockers_unresolved":0,"blockers_not_read":0,"blockers_incomplete":0,"budget_exhausted":0}
 ```
 
-All structured fields (`issue_id`, `session_id`, `error`, etc.) appear as top-level keys, ready for indexed search in your aggregation system.
-
-The default `text` format (`key=value` lines) remains available and is the better choice when reading logs directly in `docker logs` or a terminal.
+To read logs directly with `docker logs`, remove the flag and its value from the entrypoint. Sortie then writes `key=value` lines.
 
 ## Build the distroless image locally
 
-To build the published distroless image from source:
+To build the Sortie image from source, run this in the repository root:
 
 ```sh
 docker build -t sortie .
@@ -363,53 +273,66 @@ The builder stage runs on the host architecture and uses Go's native cross-compi
 
 ## Adapt for a different agent
 
-Nothing in the recipe is specific to Node. An agent distributed as a Python package needs a Python base image and its own install step, and the rest of the Dockerfile is unchanged: the named distroless stage, the non-root user, the copied binary, and the Sortie entrypoint. The same holds when Sortie reaches the agent over SSH rather than running it in the container: the image then carries an `ssh` client and no agent runtime at all.
+An agent distributed as a Python package needs a Python base image and its own install step. The rest of the Dockerfile stays the same, apart from how that base creates users and installs packages. If Sortie [reaches the agent over SSH](/guides/scale-agents-with-ssh/), the image needs an `ssh` client and no agent runtime.
 
 ## Verify the setup
 
-After building and running your image, confirm that everything works:
+Check the image:
 
 ```sh
-# Binary executes correctly
+# The binary runs
 docker run --rm --entrypoint /usr/bin/sortie sortie-claude --version
+# Expected: sortie <version> (...)
 
-# Container runs as non-root
+# The container user is not root
 docker run --rm --entrypoint /usr/bin/id sortie-claude
 # Expected: uid=1000(sortie) gid=1000(sortie) ...
+```
 
-# Health check passes (wait ~30s for the first check)
-docker inspect --format='{{.State.Health.Status}}' <container-id>
+With the container running, check its health after about 30 seconds:
+
+```sh
+docker inspect --format='{{.State.Health.Status}}' sortie
 # Expected: healthy
 ```
 
+After you create the administrator, run `docker stop sortie`, then start the container again. If you started it with `--rm`, repeat the `docker run` command. If you started it with `-d`, the stopped container keeps its name, so run `docker start sortie`. The dashboard asks you to sign in, not to set up.
+
 ## Troubleshooting
 
-**Claude Code fails with "must not run as root":** The container is running as UID 0. Verify the `USER sortie` directive is in your Dockerfile and that you're not overriding it with `docker run --user root`.
+**Sortie asks for setup again after the container is recreated:** The database is not on a volume. Compare `db_path` in the `database path resolved` log line with the directory you mounted. See [persist the database](#persist-the-database).
 
-**`COPY --from` fails with "not found":** The image tag in the `FROM ghcr.io/sortie-ai/sortie:...` line doesn't exist. Check available tags at the [GitHub Container Registry page](https://github.com/sortie-ai/sortie/pkgs/container/sortie) or use `:latest`.
+**The setup link is refused or lost:** Issue a new one with `docker exec sortie sortie admin setup-link`. For other causes, see [refused links](/guides/troubleshoot-common-failures/#a-setup-invite-or-reset-link-is-refused). For a forgotten password, see [how to recover access](/guides/recover-access/#container).
 
-**Health check reports unhealthy:** Docker runs the health check inside the container, so binding to `127.0.0.1` is enough for `HEALTHCHECK`. `--host 0.0.0.0` matters when you also want the host or another container to reach the observability port through `-p`. An unhealthy `/readyz` usually means a workflow, preflight, or database problem. Run `wget -qO- http://localhost:7678/readyz` inside the container to inspect the response.
+**`permission denied` for the database or `workspace.root`:** A mounted host directory is not writable by UID 1000. Run `sudo chown -R 1000:1000` on that directory.
 
-**Workspace files have wrong permissions:** The host directory mounted at `/home/sortie/workspaces` must be writable by UID 1000. Run `chown -R 1000:1000 workspaces/` on the host, or use `docker run --user $(id -u):$(id -g)` if your host UID differs.
+**Claude Code reports `cannot be used with root/sudo privileges`:** The container runs as UID 0. Check that your Dockerfile has `USER sortie` and that `docker run` does not override it with `--user root`.
 
-**SQLite database locked:** Two containers are sharing the same database file. Each Sortie instance needs its own `.sortie.db`. Use separate named volumes or `--db` paths for each container.
+**`COPY --from` fails with "not found":** The tag in the `FROM ghcr.io/sortie-ai/sortie:...` line does not exist. Check the tags on the [GitHub Container Registry page](https://github.com/sortie-ai/sortie/pkgs/container/sortie) or use `:latest`.
 
-**Kiro CLI fails with authentication errors:** Kiro CLI reads `KIRO_API_KEY` or a stored login. A fresh container holds no stored login, so forward the key with `-e KIRO_API_KEY`. With no credential at all, the session fails at start with `You are not logged in, please log in with kiro-cli login` on standard error.
+**The health check reports unhealthy:** Read the answer of `/readyz`. It usually shows a workflow, preflight, or database problem:
 
-A run authenticated with the key starts sessions and runs turns, but none of Sortie's tools reach the agent; [Kiro CLI on the Agent Client Protocol](/reference/agent-client-protocol-kiro/) explains how to confirm which credential a run uses and how to get the tools.
+```sh
+docker exec sortie wget --content-on-error -qO- http://localhost:7678/readyz
+```
 
-**OpenCode fails with provider authentication errors:** Forward the provider variables that match the selected OpenCode model. For direct providers, this is typically `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GOOGLE_API_KEY`. Vertex-backed runs also need `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT`, and usually `VERTEX_LOCATION`. In SSH mode, OpenCode carries no provider credential of its own, so those variables must already exist on the remote host or be named under [`worker.ssh_pass_env`](/reference/workflow-config/#environment-variables-carried-to-a-remote-agent).
+**The browser cannot connect through the published port:** Sortie has to listen on `0.0.0.0` inside the container. Keep `--host 0.0.0.0` in the entrypoint. The health check passes without it, because it runs inside the container.
+
+**A second container exits with "did not start" in its error:** Two containers use one database file, and one Sortie runs on a database at a time. The `holder_host` field of the error holds the ID of the first container. Give each container its own volume. See [a second Sortie won't start](/guides/troubleshoot-common-failures/#a-second-sortie-wont-start).
+
+**Kiro CLI fails with authentication errors:** Kiro CLI reads `KIRO_API_KEY` or a stored login. A new container holds no stored login, so pass the key with `-e KIRO_API_KEY`. With no credential, the session fails at start with `You are not logged in, please log in with kiro-cli login`. With the key, turns run but none of Sortie's tools reach the agent. [Kiro CLI on the Agent Client Protocol](/reference/agent-client-protocol-kiro/) explains how to get them.
+
+**OpenCode fails with provider authentication errors:** Pass the provider variables that match your OpenCode model. In SSH mode OpenCode carries no provider credential of its own, so those variables must already exist on the remote host or be named under [`worker.ssh_pass_env`](/reference/workflow-config/#environment-variables-carried-to-a-remote-agent).
 
 ## Example Dockerfiles
 
-The Dockerfiles in this guide are self-contained. Copy them into your project and build directly. The Sortie repository also maintains reference versions that track the latest best practices:
+The repository maintains these:
 
 | File | Agent | Base Image |
 |---|---|---|
 | [`claude-code.Dockerfile`](https://github.com/sortie-ai/sortie/blob/main/examples/docker/claude-code.Dockerfile) | Claude Code | `node:24-slim` |
 | [`copilot.Dockerfile`](https://github.com/sortie-ai/sortie/blob/main/examples/docker/copilot.Dockerfile) | GitHub Copilot | `node:24-slim` |
 | [`codex.Dockerfile`](https://github.com/sortie-ai/sortie/blob/main/examples/docker/codex.Dockerfile) | Codex | `debian:bookworm-slim` |
+| [`gemini.Dockerfile`](https://github.com/sortie-ai/sortie/blob/main/examples/docker/gemini.Dockerfile) | Gemini CLI | `node:24-slim` |
 | [`kiro.Dockerfile`](https://github.com/sortie-ai/sortie/blob/main/examples/docker/kiro.Dockerfile) | Kiro CLI | `debian:bookworm-slim` |
 | [`opencode.Dockerfile`](https://github.com/sortie-ai/sortie/blob/main/examples/docker/opencode.Dockerfile) | OpenCode | `node:24-slim` |
-
-If a section in this guide becomes outdated, check those files for the current recommended configuration.

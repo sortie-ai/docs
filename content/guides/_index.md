@@ -32,6 +32,17 @@ Step-by-step instructions for configuring, operating, and extending Sortie.
   {{< card link="run-opencode-in-acp-mode" title="OpenCode ACP Mode" subtitle="Run OpenCode under Sortie over ACP." >}}
 {{< /cards >}}
 
+## Users and sign-in
+
+{{< cards >}}
+  {{< card link="set-up-sign-in" title="Set Up Sign-In" subtitle="Create the first administrator in a terminal, service, container, cluster, or over SSH." >}}
+  {{< card link="turn-on-sign-in" title="Turn On Sign-In" subtitle="Upgrade an installation that is already in use and require sign-in without cutting off your scripts or colleagues." >}}
+  {{< card link="manage-users" title="Manage Users" subtitle="Add people, choose their roles, send invite links, and reset passwords." >}}
+  {{< card link="recover-access" title="Recover Access" subtitle="Get back in after a lost link, a forgotten password, or a disabled administrator." >}}
+  {{< card link="create-api-tokens" title="API Tokens" subtitle="Give a script, a CI job, or Prometheus its own token, and replace or revoke it later." >}}
+  {{< card link="open-sortie-to-other-machines" title="Access from Other Machines" subtitle="Use an SSH tunnel, put a proxy in front of Sortie, or let Sortie serve HTTPS." >}}
+{{< /cards >}}
+
 ## Operations
 
 {{< cards >}}
@@ -44,6 +55,7 @@ Step-by-step instructions for configuring, operating, and extending Sortie.
   {{< card link="use-label-commands" title="PR Label Commands" subtitle="Request agent reviews and fixes by applying a label." >}}
   {{< card link="route-notifications" title="Route Notifications" subtitle="Choose which events reach the issue, Slack, Telegram, Discord, or a webhook, and move off the deprecated comment settings." >}}
   {{< card link="configure-ci-feedback" title="CI Feedback" subtitle="Detect CI failures and retry automatically." >}}
+  {{< card link="wait-for-ci-before-review" title="Wait for CI Before Review" subtitle="Pass an issue to reviewers after its pull request's checks finish." >}}
   {{< card link="triage-reactions-before-dispatch" title="Triage Reactions" subtitle="Run your own script on a reaction and close it, escalate it, or hand it to the agent." >}}
   {{< card link="configure-review-feedback" title="Review Feedback" subtitle="Route PR review comments back to the agent as continuation context." >}}
   {{< card link="steer-agents-with-issue-comments" title="Steer Agents With Comments" subtitle="Answer or redirect a working agent by commenting on its issue, and choose whose comments it reads." >}}
@@ -53,8 +65,8 @@ Step-by-step instructions for configuring, operating, and extending Sortie.
 
 {{< cards >}}
   {{< card link="monitor-with-logs" title="Structured Logs" subtitle="Read, filter, and aggregate text or JSON logs." >}}
-  {{< card link="monitor-with-prometheus" title="Prometheus & Grafana" subtitle="Scrape metrics and import the dashboard." >}}
-  {{< card link="aggregate-metrics-across-instances" title="Aggregate Across Instances" subtitle="See figures across multiple Sortie processes via Prometheus federation or the stats report." >}}
+  {{< card link="monitor-with-prometheus" title="Prometheus & Grafana" subtitle="Scrape metrics with or without a token, import the dashboard, and add alerts." >}}
+  {{< card link="aggregate-metrics-across-instances" title="Aggregate Across Instances" subtitle="Scrape all your Sortie instances with one Prometheus, or collect a usage report from each on a schedule." >}}
 {{< /cards >}}
 
 ## Deployment

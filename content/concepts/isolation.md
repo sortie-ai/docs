@@ -63,17 +63,17 @@ The trust model mirrors CI systems. Jenkins gives you workspaces, not containers
 
 The team evaluated `git worktree` as an alternative to full clones. The appeal is real: one shared bare repository with `git worktree add` per issue. One `.git` directory instead of N. One fetch updates all worktrees.
 
-Three problems killed it.
+Three considerations decided against it.
 
 **SSH workers make worktrees impossible without shared storage.** Sortie's [SSH worker extension](/guides/scale-agents-with-ssh/) executes agents on remote hosts. Each host interprets `workspace.root` locally and operates autonomously: no shared filesystem, no network-mounted volumes. Git worktrees require all worktrees to reference one physical `.git` directory on one filesystem. Making this work across hosts requires NFS or similar shared storage, adding an infrastructure dependency that contradicts the no-runtime-dependency model. Worktrees work fine on a single machine. They fall apart the moment you distribute work across hosts.
 
-**Concurrent git operations on a shared `.git` directory cause lock contention.** Git uses file-level locking for index operations. With N parallel agents, a fetch in the shared repository during a checkout in a worktree produces lock errors: `index.lock`, `shallow.lock`. These failures are sporadic, load-dependent, and non-deterministic: hard to reproduce locally, easy to dismiss as "flaky," and deeply confusing when they hit at 3 AM with ten agents running.
+**Concurrent git operations on a shared repository can contend for its locks.** Each worktree has its own index and `HEAD`, so agents can stage and commit on separate branches without blocking each other. The refs, the configuration, and the shallow-clone boundary belong to the shared repository, and so do their locks: `packed-refs.lock` when a branch is deleted or refs are packed, `config.lock` when a branch gets an upstream, `shallow.lock` when a fetch changes the clone depth, and one lock for each ref that is being updated. Git holds these locks briefly, so a collision is rare, and a retry usually clears it. On its own, this would not rule worktrees out. Separate clones avoid it entirely.
 
 **The architectural principle doesn't bend.** Embedding git worktree management as a first-class feature would be the first VCS-specific code in the orchestrator core. That's a precedent with consequences. If the core knows about worktrees, why not submodules? LFS? Sparse checkouts? The VCS-agnostic boundary exists to prevent this scope creep.
 
 Implementing worktrees through hooks (which is technically possible) provides no advantage over clone-based hooks. You trade one set of git commands for another, except worktree commands have more fragile cleanup. `rm -rf` always works. `git worktree remove` requires the `.git` directory to be intact and the worktree to be properly registered.
 
-Worktrees are a fine tool for human developers managing multiple branches. For an orchestrator managing autonomous agents at concurrency, the failure modes are too subtle and the architectural cost too high.
+Worktrees are a fine tool for human developers managing multiple branches. For an orchestrator managing autonomous agents at concurrency, the need for shared storage across hosts and the architectural cost weigh more than the disk space they save.
 
 ## Why not containers
 

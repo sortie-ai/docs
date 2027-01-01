@@ -29,13 +29,17 @@ reactions:
 
 There is no `enabled` flag. Presence of `provider` activates the feature; absence disables it.
 
-Once activated, Sortie hooks into the worker exit path. After each normal worker exit where the agent pushed code and the workspace's `.sortie/scm.json` carries a pull request number, an owner, a repository, and a branch, the orchestrator records a pending CI watch for that pull request. On each reconcile tick, it resolves the pull request's current head and polls CI status for that head. Three common outcomes:
+Once activated, Sortie hooks into the worker exit path. After each normal worker exit where the agent pushed code and the workspace's `.sortie/scm.json` carries a pull request number, an owner, a repository, and a branch, the orchestrator records a pending CI watch for that pull request. On each reconcile tick, it resolves the pull request's current head and polls CI status for that head. The common outcomes are:
 
 - **Passing.** CI is green. The CI-fix attempt counter resets to zero, a standing escalation ends, and Sortie keeps watching that pull request, so a commit pushed afterward is still observed.
 - **Pending.** Checks are still running. Sortie re-checks on the next tick.
 - **Failing.** At least one check failed. Sortie dispatches a continuation run with failure context injected into the prompt.
 
-The watch is bounded by `watch_window_ms` (default twenty-four hours), measured from the pull request's last recorded commit rather than from when the watch started. Reaching that age drops the entry with a log warning and no escalation; a value of `0` removes the bound. An entry with a standing escalation is never dropped by the window.
+By default the issue moves to `tracker.handoff_state` when the run ends, while the checks may still be running. To pass it to reviewers after they finish, [wait for CI before review](/guides/wait-for-ci-before-review/). With that [handoff hold](/reference/reactions/#handoff-hold) on, a failed check starts a CI fix before the issue moves, and after the handoff only a required check starts one.
+
+Sortie pauses the watch while its CI fix is queued or running and resumes it when the run ends. If the same commit is still red, another fix follows while tries remain. If the checks are red and no fix starts, see [why no fix starts](/guides/setup-pr-reactions/#a-check-is-red-or-a-comment-is-open-and-no-fix-starts).
+
+The watch is bounded by `watch_window_ms` (default twenty-four hours), measured from the pull request's last recorded commit rather than from when the watch started (a [hold](/reference/reactions/#held-fix-reactions) or a dropped fix can move that start later). Reaching that age drops the entry with a log warning and no escalation, except while a handoff hold is on the issue, where `hold_timeout_ms` bounds the wait instead; a value of `0` removes the bound. An entry with a standing escalation is never dropped by the window.
 
 If you don't see CI feedback triggering, check that your `after_run` hook writes `.sortie/scm.json` with `pr_number`, `owner`, `repo`, and `branch` all present. A workspace whose metadata carries a branch but no pull request identity logs `ci watch not seeded: workspace metadata missing pull request identity` at debug level; grep your logs for it to confirm this is the cause.
 
@@ -54,7 +58,7 @@ Each CI failure that triggers a new dispatch increments the counter. If the agen
 
 Sortie keeps watching the pull request after it escalates, but applies the escalation once per commit: while the checks stay red on the same commit, a recheck repeats nothing, keeps the time the escalation began, and does not count as a session against `agent.max_sessions`. The escalation survives a restart, so a restart does not give the agent a second round of fixes or apply the label again.
 
-The escalation ends when a check of the pull request passes, a new commit lands on it, the pull request merges or closes, or you move the issue out of `tracker.handoff_state`. To give the agent more tries instead, raise `max_retries`: the CI reaction re-reads it on every tick, and a budget escalation ends at the next failing check, which dispatches the next fix. See [standing escalations](/reference/reactions/#standing-escalations) for every fact that ends one.
+The escalation ends when a check of the pull request passes (with the handoff hold on, when the required checks pass), a new commit lands on it, the pull request merges or closes, or you move the issue out of `tracker.handoff_state`. To give the agent more tries instead, raise `max_retries`: the CI reaction re-reads it on every tick, and a budget escalation ends at the next failing check, which dispatches the next fix. See [standing escalations](/reference/reactions/#standing-escalations) for every fact that ends one.
 
 A commit landing on the pull request afterward restores the attempt budget when Sortie can establish that the commit is not its own work, so an agent cannot extend its own budget by pushing; applying the configured fix label re-arms an escalated pull request by hand.
 
@@ -83,11 +87,11 @@ reactions:
     escalation_label: needs-human  # default "needs-human"
 ```
 
-When CI-fix retries are exhausted, Sortie escalates. Two strategies are available:
+When CI-fix retries are exhausted, Sortie escalates with one of these strategies:
 
 | Strategy | Behavior |
 |---|---|
-| `label` (default) | Adds `escalation_label` (default `needs-human`) to the issue. The Gitea and GitLab adapters create the label on demand if the tracker does not already have it; on GitHub, the label must already exist. |
+| `label` (default) | Adds `escalation_label` (default `needs-human`) to the issue. A label the tracker does not have yet is created. |
 | `none` | Adds no label. |
 
 Both strategies cancel any pending retry and release the claim on the issue, unless a worker is running for it; that worker's exit then decides the claim. The issue won't be re-dispatched until its tracker state changes.
@@ -107,7 +111,7 @@ notifications:
 
 The older `escalation: comment` still works but is deprecated. See [how to route notifications](/guides/route-notifications/) for the full set of events.
 
-`escalation_label` only applies when `escalation` is `label`. Create the label in advance with `gh`:
+`escalation_label` only applies when `escalation` is `label`. To choose the label's color and description, create it in advance with `gh`:
 
 ```bash
 gh label create needs-human --repo myorg/myrepo --color "D93F0B"
@@ -127,31 +131,34 @@ CI feedback needs credentials, a repository to query, and a ref to check. You do
 
 Once the watch is seeded, the orchestrator resolves the pull request's current head itself, through the SCM adapter, on every poll, rather than reading a ref recorded once. The `pushed_at` timestamp is used only by startup recovery for handoff-stage issues. It determines whether a previously pushed branch is still fresh enough to re-poll after a restart. If absent, recovery falls back to the agent run's `completed_at` time. See [Recover work across restarts](/guides/resume-sessions-across-restarts/) for the recovery model.
 
-Here's an `after_run` hook that pushes, opens a pull request, and writes the SCM metadata:
+Here's an `after_run` hook that pushes, opens a pull request, and writes the SCM metadata. It commits whatever the agent left uncommitted, then publishes the branch if it holds commits that `origin/main` lacks, including commits the agent made itself. If the push fails, or the pull request can be neither created nor found, the hook fails without writing the file, and Sortie logs `after_run hook failed`.
 
 ```bash
+set -e
+branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
 git add -A
-git diff --cached --quiet || {
-  git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
-  git push origin "sortie/${SORTIE_ISSUE_IDENTIFIER}" --force-with-lease
+git diff --cached --quiet || git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
+ahead=$(git rev-list --count "origin/main..$branch")
+[ "$ahead" -gt 0 ] || exit 0
+git push origin "$branch" --force-with-lease
 
-  SHA=$(git rev-parse HEAD)
-  PR_URL=$(gh pr create \
-    --repo myorg/myrepo \
-    --head "sortie/${SORTIE_ISSUE_IDENTIFIER}" \
-    --base main \
-    --title "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes" \
-    --body "Automated PR for ${SORTIE_ISSUE_IDENTIFIER}" \
-    2>/dev/null || gh pr view "sortie/${SORTIE_ISSUE_IDENTIFIER}" \
-    --repo myorg/myrepo --json url -q .url 2>/dev/null)
-  PR_NUMBER=$(echo "$PR_URL" | grep -oP '\d+$')
-  PUSHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+export GH_TOKEN="${SORTIE_GITHUB_TOKEN}"   # hooks do not inherit GH_TOKEN
+SHA=$(git rev-parse "$branch")
+PR_URL=$(gh pr create \
+  --repo myorg/myrepo \
+  --head "$branch" \
+  --base main \
+  --title "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes" \
+  --body "Automated PR for ${SORTIE_ISSUE_IDENTIFIER}" \
+  || gh pr view "$branch" \
+  --repo myorg/myrepo --json url -q .url)
+PR_NUMBER=$(echo "$PR_URL" | grep -oE '[0-9]+$')
+PUSHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
-  mkdir -p .sortie
-  cat > .sortie/scm.json <<EOF
+mkdir -p .sortie
+cat > .sortie/scm.json <<EOF
 {"branch":"sortie/${SORTIE_ISSUE_IDENTIFIER}","sha":"${SHA}","pushed_at":"${PUSHED_AT}","pr_number":${PR_NUMBER:-0},"owner":"myorg","repo":"myrepo"}
 EOF
-}
 ```
 
 If `.sortie/scm.json` is absent, is missing the pull request identity, or fails Sortie's directory and symlink checks on the workspace, `.sortie`, or the file itself (rejected for security), CI feedback is skipped for that run.
@@ -227,9 +234,9 @@ CI-fix dispatches are distinct from error retries and continuation retries. They
 | Agent success, issue still active | 1 second | `agent.max_sessions` | None |
 | CI failure on pushed branch | 1 second | `reactions.ci_failure.max_retries` | None |
 
-Both `reactions.ci_failure.max_retries` and `agent.max_sessions` are evaluated independently. When either limit is exhausted, its corresponding escalation fires. CI-fix dispatches use a fixed 1-second delay, not exponential backoff, because CI failures are a signal to try fixing code, not a sign of transient infrastructure problems.
+Both `reactions.ci_failure.max_retries` and `agent.max_sessions` are evaluated independently. When `max_retries` is used up, the CI escalation fires. When `max_sessions` is used up, the issue is held, and a waiting CI fix needs [more room than one extra session](/reference/reactions/#failing-checks-and-agentmax_sessions) to start. CI-fix dispatches use a fixed 1-second delay, not exponential backoff, because CI failures are a signal to try fixing code, not a sign of transient infrastructure problems.
 
-If the agent signals `blocked` via `.sortie/status` during a CI-fix run, the orchestrator respects that signal and stops running further CI checks. A CI-fix continuation runs as an ordinary agent session, so it drives the issue's state like any normal dispatch, and the issue is [parked](/concepts/agent-communication/) with the escalation label rather than merely released. For details on the agent-to-orchestrator protocol, see the [agent extensions reference](/reference/agent-extensions/).
+If the agent signals `blocked` via `.sortie/status` during a CI-fix run, the issue is [parked](/concepts/agent-communication/) with the escalation label rather than merely released, because a CI-fix continuation drives the issue's state like any normal dispatch. Sortie keeps reading the checks but [starts no fix](/reference/reactions/#held-fix-reactions) until you release the park. For details on the agent-to-orchestrator protocol, see the [agent extensions reference](/reference/agent-extensions/).
 
 Self-review and CI feedback address different failure classes at different points in the pipeline. Self-review runs inside the worker before exit, catching local issues (test failures, lint errors) with verification commands you configure. CI feedback runs after the worker exits and the code is pushed, catching integration failures reported through the CI provider's status API.
 
@@ -240,6 +247,8 @@ Unattended CI recovery follows the pull request's head for as long as the watch 
 ## Complete example
 
 A full WORKFLOW.md with CI feedback, GitHub Issues, branch-per-issue hooks, and a prompt template that renders CI failure context:
+
+`before_run` runs before every attempt, including the follow-up that a CI failure triggers. It keeps the issue branch, creates it from `origin/main` only when neither the workspace nor the remote has it, and fast-forwards it to the remote copy. The follow-up starts from the code in the pull request. A branch reset to `origin/main` would lack that code, and the next push would drop its commits. When the workspace and the remote each hold commits that the other lacks, the hook fails the attempt and overwrites neither side.
 
 ````yaml
 ---
@@ -274,22 +283,40 @@ reactions:
 
 hooks:
   after_create: |
-    git clone --depth 1 "https://${SORTIE_GITHUB_TOKEN}@github.com/myorg/myrepo.git" .
+    git clone --depth 1 --no-single-branch "https://${SORTIE_GITHUB_TOKEN}@github.com/myorg/myrepo.git" .
   before_run: |
-    git fetch origin main
-    git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+    set -e
+    git fetch origin
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
+    fi
   after_run: |
+    set -e
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
     git add -A
-    git diff --cached --quiet || {
-      git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
-      git push origin "sortie/${SORTIE_ISSUE_IDENTIFIER}" --force-with-lease
-      SHA=$(git rev-parse HEAD)
-      PUSHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-      mkdir -p .sortie
+    git diff --cached --quiet || git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
+    ahead=$(git rev-list --count "origin/main..$branch")
+    [ "$ahead" -gt 0 ] || exit 0
+    git push origin "$branch" --force-with-lease
 
-      printf '{"branch":"sortie/%s","sha":"%s","pushed_at":"%s"}' \
-        "${SORTIE_ISSUE_IDENTIFIER}" "${SHA}" "${PUSHED_AT}" > .sortie/scm.json
-    }
+    export GH_TOKEN="${SORTIE_GITHUB_TOKEN}"
+    SHA=$(git rev-parse "$branch")
+    PR_URL=$(gh pr create \
+      --repo myorg/myrepo \
+      --head "$branch" \
+      --base main \
+      --title "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes" \
+      --body "Automated PR for ${SORTIE_ISSUE_IDENTIFIER}" \
+      || gh pr view "$branch" \
+      --repo myorg/myrepo --json url -q .url)
+    PR_NUMBER=$(echo "$PR_URL" | grep -oE '[0-9]+$')
+    PUSHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+    mkdir -p .sortie
+    printf '{"branch":"sortie/%s","sha":"%s","pushed_at":"%s","pr_number":%s,"owner":"myorg","repo":"myrepo"}' \
+      "${SORTIE_ISSUE_IDENTIFIER}" "${SHA}" "${PUSHED_AT}" "${PR_NUMBER:-0}" > .sortie/scm.json
   timeout_ms: 120000
 
 db_path: .sortie.db
@@ -345,8 +372,6 @@ The agent still receives check run names, conclusions, and details URLs. On GitH
 
 ## Verify CI feedback
 
-Three approaches to confirm everything is wired correctly.
-
 ### Logs
 
 Search for key messages that trace the CI feedback lifecycle:
@@ -367,13 +392,13 @@ grep "CI fix retries exhausted" sortie.log
 
 ### Dashboard and status API
 
-When the HTTP server is running (default on port 7678), the web dashboard lists an issue with a CI fix waiting under the **Retry scheduled** chip on [Overview](/reference/dashboard/#overview), and the issue page shows that retry as started by "CI fix". Runs with the status **CI failed** in [History](/reference/dashboard/#history) indicate CI failures that were detected.
+When the HTTP server is running (default on port 7678), and after you [set up sign-in](/guides/set-up-sign-in/) on a new installation, the web dashboard lists an issue with a CI fix waiting under the **Retry scheduled** chip on [Overview](/reference/dashboard/#overview), and the issue page shows that retry as started by "CI fix". Runs with the status **CI failed** in [History](/reference/dashboard/#history) indicate CI failures that were detected.
 
-The status API shows the watch itself. The row with `kind` `ci` in the `pending_reactions` list of `GET /api/v1/state` names the pull request, the verdict and failing checks of the last check (`last_check`), the fixes dispatched against `max_retries` (`used_attempts` and `max_attempts`), and `escalated_at` once the reaction has escalated for the current commit. See the [HTTP API reference](/reference/http-api/#get-apiv1state-system-state) for the fields.
+The status API shows the watch itself. The row with `kind` `ci` in the `pending_reactions` list of `GET /api/v1/state` names the pull request, the verdict and failing checks of the last check (`last_check`), the fixes dispatched against `max_retries` (`used_attempts` and `max_attempts`), and `escalated_at` once the reaction has escalated for the current commit. The call takes an [API token](/guides/create-api-tokens/#create-a-token). See the [HTTP API reference](/reference/http-api/#get-apiv1state-system-state) for the fields.
 
 ### Prometheus metrics
 
-Three CI-related metrics are available when the HTTP server is running (default on port 7678):
+These metrics are available when the HTTP server is running (default on port 7678). Once sign-in is on, [a scrape needs a token](/guides/monitor-with-prometheus/).
 
 | Metric | Labels | Description |
 |---|---|---|

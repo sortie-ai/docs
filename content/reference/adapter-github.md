@@ -8,7 +8,7 @@ url: /reference/adapter-github/
 ---
 The GitHub adapter connects Sortie to **GitHub Issues** via the GitHub REST API. It fetches candidate issues from the issues list endpoint (or the search endpoint when `query_filter` is configured), derives Sortie states from issue labels, normalizes responses to the domain issue model, paginates using `Link` header navigation, and maps HTTP errors to Sortie's normalized error categories. Registered under kind `"github"`.
 
-GitHub Enterprise Server is supported. Set `endpoint` to your GHES base URL. The sub-issue (`parent`) and dependency (`blocked_by`) endpoints are available on all GitHub plans. A 404 on the parent endpoint degrades gracefully to `nil`, since there is legitimately no parent. A 404 on the dependency endpoint is treated as a failure instead: see [blocker extraction](#blocker-extraction).
+GitHub Enterprise Server is supported. Set `endpoint` to your GHES REST API root, which ends in `/api/v3`. The sub-issue (`parent`) and dependency (`blocked_by`) endpoints are available on all GitHub plans. A 404 on the parent endpoint degrades gracefully to `nil`, since there is legitimately no parent. A 404 on the dependency endpoint is treated as a failure instead: see [blocker extraction](#blocker-extraction).
 
 See also: [WORKFLOW.md configuration](/reference/workflow-config/) for the full tracker schema, [error reference](/reference/errors/) for all tracker error kinds, [environment variables](/reference/environment/) for `$VAR` expansion behavior.
 
@@ -33,7 +33,7 @@ The adapter reads its configuration from the `tracker` section of the [WORKFLOW.
 
 ### `endpoint`
 
-The GitHub API base URL. The default value is `https://api.github.com`. For GitHub Enterprise Server, set this to your instance's API root (for example, `https://github.mycompany.com`). Surrounding whitespace and trailing slashes are trimmed.
+The GitHub API base URL. The default value is `https://api.github.com`. For GitHub Enterprise Server, set this to your instance's REST API root, including the `/api/v3` path (for example, `https://github.mycompany.com/api/v3`). Sortie does not append the path. Surrounding whitespace and trailing slashes are trimmed.
 
 A present value must parse as an absolute `http` or `https` URL carrying a hostname, with neither a query nor a fragment; anything else is rejected before any client is built, rather than surfacing later as a network error. A port-only value such as `http://:80` has no hostname and is rejected for the same reason. An IPv6 literal must be bracketed (`http://[fd00::1]:3000`, not `http://fd00::1:3000`), since the unbracketed form cannot be told apart from a host with a trailing port.
 
@@ -45,7 +45,7 @@ A GitHub personal access token (classic or fine-grained). This field is **not** 
 
 Minimum required scopes for classic tokens: `repo` (reads issues, posts comments, manages labels).
 
-Minimum required permissions for fine-grained tokens: **Issues** (read and write), **Metadata** (read).
+Minimum required permissions for fine-grained tokens: **Issues** (read and write), **Metadata** (read). Review reactions also use **Contents** (read) to [date outdated comments](#review-comment-times). A [handoff hold](#checks-for-a-handoff-hold) also uses **Pull requests**, **Commit statuses**, **Actions**, and **Contents** (read).
 
 Accepts [`$VAR` indirection](/reference/environment/#var-indirection-in-workflowmd) in its full form: variable references are expanded anywhere in the string.
 
@@ -221,7 +221,7 @@ With the [comment feed](/reference/workflow-config/#comment_feed) on, a turn tha
 
 Fetching one issue by ID issues several requests, because state, labels, and blocker relationships live on different surfaces. Naming a pull request number directly is an error rather than a silent miss.
 
-Fetching the states of many issues sends one request per issue, at most 8 at a time, rather than one batched request: there is no bulk state endpoint, so the number of requests grows linearly with the number of issues in flight. An issue that has been deleted or moved is omitted from the result rather than failing the batch.
+Fetching the states of many issues sends one request per issue, at most 8 at a time, rather than one batched request: there is no bulk state endpoint, so the number of requests grows linearly with the number of issues in flight. An issue that has been deleted or moved is omitted from the result rather than failing the batch. GitHub answers a read of a deleted issue with `410`, which counts as a missing issue, here and when one issue is read by ID.
 
 ### Terminal-state reconciliation
 
@@ -330,7 +330,7 @@ A candidate whose read fails this way is held out of dispatch and retried on a l
 | 404 | Resource not found | `tracker_not_found` |
 | 405 | Method not allowed | `tracker_api_error` |
 | 409 | Conflict | `tracker_api_error` |
-| 410 | Gone (for example, deleted repository) | `tracker_api_error` |
+| 410 | Gone (for example, deleted repository) | `tracker_api_error`. A read of one issue or of its state treats it as a [missing issue](#single-issue-reads) instead. |
 | 422 | Validation failed | `tracker_payload_error` |
 | 429 | Rate limited | `tracker_api_error` |
 | 5xx | GitHub server error | `tracker_transport_error` |
@@ -425,6 +425,35 @@ A step whose time span overlaps another step's, as with background and `parallel
 
 The excerpt is the end of the job log, with the matching note, when the job's step list cannot be read, no step failed or was cancelled, the step's output holds no `##[error]` line, or the read of the log stops before the step is complete. A failed read of the log itself yields no excerpt, and a warning is logged.
 
+#### Checks for a handoff hold
+
+Under a [handoff hold](/reference/reactions/#handoff-hold), and on the CI watch after it while `hold_handoff` is on, the read covers more than check runs:
+
+| Source | What counts as a check |
+|---|---|
+| Check runs | The latest try of each job. For an app other than GitHub Actions, the newest check run of each name. |
+| Commit statuses | Each status, under its context name. |
+| Actions workflow runs | A `push` or `pull_request` run that is not completed, or waits for approval, is one unfinished check under the workflow's name. A run that failed, timed out, or was canceled without reporting a job counts under that name too. |
+
+The required checks are the names that the repository's rulesets and classic branch protection require on the base branch. Names match exactly.
+
+A token that gets `403` on check runs reads the jobs of those workflow runs and the commit statuses instead, and learns the combined state of the commit from the GraphQL API. GitHub offers no check-run permission to a fine-grained personal access token. With such a token the following applies:
+
+- The checks of other apps cannot be listed. `ignore_checks` cannot leave out one of them, and while an ignored check has not passed, a running or failed combined state counts as unreadable.
+- Once everything visible passed, a required check that has still not reported two minutes after Sortie first read the commit stops holding the handoff.
+
+Naming a GitHub Actions job in `ignore_checks` leaves the job out, but a workflow run that is unfinished or waits for approval is still a check under the workflow's name. Listing the workflow's name too removes it, and Sortie then no longer sees jobs of that workflow that have not started.
+
+| Read | Fine-grained token permission |
+|---|---|
+| The pull request | **Pull requests** (read) |
+| Commit statuses | **Commit statuses** (read) |
+| Workflow runs, and jobs when check runs are refused | **Actions** (read) |
+| Required checks from rulesets | **Metadata** (read) |
+| Required checks from branch protection | **Contents** (read) |
+
+A GitHub App also uses **Checks** (read) for check runs. Without access to the required list, every check is required. A refused commit status, workflow run, or job read ends the hold with the reason [`checks_unreadable`](/reference/reactions/#how-a-handoff-hold-ends) on the second refusal in a row, and the comment names the missing permission.
+
 ### SCM write operations
 
 The write surface covers merging a pull request, deleting a branch, and removing a label. The supported merge strategies are `merge`, `squash`, and `rebase`, the same set the auto-merge [`strategy` field](/reference/reactions/#reactionsauto_merge) accepts; the value is sent as-is as the merge method.
@@ -442,6 +471,14 @@ The already-merged marker is never read from GitHub's rejection text: the adapte
 Deleting a branch calls `DELETE /repos/{owner}/{repo}/git/refs/heads/{branch}`. An already-gone branch (HTTP 404) is a no-op.
 
 Removing a label from a pull request takes the same path as the tracker's [label removal](#label-writes): a read of the pull request's labels, one `DELETE /repos/{owner}/{repo}/issues/{number}/labels/{label}` per case variant, and a check of the result. A blank label, a label the pull request does not carry, and a pull request that no longer exists are no-ops; any other failure surfaces as an error.
+
+### Review comment times
+
+An inline comment counts as written when its review is submitted, not when its draft was saved. The `review_comments` debounce window and the [outdated comment rule](/reference/reactions/#outdated-comments) both read that time.
+
+To date the change that outdated a thread, Sortie reads the activity log of the pull request's head repository (`GET /repos/{owner}/{repo}/activity`), which is the fork for a pull request from a fork. The token needs read access to that repository's contents: **Contents** (read) on a fine-grained token or GitHub App. A classic `repo` token covers it.
+
+Without that access, review feedback keeps working and Sortie logs no warning, but it cannot date any change. An outdated reply then reaches a run even if a person's push had already settled it, and the first comment of an outdated thread reaches none. The same happens when the log shows no push that moved the branch off the commented commit, as after a base branch change.
 
 ### Token scope for auto-merge
 

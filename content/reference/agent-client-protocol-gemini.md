@@ -157,6 +157,8 @@ Of the five stop reasons the protocol defines, this runtime's own code produces 
 
 `max_tokens` is reachable only through the runtime's own pre-emptive context-overflow predictor, which fires before the model's stream is actually exhausted; the model's own genuine token-limit signal never reaches the protocol layer as `max_tokens`, because the handler that catches an invalid stream folds that signal into `end_turn` alongside the model's safety and recitation blocks.
 
+Sortie ends the predictor's `max_tokens` turn `turn_token_limit`, the one token-limit ending it recognizes on this runtime. A provider that refuses a prompt for its length returns the same error as for any bad request, so that turn ends `response_error` and is retried.
+
 A model declining to answer on safety grounds and a turn that genuinely ran out of context therefore both surface as an ordinary, successful-looking `end_turn`, indistinguishable from a turn that completed as asked.
 
 ### Session continuation replays history, with two traps

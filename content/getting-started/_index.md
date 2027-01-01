@@ -5,18 +5,20 @@ description: "Install Sortie and run your first autonomous coding session: setup
 weight: 1
 ---
 
-Install Sortie and run your first autonomous coding session in minutes.
+Install Sortie, try it with a mock agent, then connect your tracker and a coding agent.
+
+Before you use the dashboard or API of a new installation, [set up sign-in](/guides/set-up-sign-in/) or choose to skip it there. To upgrade an installation that is already in use, follow [how to turn on sign-in](/guides/turn-on-sign-in/).
 
 ## Where to begin
 
 {{< cards >}}
-  {{< card link="installation" title="Installation" subtitle="Install via script, Homebrew, Go, or Docker." >}}
-  {{< card link="quick-start" title="Quick Start" subtitle="Poll for issues, spin up workspaces, and run an agent end-to-end." >}}
+  {{< card link="installation" title="Installation" subtitle="Install or upgrade with a script, Homebrew, Go, Docker, or a release archive." >}}
+  {{< card link="quick-start" title="Quick Start" subtitle="Run a mock agent on a local issues file, with no tracker account." >}}
 {{< /cards >}}
 
 ## Tracker integration tutorials
 
-Connect Sortie to your issue tracker and walk through a real workflow:
+Connect Sortie to your issue tracker and hand issues off with a mock agent:
 
 {{< cards >}}
   {{< card link="jira-integration" title="Jira Integration" subtitle="Connect to Jira Cloud, map states, and process tickets." >}}

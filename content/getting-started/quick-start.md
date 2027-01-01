@@ -5,18 +5,11 @@ author: Sortie AI
 date: 2026-03-23
 weight: 20
 ---
-In this tutorial, we will run Sortie (an autonomous coding agent orchestrator) end-to-end on your machine. By the end,
-you will have watched Sortie poll for issues, spin up workspaces, run mock
-agent sessions, and record the results, all without touching Jira or any
-external API.
+In this tutorial, we will run Sortie (an autonomous coding agent orchestrator) end-to-end on your machine. By the end, you will have watched Sortie poll for issues, create workspaces, run mock agent sessions, and record the results, all without a tracker account.
 
 ## Prerequisites
 
 - Sortie installed and on your `PATH` ([installation guide](/getting-started/installation/))
-- This tutorial uses a mock agent, so no real coding agent is needed yet.
-  When you move to a real agent like Claude Code, first verify it handles
-  issues well in a manual terminal session. Sortie automates the scheduling,
-  not the quality of the agent's output.
 
 Confirm Sortie is ready:
 
@@ -27,7 +20,7 @@ sortie --version
 You should see output like:
 
 ```
-sortie 0.x.x (commit: xxxxxxx, built: yyyy-mm-dd, go1.26.x, linux/amd64)
+sortie 1.x.x (commit: xxxxxxx, built: yyyy-mm-ddThh:mm:ssZ, go1.26.x, linux/amd64)
 ```
 
 {{% steps %}}
@@ -109,7 +102,7 @@ and sends it to the agent.
 Notice a few things:
 
 - `tracker.kind: file` tells Sortie to read issues from a local JSON file
-  instead of calling an API.
+  instead of calling an API. Start Sortie in this directory, because it reads a relative `file.path` from the directory you start it in.
 - `agent.kind: mock` uses a built-in mock agent that simulates work without
   changing any files.
 - `max_turns: 2` limits each agent session to two turns.
@@ -124,27 +117,32 @@ Start Sortie and point it at the workflow file:
 sortie ./WORKFLOW.md
 ```
 
-You should see output similar to this (the `tick completed` lines carry more fields than shown here):
+You should see output like this. Timestamps, many fields, and some lines are left out, and the lines for the two issues can arrive in a different order.
 
-```text {hl_lines=[4,"14-15",16]}
-level=INFO msg="sortie starting" version=0.x.x workflow_path=/home/you/sortie-demo/WORKFLOW.md
+```text {hl_lines=["5-6",8,"18-19",20]}
+level=INFO msg="sortie starting" version=1.x.x workflow_path=/home/you/sortie-demo/WORKFLOW.md server_addr=127.0.0.1:7678
 level=INFO msg="database path resolved" db_path=/home/you/sortie-demo/.sortie.db
 level=INFO msg="sortie started"
+level=INFO msg="http server listening" addr=127.0.0.1:7678 transport=http
+No administrator exists. Create one with this link. It works once, and the next start replaces it.
+http://127.0.0.1:7678/ui/setup#<setup-token>
+level=INFO msg="issue dispatched" issue_id=1 issue_identifier=DEMO-1 agent_kind=mock ...
 level=INFO msg="tick completed" candidates=2 dispatched=2 ... running=2 retrying=0 ...
 level=INFO msg="workspace prepared" issue_id=1 issue_identifier=DEMO-1 workspace=…/DEMO-1
 level=INFO msg="agent credential verified" issue_id=1 issue_identifier=DEMO-1 duration_ms=…
 level=INFO msg="agent session started" issue_id=1 issue_identifier=DEMO-1 session_id=mock-session-001
 level=INFO msg="no tool execution channel for this session, withholding tool advertisement" issue_id=1 issue_identifier=DEMO-1 session_id=mock-session-001 agent_kind=mock
-level=INFO msg="turn started" issue_id=1 issue_identifier=DEMO-1 turn_number=1 max_turns=2
-level=INFO msg="turn completed" issue_id=1 issue_identifier=DEMO-1 turn_number=1 max_turns=2
-level=INFO msg="turn started" issue_id=1 issue_identifier=DEMO-1 turn_number=2 max_turns=2
-level=INFO msg="turn completed" issue_id=1 issue_identifier=DEMO-1 turn_number=2 max_turns=2
-level=INFO msg="worker exiting" issue_id=1 issue_identifier=DEMO-1 exit_kind=normal turns_completed=2
-level=INFO msg="worker exiting" issue_id=2 issue_identifier=DEMO-2 exit_kind=normal turns_completed=2
-level=INFO msg="handoff transition succeeded, releasing claim" issue_id=1 issue_identifier=DEMO-1 handoff_state=Done
-level=INFO msg="handoff transition succeeded, releasing claim" issue_id=2 issue_identifier=DEMO-2 handoff_state=Done
+level=INFO msg="turn started" issue_id=1 issue_identifier=DEMO-1 ... turn_number=1 max_turns=2
+level=INFO msg="turn completed" issue_id=1 issue_identifier=DEMO-1 ... turn_number=1 max_turns=2
+level=INFO msg="turn started" issue_id=1 issue_identifier=DEMO-1 ... turn_number=2 max_turns=2
+level=INFO msg="turn completed" issue_id=1 issue_identifier=DEMO-1 ... turn_number=2 max_turns=2
+level=INFO msg="worker exiting" issue_id=1 issue_identifier=DEMO-1 ... exit_kind=normal turns_completed=2
+level=INFO msg="handoff transition succeeded, releasing claim" issue_id=1 issue_identifier=DEMO-1 ... handoff_state=Done ...
+level=INFO msg="handoff transition succeeded, releasing claim" issue_id=2 issue_identifier=DEMO-2 ... handoff_state=Done ...
 level=INFO msg="tick completed" candidates=0 dispatched=0 ... running=0 retrying=0 ...
 ```
+
+The link under `No administrator exists` creates the account that signs you in to the web dashboard and the API. This tutorial uses neither, and Sortie processes issues without it, so leave the link alone.
 
 Let's walk through what happened:
 
@@ -175,11 +173,10 @@ ls -a
 You should see:
 
 ```
-.sortie.db  issues.json  WORKFLOW.md
+.  ..  .sortie  .sortie.db  .sortie.db.price-table-shared.json  issues.json  WORKFLOW.md
 ```
 
-The `.sortie.db` file contains session metadata, turn history, and metrics for
-every run.
+The `.sortie.db` file is the database, with session metadata, turn history, and metrics for every run. The `.sortie` directory holds small files that Sortie keeps beside the database. The `.sortie.db.price-table-shared.json` file is a [price list that Sortie downloads](/reference/workflow-config/#runtime-download), so it is missing if the download did not succeed.
 
 Open `issues.json` again and notice that it is unchanged. The file tracker
 holds each transition in memory for the life of the process rather than
@@ -200,13 +197,11 @@ We ran the full Sortie lifecycle without any external services:
 
 The mock agent doesn't modify code, but the lifecycle is identical to a real
 agent session. In production, you would swap `mock` for `claude-code` and
-`file` for `jira` or `github`. The orchestration works the same way. The quality of the
-agent's output depends on your prompt and agent configuration, not on Sortie.
-
+`file` for `jira` or `github`. The orchestration works the same way. Sortie automates the scheduling, not the quality of the agent's output, so first check in a manual terminal session that your agent handles your issues well.
 
 ## Next steps
 
-- [Connect a Jira tracker](/getting-started/jira-integration/) to pull real issues
+- [Connect a Jira tracker](/getting-started/jira-integration/) or [GitHub Issues](/getting-started/github-integration/) to pull real issues
 - [Run with Claude Code](/getting-started/jira-claude-end-to-end/) as the agent for automated code changes
 - [Run with Codex](/getting-started/jira-codex-end-to-end/) as the agent for automated code changes with the OpenAI stack
 - [Workflow file reference](/reference/workflow-config/) for all configuration options, template variables, and hook lifecycle

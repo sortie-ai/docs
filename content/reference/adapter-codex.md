@@ -91,7 +91,7 @@ The default keeps the app-server from asking most questions. The adapter refuses
 | What the request asks for | What the adapter does |
 |---|---|
 | Consent to act, such as running a command or changing a file | Refuses in the form that lets the agent try another route, emits a `notification`, and the turn continues. |
-| An answer only a person could give | Ends the attempt at once with [`turn_input_required`](/reference/errors/#agent-errors), which releases the claim instead of scheduling a retry. The run is recorded with status `needs_person` rather than `failed`. |
+| An answer only a person could give | Ends the attempt at once with [`turn_input_required`](/reference/errors/#agent-errors), which is not retried. An ordinary run [parks its issue](/reference/state-machine/#runs-that-wait-for-a-person). The run is recorded with status `needs_person` rather than `failed`. |
 
 No reply schema in the second class carries a value that both refuses and lets the turn continue, which is why those attempts end rather than degrade. A request that asks for something a program can supply is reported as an `other_message` event.
 
@@ -212,7 +212,7 @@ Every write to the app-server, including the `turn/start` request that opens a t
 
 The Codex app-server emits JSON-RPC notifications on stdout. The adapter reads each line, separates responses from notifications, and maps notifications onto Sortie's [normalized event vocabulary](/guides/write-custom-agent-adapter/), so what reaches the orchestrator, the logs, and the dashboard is the same set of events every adapter produces. The app-server's own notification methods and payload shapes are Codex's to define; see [external references](#external-references).
 
-Two of those mappings decide how a run ends, and both follow from the [approval policy](#approval-policy-and-sandbox). A request that asks for consent to act is refused in a form that lets the agent try another route, reported as a `notification`, and the turn continues. A request addressed to a person ends the attempt with `turn_input_required`, which releases the claim instead of scheduling a retry and records the run as `needs_person` rather than `failed`.
+Two of those mappings decide how a run ends, and both follow from the [approval policy](#approval-policy-and-sandbox). A request that asks for consent to act is refused in a form that lets the agent try another route, reported as a `notification`, and the turn continues. A request addressed to a person ends the attempt with `turn_input_required`, which is not retried, records the run as `needs_person` rather than `failed`, and [parks the issue](/reference/state-machine/#runs-that-wait-for-a-person) after an ordinary run.
 
 A server-initiated request arriving outside a turn, whether during the handshake or in the gap between the handshake finishing and the first turn starting, always gets a reply: an `mcpServer/elicitation/request` is declined, and every other method, including one a turn would otherwise recognize and answer specifically, is answered with a method-not-found error instead. Inside a turn, a request this adapter does not otherwise recognize gets that same method-not-found reply rather than being left open.
 
@@ -323,8 +323,8 @@ When `turn/completed` carries `status: "failed"`, the `turn.error.codexErrorInfo
 |---|---|---|
 | `Unauthorized` | `credential_unverified` | Invalid or expired API credentials. The message reads `the agent runtime refused its credential:` followed by the app-server's own message. |
 | `BadRequest` | `response_error` | Malformed request. |
-| `ContextWindowExceeded` | `turn_failed` | Token limit exceeded. |
-| `UsageLimitExceeded` | `turn_failed` | API usage quota exhausted. |
+| `ContextWindowExceeded` | `turn_token_limit` | The context window is full. |
+| `UsageLimitExceeded` | `usage_limit` | The account's [usage limit](#usage-limits) is reached. |
 | `SandboxError` | `turn_failed` | Sandbox enforcement failure. |
 | `HttpConnectionFailed` | `turn_failed` | Upstream API connection failure. |
 | `ResponseStreamConnectionFailed` | `turn_failed` | SSE/WebSocket stream connection failure. |
@@ -336,7 +336,9 @@ When `turn/completed` carries `status: "failed"`, the `turn.error.codexErrorInfo
 
 The adapter compares the value without regard to case and accepts both wire forms: a plain string, and an object with one member named for the value. Whichever form arrives, or when the field is absent or unreadable, the turn keeps the app-server's own error message.
 
-`response_error`, `turn_failed`, and `credential_unverified` are all retryable with exponential backoff by [Sortie's default agent-error retry classification](/reference/errors/#agent-errors), same as every other agent error kind above `agent_not_found` and `invalid_workspace_cwd`; `codexErrorInfo` distinguishes only which error kind is reported, not whether the orchestrator retries.
+`response_error`, `turn_failed`, and `credential_unverified` are retried with exponential backoff, `usage_limit` [waits for the reported reset](/guides/configure-retry-behavior/#wait-for-a-provider-usage-limit), and `turn_token_limit` is not retried; see [agent errors](/reference/errors/#agent-errors).
+
+Two endings are not reported as a token limit, and both end `turn_failed`: an answer cut at a length limit, which arrives as `Other`, and a prompt above 1,048,576 characters, which Codex rejects before the model reads it.
 
 ### Process exit handling
 

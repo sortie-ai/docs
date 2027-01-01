@@ -9,12 +9,10 @@ url: /guides/configure-review-feedback/
 ---
 Review feedback routing closes the outer loop of agent-driven development. When a human reviewer leaves inline comments on a Sortie-created PR and submits the review with the "Request changes" verdict in the forge's review UI, Sortie detects those comments, assembles structured context (file paths, line ranges, reviewer names, comment bodies), and dispatches a continuation turn so the agent can address the feedback and push fixes.
 
-Without it, review comments sit on the PR until someone manually re-assigns the issue. With it, turnaround drops from hours to minutes.
-
 ## Prerequisites
 
 - Sortie running with the GitHub, Gitea, or GitLab tracker adapter, or a registered SCM provider of one of those kinds
-- An agent adapter that creates PRs and writes `pr_number`, `owner`, and `repo` to `.sortie/scm.json` (see [Setup workspace hooks](/guides/setup-workspace-hooks/))
+- An agent adapter that creates PRs and writes `pr_number`, `owner`, `repo`, and `branch` to `.sortie/scm.json` (see [Setup workspace hooks](/guides/setup-workspace-hooks/))
 - An access token with the scope the SCM adapter needs to read reviews: GitHub needs `repo`; see the [Gitea adapter reference](/reference/adapter-gitea/#scopes) and the [GitLab adapter reference](/reference/adapter-gitlab/#scopes) for theirs
 
 ## Activate review feedback
@@ -29,7 +27,7 @@ reactions:
 
 There is no `enabled` flag. Presence of the `reactions.review_comments` block with a `provider` activates the feature; absence disables it.
 
-Once activated, review polling kicks in after each normal worker exit where the workspace's `.sortie/scm.json` contains `pr_number`, `owner`, and `repo`. Sortie only reacts to reviews submitted with the "Request changes" verdict in the forge's review UI, whatever each one calls that state internally. Reviews submitted as "Comment" or "Approve" are ignored. All three `scm.json` fields are required. If any is missing or zero-valued, Sortie skips review polling for that workspace silently. Existing workspaces that predate the feature are unaffected.
+Once activated, review polling kicks in after each normal worker exit where the workspace's `.sortie/scm.json` contains `pr_number`, `owner`, `repo`, and `branch`. Sortie only reacts to reviews submitted with the "Request changes" verdict in the forge's review UI, whatever each one calls that state internally. Reviews submitted as "Comment" or "Approve" are ignored. All of these `scm.json` fields are required. If any is missing or zero-valued, Sortie skips review polling for that workspace silently. Existing workspaces that predate the feature are unaffected.
 
 Your `after_run` hook or agent workflow writes these fields. Here's what `.sortie/scm.json` looks like:
 
@@ -44,11 +42,11 @@ Your `after_run` hook or agent workflow writes these fields. Here's what `.sorti
 }
 ```
 
-The `branch` and `sha` fields drive CI feedback (if configured). The `pr_number`, `owner`, and `repo` fields drive review feedback. Both features read from the same file.
+Review feedback and CI feedback (if configured) read the same file, and both need `pr_number`, `owner`, `repo`, and `branch`.
 
 The optional `pushed_at` field is an ISO-8601/RFC3339 UTC timestamp of the last push. Sortie reads it on startup when it reconstructs handoff-stage pending reactions, so review polling for an open PR survives a restart instead of waiting for the next push or active-state transition. If `pushed_at` is missing, recovery falls back to the agent run's `completed_at` time.
 
-Long-lived PRs age out after 30 days of inactivity. Write `pushed_at` from the same hook that pushes the branch so the age-out reflects the latest push, not the agent run. See [Recover work across restarts](/guides/resume-sessions-across-restarts/) for the recovery model and bounds.
+At startup, Sortie does not restore the watch of a PR whose last activity is more than 30 days old. Write `pushed_at` from the same hook that pushes the branch, so that the age counts from the latest push and not from the agent run. See [Recover work across restarts](/guides/resume-sessions-across-restarts/) for the recovery model and bounds.
 
 ## Configure retry limits and escalation
 
@@ -98,22 +96,22 @@ reactions:
 
 Debounce prevents premature dispatch while a reviewer is still commenting. A reviewer posts 2 inline comments, Sortie detects them on the next poll, and starts a 60-second timer from the newest comment's timestamp. If the reviewer posts 2 more within that window, the timer resets. Once 60 seconds pass with no new comments, Sortie dispatches all comments in one batch.
 
-`poll_interval_ms` throttles how often Sortie hits the GitHub Reviews API per tracked PR. The 2-minute default balances responsiveness and API rate budget. If you're tracking many PRs, consider raising it. The minimum is 30 seconds.
+`poll_interval_ms` limits how often Sortie asks the forge for the reviews of each tracked PR. The 2-minute default balances responsiveness and API rate budget. If you're tracking many PRs, consider raising it. The minimum is 30 seconds.
 
 `max_continuation_turns` prevents infinite reviewer-agent ping-pong. Once the cap is spent, the next new comment makes Sortie escalate and a human takes over. If the last turn resolved the comments, nothing escalates. See [retry budgets](/reference/reactions/#retry-budgets) for the exact rule.
 
 ## How the review loop works
 
-1. The agent completes coding and pushes a PR. The `after_run` hook writes `pr_number`, `owner`, and `repo` to `.sortie/scm.json`.
-2. On normal worker exit, the orchestrator reads this metadata and creates a pending review reaction. Polling begins on the next reconcile tick.
+1. The agent completes coding and pushes a PR. The `after_run` hook writes `pr_number`, `owner`, `repo`, and `branch` to `.sortie/scm.json`.
+2. On normal worker exit, the orchestrator reads this metadata and creates a pending review reaction. Polling begins on the next reconcile tick. Sortie pauses it while a review fix is queued or running, and resumes it when the run ends.
 3. A reviewer requests changes and leaves inline comments. Each forge spells that state differently, and each adapter selects against its own spelling. Comment-only and approving reviews do not trigger the loop.
 4. Sortie detects the comments on its next poll after the debounce window expires.
-5. Outdated comments (on lines the agent already changed) are filtered out, as are comments whose author the forge marks as a bot account. Gitea carries no bot marker, so nothing is excluded there; see the [Gitea adapter reference](/reference/adapter-gitea/#bot-classification).
-6. Sortie builds a fingerprint from the remaining comment IDs. If this fingerprint was already dispatched, it skips (deduplication).
+5. [Outdated comments](/reference/reactions/#outdated-comments) are dropped unless they can still need an answer, such as a reply written after the code changed. Comments whose author the forge marks as a bot account are dropped too. Gitea carries no bot marker, so nothing is excluded there; see the [Gitea adapter reference](/reference/adapter-gitea/#bot-classification).
+6. Sortie builds a fingerprint from the remaining comment IDs. If this fingerprint was already dispatched and no fix run for it has ended since, it skips (deduplication).
 7. Sortie checks whether the set holds a comment that no earlier run of the issue was given. If every comment was given before, for example because a fix made some of them outdated, no turn starts and no budget is spent.
 8. Otherwise Sortie dispatches a continuation turn with all remaining review comments as structured prompt context.
 9. The agent addresses the comments, commits, and pushes fixes.
-10. If the reviewer approves, polling stops on the next state change. If the reviewer requests more changes, the cycle repeats from step 3, up to `max_continuation_turns`.
+10. If the reviewer approves, no new turn starts. If the reviewer requests more changes, the cycle repeats from step 3, up to `max_continuation_turns`.
 11. If the turn cap is spent and a new comment arrives, Sortie escalates and releases the claim unless a worker is running for the issue.
 
 ## What the agent sees
@@ -127,7 +125,7 @@ The agent receives review comments through the `review_comments` template variab
 The following review comments were left on your PR. Address each one:
 
 {{ range .review_comments }}
-### {{ .reviewer }} on {{ .file }}{{ if .start_line }} (line {{ .start_line }}{{ if .end_line }}-{{ .end_line }}{{ end }}){{ end }}
+### {{ .reviewer }} on {{ .file }}{{ if .start_line }} (line {{ .start_line }}{{ if .end_line }}-{{ .end_line }}{{ end }}{{ if .outdated }} of an earlier version{{ end }}){{ end }}
 
 {{ .body }}
 
@@ -147,18 +145,18 @@ Each comment exposes:
 | `end_line` | int | Last line of the range. `0` for single-line or PR-level comments. |
 | `reviewer` | string | Username of the comment author. |
 | `body` | string | The comment text. |
+| `outdated` | bool | `true` when the line numbers refer to an earlier version of the file. |
 
 For template syntax details, see [Write a prompt template](/guides/write-prompt-template/).
 
 ### Choose between an added block and an exclusive branch
 
-A review-fix run counts every comment it carries as given, whichever prompt it receives, and records that when the run exits normally. The shape of your template decides what else the run receives. An added block, like the one above, sends the work prompt and the comments, on every turn of the run. A branch in an exclusive `{{ if }}` / `{{ else }}` chain sends the comments without the work prompt. The rule is in [built-in reaction prompts](/reference/workflow-config/#built-in-reaction-prompts).
+A review-fix run counts every comment it carries as given, whichever prompt it receives, and records that when the run exits normally. A run that fails, is cancelled, stops `blocked`, or has its handoff withheld records nothing for these comments, so they can start another turn. The shape of your template decides what else the run receives. An added block, like the one above, sends the work prompt and the comments, on every turn of the run. A branch in an exclusive `{{ if }}` / `{{ else }}` chain sends the comments without the work prompt. The rule is in [built-in reaction prompts](/reference/workflow-config/#built-in-reaction-prompts).
 
 ### Give a new run its pending review comments
 
 A new run of an issue that already has a pull request, such as after you reopen the issue, receives the comments no earlier run was given on its first turn, through the same `review_comments` variable. No later poll then starts a turn that repeats them. To set it up:
 
-- Have the hook or agent write `branch` to `.sortie/scm.json` next to `pr_number`, `owner`, and `repo`. Review polling works without `branch`, but a new run gets its comments only when it is present.
 - Leave the `triage` block off the reaction.
 - Write the comments as an added section, like the `{{ if .review_comments }}` block above, with the rest of the prompt unchanged.
 
@@ -185,6 +183,8 @@ For self-review configuration, see [Configure self-review](/guides/configure-sel
 ## Complete example
 
 A full WORKFLOW.md with review feedback, CI feedback, GitHub Issues, and a prompt template that handles both continuation types:
+
+`before_run` runs before every attempt, including the follow-up that a review comment or a CI failure triggers. It keeps the issue branch, creates it from `origin/main` only when neither the workspace nor the remote has it, and fast-forwards it to the remote copy. The follow-up starts from the code in the pull request. A branch reset to `origin/main` would lack that code, and the next push would drop its commits. When the workspace and the remote each hold commits that the other lacks, the hook fails the attempt and overwrites neither side.
 
 ````yaml
 ---
@@ -226,31 +226,40 @@ reactions:
 
 hooks:
   after_create: |
-    git clone --depth 1 "https://${SORTIE_GITHUB_TOKEN}@github.com/myorg/myrepo.git" .
+    git clone --depth 1 --no-single-branch "https://${SORTIE_GITHUB_TOKEN}@github.com/myorg/myrepo.git" .
   before_run: |
-    git fetch origin main
-    git checkout -B "sortie/${SORTIE_ISSUE_IDENTIFIER}" origin/main
+    set -e
+    git fetch origin
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git checkout "$branch" 2>/dev/null || git checkout -b "$branch" origin/main
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      git merge --ff-only "origin/$branch"
+    fi
   after_run: |
+    set -e
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
     git add -A
-    git diff --cached --quiet || {
-      git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
-      git push origin "sortie/${SORTIE_ISSUE_IDENTIFIER}" --force-with-lease
+    git diff --cached --quiet || git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes"
+    ahead=$(git rev-list --count "origin/main..$branch")
+    [ "$ahead" -gt 0 ] || exit 0
+    git push origin "$branch" --force-with-lease
 
-      SHA=$(git rev-parse HEAD)
-      PR_URL=$(gh pr create \
-        --repo myorg/myrepo \
-        --head "sortie/${SORTIE_ISSUE_IDENTIFIER}" \
-        --base main \
-        --title "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes" \
-        --body "Automated PR for ${SORTIE_ISSUE_IDENTIFIER}" \
-        2>/dev/null || gh pr view \
-        --repo myorg/myrepo \
-        "sortie/${SORTIE_ISSUE_IDENTIFIER}" \
-        --json url -q .url 2>/dev/null)
-      PR_NUMBER=$(echo "$PR_URL" | grep -oP '\d+$')
+    export GH_TOKEN="${SORTIE_GITHUB_TOKEN}"
+    SHA=$(git rev-parse "$branch")
+    PR_URL=$(gh pr create \
+      --repo myorg/myrepo \
+      --head "$branch" \
+      --base main \
+      --title "sortie(${SORTIE_ISSUE_IDENTIFIER}): automated changes" \
+      --body "Automated PR for ${SORTIE_ISSUE_IDENTIFIER}" \
+      || gh pr view \
+      --repo myorg/myrepo \
+      "$branch" \
+      --json url -q .url)
+    PR_NUMBER=$(echo "$PR_URL" | grep -oE '[0-9]+$')
 
-      mkdir -p .sortie
-      cat > .sortie/scm.json <<EOF
+    mkdir -p .sortie
+    cat > .sortie/scm.json <<EOF
     {
       "branch": "sortie/${SORTIE_ISSUE_IDENTIFIER}",
       "sha": "${SHA}",
@@ -260,7 +269,6 @@ hooks:
       "repo": "myrepo"
     }
     EOF
-    }
   timeout_ms: 120000
 
 db_path: .sortie.db
@@ -302,7 +310,7 @@ Diagnose the CI failure and fix the code. Do not modify CI workflow files.
 A human reviewer left feedback on your PR. Address each comment:
 
 {{ range .review_comments }}
-### {{ .reviewer }} on {{ .file }}{{ if .start_line }} (line {{ .start_line }}{{ if .end_line }}-{{ .end_line }}{{ end }}){{ end }}
+### {{ .reviewer }} on {{ .file }}{{ if .start_line }} (line {{ .start_line }}{{ if .end_line }}-{{ .end_line }}{{ end }}{{ if .outdated }} of an earlier version{{ end }}){{ end }}
 
 {{ .body }}
 
@@ -316,11 +324,9 @@ Resuming turn {{ .run.turn_number }}/{{ .run.max_turns }}.
 {{ end }}
 ````
 
-The `after_run` hook creates a PR (or finds the existing one), extracts the PR number, and writes all required fields to `.sortie/scm.json`. This populates the data that both CI feedback and review feedback need.
+When the branch holds commits that `origin/main` lacks, whether the agent or the hook made them, the `after_run` hook pushes it, creates a PR (or finds the existing one), extracts the PR number, and writes all required fields to `.sortie/scm.json`. A failed push fails the hook before it writes the file. This populates the data that both CI feedback and review feedback need.
 
 ## Verify review feedback
-
-Four approaches to confirm the feature is working.
 
 ### Logs
 
@@ -330,11 +336,17 @@ Search for key messages that trace the review feedback lifecycle:
 # Review comments detected and dispatch scheduled
 grep "review comments detected" sortie.log
 
+# Outdated comments judged to need no run (debug level)
+grep "outdated comments reach no run" sortie.log
+
 # Debounce active: comments within the window
 grep "review comments within debounce window" sortie.log
 
-# Fingerprint already dispatched: deduplication working
-grep "review comments already dispatched for this fingerprint" sortie.log
+# Comments already acted on, nothing to do (debug level)
+grep "not acting on review comments for this fingerprint" sortie.log
+
+# A park, a budget, or the issue's state holds the fix (debug level)
+grep "issue on hold, deferring" sortie.log
 
 # Turn cap spent and a new comment arrived, escalation triggered
 grep "review fix continuation turns exhausted" sortie.log
@@ -351,25 +363,25 @@ grep "fresh run not given review comments" sortie.log
 
 ### Dashboard and status API
 
-When the HTTP server is running, each issue with an active review watch has a row with `kind` `review` in the `pending_reactions` list of `GET /api/v1/state`. The row shows why the watch waits (`wait`, which reads `debounce` while the debounce window is open), when it checks next (`next_poll_at`), how many continuation turns it has used (`used_attempts` of `max_attempts`), and how many comments the last check found (`last_check`). See the [HTTP API reference](/reference/http-api/#get-apiv1state-system-state) for the fields.
+When the HTTP server is running, each issue with an active review watch has a row with `kind` `review` in the `pending_reactions` list of `GET /api/v1/state`. The row shows why the watch waits (`wait`, which reads `debounce` while the debounce window is open), when it checks next (`next_poll_at`), how many continuation turns it has used (`used_attempts` of `max_attempts`), and how many comments the last check found (`last_check`). The call takes an [API token](/guides/create-api-tokens/#create-a-token). A new installation serves neither it nor the dashboard until you [set up sign-in](/guides/set-up-sign-in/). See the [HTTP API reference](/reference/http-api/#get-apiv1state-system-state) for the fields.
 
 ### Prometheus metrics
 
-Two review-specific metrics are available when the HTTP server is enabled:
+These metrics are available when the HTTP server is enabled. Once sign-in is on, [a scrape needs a token](/guides/monitor-with-prometheus/).
 
 | Metric | Labels | Description |
 |---|---|---|
 | `sortie_review_checks_total` | `result` (`dispatched`, `error`, `skipped`) | Review comment poll outcomes. |
-| `sortie_review_escalations_total` | `action` (`label`, `comment`, `error`) | Escalation events. |
+| `sortie_review_escalations_total` | `action` (`label`, `comment`, `none`, `error`) | Escalation events. |
 
 A healthy setup shows `sortie_review_checks_total{result="dispatched"}` incrementing when review comments arrive, with `error` counts staying flat. Persistent errors on the poll metric indicate a token or permissions problem. For the full metrics catalog, see [Prometheus metrics reference](/reference/prometheus-metrics/).
 
 ### SQLite fingerprints
 
-The `reaction_fingerprints` table tracks which comment sets have been dispatched. This is what prevents duplicate dispatches across reconcile ticks and process restarts:
+The `reaction_fingerprints` table tracks which comment sets have been dispatched. This is what prevents duplicate dispatches across reconcile ticks and process restarts. The database is `.sortie.db` beside WORKFLOW.md unless `db_path` names another file, and on Linux and macOS a new one is readable only by the account that runs Sortie:
 
 ```bash
-sqlite3 sortie.db "SELECT * FROM reaction_fingerprints WHERE kind='review'"
+sqlite3 .sortie.db "SELECT * FROM reaction_fingerprints WHERE kind='review'"
 ```
 
 Each row shows the issue ID, the `review` kind, the SHA-256 fingerprint of comment IDs, and whether it has been dispatched.
@@ -377,10 +389,27 @@ Each row shows the issue ID, the `review` kind, the SHA-256 fingerprint of comme
 The `reaction_handoffs` table records which comments each issue's runs were given. A changed comment set starts a turn only when it holds an ID missing from this table:
 
 ```bash
-sqlite3 sortie.db "SELECT comment_id FROM reaction_handoffs WHERE kind='review' AND issue_id='<issue id>'"
+sqlite3 .sortie.db "SELECT comment_id FROM reaction_handoffs WHERE kind='review' AND issue_id='<issue id>'"
 ```
 
 Rows are never deleted, and the table starts empty after an upgrade, so a comment given before the upgrade can be given once more.
+
+## Troubleshooting
+
+If a comment is waiting and no review turn starts, see [why no fix starts](/guides/setup-pr-reactions/#a-check-is-red-or-a-comment-is-open-and-no-fix-starts).
+
+### A reply did not reach the agent
+
+For a reply on a line that has since changed, check these:
+
+- On GitHub, submit the reply as part of a review that requests changes. A plain reply does not reach `review_comments`.
+- On GitLab, the reply must come from a reviewer whose state on the merge request is still "requested changes". A reply from anyone else does not reach `review_comments`.
+- A reply written before a person's push, while no run of the issue was live, is [dropped on purpose](/reference/reactions/#outdated-comments). Reply again.
+- A reply published before you upgraded to a Sortie release that delivers outdated comments, or before Sortie first ran with its current database, is not delivered. Reply again.
+
+### The agent keeps reacting to its own replies
+
+Give the agent its own account, one that is not a bot account, is not in `reactions.bot_review.bot_usernames`, and is not a reviewer requesting changes. See [outdated comments](/reference/reactions/#outdated-comments) for the loop this breaks.
 
 ## Configuration reference
 
@@ -389,12 +418,12 @@ All `reactions.review_comments` fields in one place:
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `provider` | string | _(required)_ | SCM adapter kind. One of `"github"`, `"gitea"`, or `"gitlab"`. Presence activates the feature. |
-| `escalation` | string | `"label"` | Escalation strategy: `"label"` or `"comment"`. |
+| `escalation` | string | `"label"` | Escalation strategy: `"label"`, `"none"`, or the deprecated `"comment"`. |
 | `escalation_label` | string | `"needs-human"` | Label applied when `escalation` is `"label"`. Created on demand if the tracker does not already have it. |
 | `poll_interval_ms` | integer | `120000` | Minimum ms between review polls per issue. Min: `30000`. |
 | `debounce_ms` | integer | `60000` | Ms to wait after newest comment before dispatching. |
 | `max_continuation_turns` | integer | `3` | Hard cap on review-triggered continuation turns before escalation. |
-| `watch_window_ms` | integer | `1800000` | Ms a pending entry is kept, from the last time it waited for the issue's retry slot, or from its creation when it never has. Non-negative, not above `9223372036854`; `0` removes the bound. A standing escalation is never aged out. |
+| `watch_window_ms` | integer | `1800000` | Ms a pending entry is kept, from its latest [watch restart](/reference/reactions/#retry-budgets), or from its creation when it has had none. Non-negative, not above `9223372036854`; `0` removes the bound. A standing escalation is never aged out. |
 
 `max_retries` is also accepted, for schema consistency with the other reaction kinds, but `review_comments` does not consume it; the retry budget above is `max_continuation_turns`.
 

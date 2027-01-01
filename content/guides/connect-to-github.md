@@ -9,12 +9,15 @@ url: /guides/connect-to-github/
 ---
 This guide configures Sortie to poll issues from a GitHub repository, dispatch agents, and track state through labels. By the end, you'll have a working `WORKFLOW.md` that authenticates against GitHub, maps your issue labels to Sortie states, and reports status changes back to the repo.
 
+For a guided walkthrough of this setup against a live repository, see the [GitHub integration tutorial](/getting-started/github-integration/).
+
 ## Prerequisites
 
 - Sortie installed and on your `PATH` ([installation guide](/getting-started/installation/))
 - Quick start completed with the file adapter ([quick start](/getting-started/quick-start/))
 - A GitHub repository where your account has the Write role or higher, so the token can also look up who may comment (see [Create a personal access token](#create-a-personal-access-token))
 - A personal access token, classic or fine-grained (creation steps below)
+- A coding agent for the real run at the end, installed and signed in (the examples use [Claude Code](/reference/adapter-claude-code/))
 
 ## Create a personal access token
 
@@ -22,7 +25,7 @@ Sortie needs a token that can read and write issues and labels on the repository
 
 The account that owns the token also needs the Write role or higher on the repository. By default, Sortie delivers an issue comment to the agent only when its author has write access (or is listed in `include_authors`), and GitHub answers that lookup only for an account with push access. A token from an account with the Triage role can manage issues and labels but cannot ask, so for the rest of the run Sortie delivers no comment from a person who is not listed in `include_authors`. The next run asks again. See [steer agents with issue comments](/guides/steer-agents-with-issue-comments/) for the feed and the [GitHub adapter reference](/reference/adapter-github/) for the permission detail.
 
-Nothing else is required for the tracker. Auto-merge and branch cleanup need a token that can also write to the repository.
+Nothing else is required for the tracker. Auto-merge and branch cleanup need a token that can also write to the repository. [Waiting for CI before review](/guides/wait-for-ci-before-review/#give-the-token-the-rights-it-needs) needs read access to checks.
 
 Store the token in an environment variable:
 
@@ -57,7 +60,7 @@ agent:
 Fix #{{ .issue.identifier }}: {{ .issue.title }}
 ```
 
-Five fields are required:
+The tracker needs these fields:
 
 - **`api_key`**: a single token string. Unlike Jira, this is *not* an `email:token` pair. It's the PAT by itself, sent as a `Bearer` token on every request.
 - **`project`**: `owner/repo` format. Must contain exactly one `/` with both segments non-empty. Example: `acme-corp/platform`.
@@ -119,7 +122,7 @@ query_filter: "assignee:octocat"
 query_filter: "label:agent-ready assignee:octocat"
 ```
 
-One tradeoff: the search endpoint is metered far more tightly than the issues endpoint, so use `query_filter` only when you need server-side filtering. Only use `query_filter` when you need server-side filtering.
+GitHub limits the search endpoint far more tightly than the issues endpoint.
 
 ## Configure handoff state
 
@@ -208,37 +211,47 @@ level=INFO msg="dry-run: complete" candidates_fetched=3 would_dispatch=2 ineligi
 
 If `candidates_fetched=0` and you expected results, see [An open issue is not picked up](#an-open-issue-is-not-picked-up).
 
+### Run Sortie
+
+Before a real run, add [`handoff_state`](#configure-handoff-state). Without it a finished issue stays active, and Sortie runs the agent on it again. The run starts your coding agent, which spends tokens.
+
+```bash
+sortie ./WORKFLOW.md
+```
+
+The result is on the issue in GitHub, where the `handoff_state` label replaces the active one. To watch the run in the dashboard on a new installation, open the setup link that the terminal prints and [create the administrator](/guides/set-up-sign-in/#create-the-administrator).
+
 ## Troubleshoot errors
 
 ### Wrong token or expired
 
 ```
-level=ERROR msg="failed to fetch candidate issues" error="tracker: tracker_auth_error: GET /repos/myorg/myrepo/issues: 401"
+level=ERROR msg="failed to fetch candidate issues" error="tracker: tracker_auth_error: GET /repos/myorg/myrepo/issues: bad credentials"
 ```
 
 Verify the token is valid:
 
 ```bash
-curl -s -H "Authorization: Bearer $SORTIE_GITHUB_TOKEN" \
-  "https://api.github.com/user" | head -5
+printf 'Authorization: Bearer %s\n' "$SORTIE_GITHUB_TOKEN" |
+    curl --fail-with-body -sS -H @- https://api.github.com/user
 ```
 
-If this returns your profile, the token works. If it returns 401, generate a new one.
+If this returns your profile, the token works. If it returns 401, generate a new one. On GitHub Enterprise Server, use your instance's API base URL.
 
 ### Insufficient permissions
 
 ```
-level=ERROR msg="failed to fetch candidate issues" error="tracker: tracker_auth_error: GET /repos/myorg/myrepo/issues: 403 insufficient permissions"
+level=ERROR msg="failed to fetch candidate issues" error="tracker: tracker_auth_error: GET /repos/myorg/myrepo/issues: insufficient permissions"
 ```
 
-A 403 that isn't rate limiting means the token lacks the required scope. For a classic PAT, enable `repo`. For a fine-grained PAT, grant Issues: Read and Write.
+GitHub answered `403` for a reason other than rate limiting, usually because the token lacks a scope. For a classic PAT, enable `repo`. For a fine-grained PAT, grant Issues: Read and Write.
 
 If issue polling works but Sortie logs `comment author access lookup refused`, the token's account lacks push access to the repository. Give the account the Write role, or deliver comments without the lookup by listing authors in `include_authors` or setting `authors: all` in the `comment_feed` block.
 
 ### Rate limiting (primary)
 
 ```
-level=ERROR msg="failed to fetch candidate issues" error="tracker: tracker_api_error: GET /repos/myorg/myrepo/issues: 403 rate limited (primary)"
+level=ERROR msg="failed to fetch candidate issues" error="tracker: tracker_api_error: GET /repos/myorg/myrepo/issues: rate limited (primary)"
 ```
 
 Happens when `x-ratelimit-remaining` hits zero. This is uncommon for small repos. If you hit it, increase `polling.interval_ms` or add a `query_filter` to reduce the number of issues fetched per tick.
@@ -246,7 +259,7 @@ Happens when `x-ratelimit-remaining` hits zero. This is uncommon for small repos
 ### Rate limiting (search)
 
 ```
-level=ERROR msg="failed to fetch candidate issues" error="tracker: tracker_api_error: GET /search/issues: 429 rate limited"
+level=ERROR msg="failed to fetch candidate issues" error="tracker: tracker_api_error: GET /search/issues: rate limited"
 ```
 
 The search endpoint is metered far more tightly than the issues endpoint. If you're using `query_filter`, consider increasing `polling.interval_ms`.
@@ -254,7 +267,7 @@ The search endpoint is metered far more tightly than the issues endpoint. If you
 ### Repository not found
 
 ```
-level=ERROR msg="failed to fetch candidate issues" error="tracker: tracker_not_found: GET /repos/myorg/myrepo/issues: 404"
+level=ERROR msg="failed to fetch candidate issues" error="tracker: tracker_not_found: GET /repos/myorg/myrepo/issues: not found"
 ```
 
 Check that `project` is in `owner/repo` format and that the token has access to the repo. Private repositories require explicit token access: a fine-grained PAT must be scoped to the repo, and a classic PAT must have `repo` scope.

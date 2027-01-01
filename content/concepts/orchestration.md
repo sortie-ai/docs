@@ -71,9 +71,13 @@ Continuation retry uses a fixed 1-second delay: it's not really backing off, it'
 
 **Error retry** handles crashes, timeouts, and failures. The formula is `min(10s × 2^(attempt-1), max_retry_backoff_ms)`: attempt 1 waits 10 seconds, attempt 2 waits 20, attempt 3 waits 40, doubling up to the configured cap (5 minutes by default). Exponential backoff exists because transient failures (API rate limits, network blips, temporary resource exhaustion) often resolve themselves if you wait. Hammering the retry immediately makes the problem worse, especially for rate-limited APIs where aggressive retrying extends the throttling window.
 
-Some errors stop retries immediately: agent binary not found, invalid workspace path, tracker authentication failure. These are non-retryable because they require operator intervention. No amount of waiting will make a missing binary appear.
+Some errors stop retries immediately. A tracker that rejects the credential is one, because no amount of waiting repairs it.
 
-A run that stopped because the agent asked for a decision only a person could give is in the same class for a different reason: a retry would re-enter the same request, so the claim is released and the run is recorded as needing a person rather than as a failure.
+A missing agent binary or an unusable workspace path needs an operator too, yet Sortie keeps retrying both. The repair happens on the host, where Sortie cannot watch for it, and a launch that fails spends no model tokens. Growing delays keep the noise low, and the work resumes once the host is fixed without anyone touching the issue. The tries still count toward `agent.max_sessions`, which bounds how long that patience lasts.
+
+A token limit of the model also ends the retries, for another reason. A new run starts with an empty conversation, so it might fit, but Sortie cannot tell in advance. And releasing the claim would not stop anything: an issue still in an active state would be picked up at the next poll, with no backoff, and could overflow again each time. So Sortie [parks the issue](/reference/state-machine/#token-limit-parks), holds its pull request fixes, and leaves the choice to a person. A provider usage limit sounds similar and is a different problem. The account's allowance is used up, the conversation is fine, and time fixes it, so Sortie waits for the reset and asks nobody.
+
+Other endings are decisions for a person. After a declined turn, a retry would resume a different conversation from the one that was refused. A request for input would come back on the next run. An outcome Sortie cannot read says nothing about whether the work is done. Each retry would pay for a run with no better odds, so Sortie [parks the issue](/reference/state-machine/#runs-that-wait-for-a-person). A fix run for a pull request that ends this way only uses up one of its tries, because the reaction's limit already bounds it.
 
 **The handoff problem.** Without a feedback channel, continuation retry creates a loop: agent finishes → issue still active → retry → agent finds no work → exits normally → retry again, indefinitely. Sortie solves this with `tracker.handoff_state`: on normal exit, if the issue is still active, the orchestrator transitions it to a non-active state like "Human Review." The issue leaves the active set, and the continuation loop breaks.
 
@@ -81,11 +85,13 @@ A rule that names a next [stage](/concepts/stage-chains/) moves the issue to tha
 
 If the transition fails (permissions, network error, misconfigured state name), Sortie degrades gracefully to continuation retry, except after a soft stop, where it releases the claim without scheduling one. One case skips the transition entirely: if you closed or cancelled the issue while its last turn was still finishing, Sortie sees the terminal state, suppresses the handoff rather than overwriting your decision, and releases the claim.
 
+The transition can also wait. With the [handoff hold](/reference/reactions/#handoff-hold) on, a run whose pull request has checks still to finish ends without it, and the issue stays active but out of dispatch until the checks are decided. The trade is time for the reviewer's attention: an issue arrives later, and it arrives with an answer about CI. The wait is bounded, so checks that never finish end in a handoff that names the reason. [Wait for CI before review](/guides/wait-for-ci-before-review/) sets it up.
+
 A further case withholds the transition rather than skipping it: when the workspace is one Sortie can inspect and the run leaves it showing no change from how the run began, Sortie treats that as no work done and retries on backoff instead of handing off, rather than trusting the exit alone. See [workflow configuration](/reference/workflow-config/#tracker) for the field that governs this.
 
 On completion or failure, Sortie can also post a brief comment to the issue summarizing the session outcome: duration, turns completed, whether a retry is scheduled. Those comments, and the other messages Sortie sends, are off until you subscribe a destination to the events, so success and failure exits are chosen independently. See [how to route Sortie's events](/guides/route-notifications/).
 
-And `agent.max_sessions` provides a hard ceiling as defense-in-depth: after N completed sessions for the same issue, the orchestrator releases the claim regardless of what the tracker says.
+And `agent.max_sessions` provides a hard ceiling as defense-in-depth: after N completed sessions for the same issue, the orchestrator releases the claim regardless of what the tracker says. A run that ended on a provider usage limit does not count.
 
 The token budget, `agent.max_tokens`, is its sibling, with one structural difference. A session ceiling can only be crossed between sessions, so checking it where the next dispatch is decided is enough.
 

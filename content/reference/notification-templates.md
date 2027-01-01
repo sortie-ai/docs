@@ -227,6 +227,24 @@ The event offers no values beyond the common ones.
 | --- | --- | --- | --- | --- |
 | `ref` | string |  |  | The commit under test |
 
+#### Case `handoff`
+
+Sent about a [held handoff](/reference/reactions/#handoff-hold), at most once per hold, when the issue is handed off and needs a person, or when the tracker refuses the write.
+
+| Name | Kind | Values | May be empty | Meaning |
+| --- | --- | --- | --- | --- |
+| `ref` | string |  |  | The commit under test, or the pull request branch when no commit is known |
+| `attempts` | int |  |  | CI-fix continuations run |
+| `failing_count` | int |  |  | Failing checks |
+| `has_failing_checks` | bool |  |  | `failing_count` is above zero |
+| `checks` | list of object |  |  | Every check run of the latest reading, in result order, empty when none was read |
+| `checks.name` | string |  |  | The check name |
+| `checks.conclusion` | string |  |  | The conclusion the forge reports, an open set |
+| `checks.details_url` | string |  | yes | The details link, empty when none |
+| `checks.failing` | bool |  |  | Whether the check failed |
+| `failing_check_names` | list of string |  |  | The names of the failing checks |
+| `reason` | string | `limit_reached`, `fixes_used_up`, `fix_refused`, `triage`, `merge_conflict`, `checks_unreadable`, `other_app_failed`, `commit_missing`, `pull_request_closed`, `write_refused` |  | Why the handoff needs a person. `write_refused` means the tracker refused the move; the other values are [reasons a hold ends](/reference/reactions/#how-a-handoff-hold-ends) |
+
 ### `escalation.review_comments`
 
 #### Case `exhausted`
@@ -336,6 +354,16 @@ The event offers no values beyond the common ones.
 | `stopped_in_flight` | int |  |  | Sessions stopped in flight |
 | `has_stopped_in_flight` | bool |  |  | `stopped_in_flight` is above zero |
 
+### `handoff.held`
+
+Sent when a [handoff hold](/reference/reactions/#handoff-hold) begins.
+
+| Name | Kind | Values | May be empty | Meaning |
+| --- | --- | --- | --- | --- |
+| `ref` | string |  | yes | The commit under test, empty when it is not known |
+| `pr_number` | int |  |  | The pull request |
+| `limit_seconds` | float (seconds) |  |  | The longest the handoff waits |
+
 ### `stage.advanced`
 
 | Name | Kind | Values | May be empty | Meaning |
@@ -424,7 +452,7 @@ error: config.notifications[0].templates[session.failed]: line 1, column 4, unkn
 error: config.notifications[0].templates[session.failed]: line 1, syntax error: unclosed action
 error: config.notifications[0].templates[session.failed]: line 1, column 4, a float cannot be printed directly; print it through duration or usd
 error: config.notifications[0].templates[session.completed]: line 1, column 4, locale ru selects the plural categories many, one, and few for 0 through 1000, and plural lacks many and few
-error: config.notifications[0].templates[escalation.ci_failure][oops]: unknown case; cases on offer are exhausted and triage
+error: config.notifications[0].templates[escalation.ci_failure][oops]: unknown case; cases on offer are exhausted, triage, and handoff
 error: config.notifications[0].templates[session.completed]: the entry does not receive this event; list it in events
 error: config.notifications[0].templates: kind webhook takes no templates or locale
 error: config.notifications[0].locale: locale "zz-notalang-!" is not a BCP 47 language tag: language: tag is not well-formed

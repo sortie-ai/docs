@@ -500,7 +500,7 @@ Neither role reads `project`, because owner and repo arrive with each call; a `p
 
 ### SCM read operations
 
-The adapter implements the SCM contract's six read operations, plus the auto-merge scope check. Every merge-request route addresses the same project-scoped `iid` the tracker adapter uses.
+The adapter implements the SCM contract's read operations, the dating of outdated comments, and the auto-merge scope check. Every merge-request route addresses the same project-scoped `iid` the tracker adapter uses.
 
 | Operation | GitLab route(s) |
 |---|---|
@@ -509,12 +509,17 @@ The adapter implements the SCM contract's six read operations, plus the auto-mer
 | CI status | `GET /projects/{project}/merge_requests/{iid}`, and `GET .../repository/commits/{sha}/statuses` for a `manual` head pipeline that is not superseded |
 | Pending reviews | `GET .../merge_requests/{iid}/reviewers`, `GET .../merge_requests/{iid}/notes`, and `GET /users/{id}` per unresolved reviewer |
 | Bot review comments | `GET .../merge_requests/{iid}/notes`, and `GET /users/{id}` per unresolved author |
+| Outdated comment dating | `GET .../merge_requests/{iid}/discussions`, then `GET .../merge_requests/{iid}/versions` |
 | Label events | `GET .../merge_requests/{iid}/resource_label_events` |
 | Auto-merge scope check | `GET /personal_access_tokens/self` |
 
 The project half of every route above is built from the `owner` and `repo` values supplied for the pull request, joined with a slash and percent-encoded once. The two values together must reconstruct the project's full namespace path, and a project nested in subgroups may carry its intermediate groups on either side of the split. A half that arrives already percent-encoded reaches GitLab double-encoded and returns 404.
 
-The reviewers, notes, and label-event routes all paginate through the same `Link` header walk the tracker adapter uses, requesting `per_page=100` and stopping at a 200-page guard. When a returned comment carries a diff position, normalizing it into a review comment costs one further `GET /projects/{project}/merge_requests/{iid}` read, to compare the comment's recorded head SHA against the merge request's current head and set the outdated flag; a general, non-diff comment costs no extra read.
+The reviewers, notes, discussions, versions, and label-event routes all paginate through the same `Link` header walk the tracker adapter uses, requesting `per_page=100` and stopping at a 200-page guard. When a returned comment carries a diff position, normalizing it into a review comment costs one further `GET /projects/{project}/merge_requests/{iid}` read, to compare the comment's recorded head SHA against the merge request's current head and set the outdated flag; a general, non-diff comment costs no extra read.
+
+The discussions and versions reads happen only while an outdated comment still needs the [outdated comment rule](/reference/reactions/#outdated-comments). A note that is not the first of its discussion is a reply, and the change time is when GitLab created the diff version that replaced the one the thread is on. When no version matches, the change has no date.
+
+GitLab creates that version after it receives the push. If this takes more than a minute, for example while background jobs are paused, a reply written in between counts as older than the change.
 
 ### Mergeability
 
@@ -643,6 +648,19 @@ Each line loses the runner's timestamp and stream prefix and the section markers
 The excerpt is the end of the trace, with the matching note, when the trace holds no section markers, when a stage that runs only after a successful script (the cache archive or the artifact upload on success) starts after the anchor, or when the read of the trace stops before the stage is complete.
 
 `.ci_failure.ref` always echoes the input ref, never the resolved SHA.
+
+#### Checks for a handoff hold
+
+Under a [handoff hold](/reference/reactions/#handoff-hold), and on the CI watch after it while `hold_handoff` is on, the checks are the jobs and external statuses of the merge request's head pipeline. Every job without `allow_failure` is required. No branch setting is read. A `manual` job that blocks the pipeline is unfinished.
+
+| Head pipeline | Checks |
+|---|---|
+| Failed before it had a job, as with an invalid CI file | One failed check named `pipeline`. |
+| Belongs to another commit, and the head commit has a pipeline of its own, or the head pipeline is a merged-results or merge-train one | One unfinished check named `pipeline`. |
+| Belongs to another commit, and the head commit has none | No check. |
+| None | No check. |
+
+Reading them needs `read_api`, which the `api` [scope](#scopes) covers. A refused read ends the hold with the reason [`checks_unreadable`](/reference/reactions/#how-a-handoff-hold-ends) on the second refusal in a row.
 
 ### The write surface
 

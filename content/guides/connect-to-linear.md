@@ -9,11 +9,14 @@ url: /guides/connect-to-linear/
 ---
 This guide configures Sortie to poll issues from a Linear team, dispatch agents, and move issues through your team's workflow. By the end you will have a working `WORKFLOW.md` that authenticates against Linear with a personal API key, fetches the right issues, maps your team's states, and reports status changes back.
 
+For a guided walkthrough of this setup against a live team, see the [Linear integration tutorial](/getting-started/linear-integration/).
+
 ## Prerequisites
 
 - Sortie installed and on your `PATH`, with the quick start completed using the file adapter ([quick start](/getting-started/quick-start/))
 - A Linear workspace with a team whose issues you can write to
 - A Linear personal API key (creation steps below)
+- A coding agent for the real run at the end, installed and signed in (the examples use [Claude Code](/reference/adapter-claude-code/))
 
 ## Authenticate with a personal API key
 
@@ -40,10 +43,10 @@ Linear reads the key from the `Authorization` header **verbatim, with no `Bearer
 Prove the key works before you wire it in. The `viewer` query is the cheapest call that identifies the acting user:
 
 ```bash
-curl -s -X POST https://api.linear.app/graphql \
-  -H "Authorization: $SORTIE_LINEAR_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"query":"{ viewer { id name email } }"}'
+printf 'Authorization: %s\n' "$SORTIE_LINEAR_API_KEY" |
+    curl --fail-with-body -sS -H @- https://api.linear.app/graphql \
+        -H 'Content-Type: application/json' \
+        -d '{"query":"{ viewer { id name email } }"}'
 ```
 
 A valid key returns your user record on HTTP 200:
@@ -52,7 +55,7 @@ A valid key returns your user record on HTTP 200:
 {"data":{"viewer":{"id":"...","name":"...","email":"..."}}}
 ```
 
-A missing, invalid, or revoked key returns HTTP 401 with `Authentication required, not authenticated` in the body. Note the `Authorization` header in that command: it carries the key and nothing else.
+A missing, invalid, or revoked key returns HTTP 401 with `Authentication required, not authenticated` in the body. The `Authorization` header in that command carries the key and nothing else.
 
 ## Set the team key
 
@@ -92,10 +95,10 @@ The names you write do not have to match Linear's casing. At startup Sortie read
 What Sortie does not tolerate is a name no state on the team carries. That fails when the adapter is built, not silently as an empty candidate list:
 
 ```
-level=ERROR msg="failed to construct tracker adapter" error="state \"In Review\" not found in team \"ENG\""
+level=ERROR msg="failed to construct tracker adapter" error="tracker: tracker_payload_error: state \"In Review\" not found in team \"ENG\""
 ```
 
-`In Review` is not one of a new team's default states, so add it to the team in Linear before you reference it here. Two more rules hold for `handoff_state`: it must not also appear in `active_states`, or the issue would be picked up again on the next poll, and it must not appear in `terminal_states`, because a handoff is not a close. Neither rule is advisory: `sortie validate` reports either collision as an error and Sortie refuses to start.
+`In Review` is not one of a new team's default states, so add it to the team in Linear before you reference it here. Keep `handoff_state` out of `active_states`, or Sortie picks the issue up again on the next poll. Keep it out of `terminal_states` too, because a handoff is not a close. `sortie validate` reports either collision as an error, and Sortie refuses to start.
 
 For the full `tracker.*` field contract, types, and validation rules, see the [Linear adapter reference](/reference/adapter-linear/) and the [WORKFLOW.md reference](/reference/workflow-config/).
 
@@ -195,7 +198,7 @@ sortie validate ./WORKFLOW.md
 
 `sortie validate` parses the front matter, compiles the prompt template, and runs the offline Linear checks: an `api_key` is present, `endpoint` (if set) is a valid absolute http(s) URL with a host, `project` has no whitespace or stray `/`, state names are neither empty nor padded with whitespace, `active_states` and `terminal_states` do not overlap, and `handoff_state` collides with neither list. That last one is an error rather than a warning: Sortie will not start on it.
 
-It does not contact Linear. It cannot tell you whether the key works or whether the team and state names exist, because those are construction-time checks.
+It does not contact Linear. It cannot tell you whether the key works or whether the team and state names exist, because Sortie checks those at startup.
 
 ### Run one read-only poll
 
@@ -203,14 +206,14 @@ It does not contact Linear. It cannot tell you whether the key works or whether 
 sortie --dry-run ./WORKFLOW.md
 ```
 
-Building the adapter runs the online preflight: the credential check, the team-key lookup, and the resolution of every configured state name against the team. Misconfiguration surfaces here, before any agent runs:
+Before polling, Sortie checks Linear: the credential check, the team-key lookup, and the resolution of every configured state name against the team. Misconfiguration surfaces here, before any agent runs:
 
 ```
-level=ERROR msg="failed to construct tracker adapter" error="unknown team key \"ENG\""
-level=ERROR msg="failed to construct tracker adapter" error="state \"In Review\" not found in team \"ENG\""
+level=ERROR msg="failed to construct tracker adapter" error="tracker: tracker_payload_error: unknown team key \"ENG\""
+level=ERROR msg="failed to construct tracker adapter" error="tracker: tracker_payload_error: state \"In Review\" not found in team \"ENG\""
 ```
 
-An invalid key fails at the same point, carrying Linear's `Authentication required, not authenticated`. Once the adapter builds, `--dry-run` fetches one page of candidates and reports them without dispatching:
+An invalid key fails at the same point, carrying Linear's `Authentication required, not authenticated`. When these checks pass, `--dry-run` fetches one page of candidates and reports them without dispatching:
 
 ```
 level=INFO msg="dry-run: candidate" issue_identifier=ENG-42 state=Todo would_dispatch=true
@@ -225,16 +228,10 @@ level=ERROR msg="dry-run: failed to fetch candidate issues" error="..."
 
 ### Run Sortie
 
+A real run starts your coding agent, which spends tokens.
+
 ```bash
 sortie ./WORKFLOW.md
 ```
 
-A real run dispatches an eligible candidate, and when the agent finishes Sortie transitions the issue to your `handoff_state`. Watch one issue move to `In Review` in Linear, and watch the same session appear in the dashboard. Unlike credential, team, and state-name errors, which all stop startup, a rejected `query_filter` field or a rate-limit response surfaces during polling, because it depends on the live query.
-
-## What we configured
-
-1. **Authenticated against Linear** with a personal API key, sent verbatim in the `Authorization` header with no `Bearer` prefix.
-2. **Scoped Sortie to one team** by setting `tracker.project` to the team key, the prefix on every issue identifier.
-3. **Mapped the workflow** with `active_states`, `terminal_states`, and `handoff_state`, all team-scoped names that must exist on the team or startup fails.
-4. **Filtered candidates** with a `query_filter` IssueFilter fragment, ANDed with the team and state constraints.
-5. **Verified the connection** offline with `sortie validate`, then against the live API with `sortie --dry-run`, watching candidates fetch and an issue transition.
+A real run dispatches an eligible candidate, and when the agent finishes Sortie transitions the issue to your `handoff_state`. Watch one issue move to `In Review` in Linear. The dashboard shows the same session. On a new installation it asks for an administrator first, so open the setup link from the terminal and [create one](/guides/set-up-sign-in/#create-the-administrator). Unlike credential, team, and state-name errors, which all stop startup, a rejected `query_filter` field or a rate-limit response surfaces during polling, because it depends on the live query.

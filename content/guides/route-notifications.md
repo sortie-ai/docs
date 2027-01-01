@@ -30,7 +30,7 @@ notifications:
       - session.failed
 ```
 
-The three events cover every worker exit. Soft stops (`blocked`, `needs-human-review`, `no-change-needed`) are `session.stopped`, not `session.completed`, so an entry that lists only `session.completed` misses them. Add `session.started` for a comment when Sortie claims the issue.
+The three events cover every worker exit. Soft stops (`blocked`, `needs-human-review`, `no-change-needed`) are `session.stopped`, not `session.completed`, so an entry that lists only `session.completed` misses them. Add `session.started` for a comment when Sortie claims the issue, and `handoff.held` for one when the work is done and Sortie [waits for the checks](/guides/wait-for-ci-before-review/).
 
 The entry takes `kind` and `events`, plus `templates` and `locale` when you want to [change the wording](#write-your-own-message-text). At most one `tracker_comment` entry is allowed, and `events: []` is valid when you want no comments beyond what the deprecated settings enable.
 
@@ -165,7 +165,7 @@ A template is a string under an event name. An event with cases takes a map from
 
 ### Translate an escalation and count the failing checks
 
-`escalation.ci_failure` has two cases, `exhausted` and `triage`. This Telegram entry writes both in German. The `exhausted` text uses `plural` for the count and `join` for the check names:
+`escalation.ci_failure` has the cases `exhausted`, `triage`, and `handoff`, the last for a held handoff that needs a person. This Telegram entry writes the first two in German, and `handoff` keeps Sortie's text. The `exhausted` text uses `plural` for the count and `join` for the check names:
 
 ```yaml
 notifications:
@@ -273,9 +273,13 @@ Map each flag that is `true` to its events, then delete the `comments` block:
 
 For each reaction that uses it, set `escalation: none` and list `escalation.<kind>`, for example `escalation.ci_failure` or `escalation.merge_completion`.
 
-### If you use auto-merge or a per-issue budget
+### If you use auto-merge, a per-issue budget, or a handoff hold
 
-The auto-merge success comment and the budget-hold comment have no setting of their own. They post while no `tracker_comment` entry exists, and they stop the moment you add one that omits them. Do not lose them by accident: list `auto_merge.merged` if you use the auto-merge reaction, and `budget.held` if `agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd` is above `0`.
+Some comments have no setting of their own. They post while no `tracker_comment` entry exists, and they stop the moment you add one that omits them. Do not lose them by accident:
+
+- `auto_merge.merged` if you use the auto-merge reaction.
+- `budget.held` if `agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd` is above `0`.
+- `escalation.ci_failure` if `reactions.ci_failure.hold_handoff` is on. Its comment says why an issue reached review without passed checks, or why the tracker refused the move.
 
 ### If a `slack`, `telegram`, `discord`, or `webhook` entry has no `events`
 
@@ -352,7 +356,7 @@ A finished migration prints no `deprecated` or `implicit` warnings from the list
 
 - `tracker.comments.<flag>.deprecated`
 - `reactions.<kind>.escalation.deprecated`
-- `notifications.tracker_comment.implicit_auto_merge` and `notifications.tracker_comment.implicit_budget_hold`
+- `notifications.tracker_comment.implicit_auto_merge`, `notifications.tracker_comment.implicit_budget_hold`, and `notifications.tracker_comment.implicit_handoff`
 - `notifications[<i>].events.missing`
 - `notifications[<i>].templates[<event>].agent_text`, a `session.stopped` template that never shows the agent's reason
 
@@ -362,7 +366,7 @@ Then trigger one real event, such as a session on a test issue, and check each d
 
 **A blocked issue got no comment.** The entry lists `session.completed` but not `session.stopped`. Add it.
 
-**The auto-merge or budget-hold comment disappeared after adding an entry.** An explicit `tracker_comment` entry posts only what it lists. Add `auto_merge.merged` or `budget.held`.
+**The auto-merge, budget-hold, or handoff comment disappeared after adding an entry.** An explicit `tracker_comment` entry posts only what it lists. Add `auto_merge.merged`, `budget.held`, or `escalation.ci_failure`.
 
 **`sortie validate` rejects the entry.** The message names the rule. Common causes are a second `tracker_comment` entry, no `tracker.kind`, a missing `events` key on `tracker_comment`, or an event name the catalog does not contain. See the [configuration errors](/reference/errors/#startup-and-configuration-errors).
 

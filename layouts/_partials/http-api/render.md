@@ -4,6 +4,7 @@
 {{- $doc := partialCached "http-api/description.html" nil site.Params.apiDescriptionURL -}}
 {{- $methods := slice "delete" "get" "head" "options" "patch" "post" "put" "query" "trace" -}}
 {{- $fieldHeader := "\n| Field | Type | Always present |\n|---|---|---|\n" -}}
+{{- $bodyHeader := "\n| Field | Type | Required |\n|---|---|---|\n" -}}
 {{- if and $route (not $part) -}}
   {{- $method := index (split $route " ") 0 -}}
   {{- $path := strings.TrimPrefix (print $method " ") $route -}}
@@ -32,6 +33,11 @@
         {{- printf "| `%s`%s | %s | %s | %s |\n" .name (cond .deprecated " (deprecated)" "") .in (partial "http-api/type.md" (dict "doc" $doc "schema" .schema)) (cond .required "yes" "no") -}}
       {{- end -}}
     {{- end -}}
+    {{- range $type, $media := $op.requestBody.content -}}
+      {{- printf "\n**Request body (`%s`)**\n" $type -}}
+      {{- print $bodyHeader -}}
+      {{- partial "http-api/fields.md" (dict "doc" $doc "schema" $media.schema "path" "") -}}
+    {{- end -}}
 
     {{- $order := slice -}}
     {{- $groups := newScratch -}}
@@ -47,7 +53,8 @@
       {{- $content := (index $op.responses (index $statuses 0)).content -}}
       {{- $names := slice -}}
       {{- range $statuses -}}
-        {{- $names = $names | append (printf "`%s` %s" . (index $op.responses .).description) -}}
+        {{- /* The sentences after the first repeat what the page says once for every route. */ -}}
+        {{- $names = $names | append (printf "`%s` %s" . (index (split (index $op.responses .).description ". ") 0)) -}}
       {{- end -}}
       {{- $label := delimit $names ", " -}}
       {{- if $content -}}
@@ -112,7 +119,7 @@
       {{- with index $item $method -}}
         {{- $other := printf "%s %s" (upper $method) $path -}}
         {{- if not (in $named $other) -}}
-          {{- printf "\n## %s\n\n%s.\n" $other .summary -}}
+          {{- printf "\n## %s\n\n%s\n" $other (.description | default (print .summary ".")) -}}
           {{- partial "http-api/render.md" (dict "page" $page "route" $other "part" "") -}}
         {{- end -}}
       {{- end -}}
