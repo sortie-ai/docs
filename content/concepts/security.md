@@ -19,9 +19,13 @@ Prescribing a single sandbox model would either block legitimate deployments (to
 
 ## Who can control Sortie
 
-Sortie's HTTP port serves the dashboard, the JSON API, and the Prometheus metrics. Through it, people read what your agents did and tell Sortie to act on runs. A user gets there by signing in with a name and a password. A program sends the API token of a service account. Both hold a [role](/reference/authentication/#roles). A viewer reads, an operator also acts on runs, and an administrator also manages users, service accounts, and tokens. Sortie also trusts whoever controls the machine it runs on. Until sign-in is on, some installations [serve callers without a credential](#before-sign-in-is-on) too.
+Sortie's HTTP port serves the dashboard, the JSON API, and the Prometheus metrics. Through it, people read what your agents did and tell Sortie to act on runs. A user gets there by signing in with a name and a password. A program sends an API token, either of a service account or of a user who wants a script to act in their name. Users and service accounts hold a [role](/reference/authentication/#roles). A viewer reads, an operator also acts on runs, and an administrator also manages users, service accounts, and their tokens. Sortie also trusts whoever controls the machine it runs on. Until sign-in is on, some installations [serve callers without a credential](#before-sign-in-is-on) too.
 
 The port listens on `127.0.0.1:7678` by default, so other machines do not reach it unless you pass `--host 0.0.0.0` or put a proxy in front. That keeps machines out. It does not tell Sortie who is calling.
+
+### A personal token acts as its user
+
+A [personal API token](/guides/create-personal-api-tokens/) lets a script act as one user, with at most that user's role. A script can then be cut off alone, and nobody has to store a password in it. The token also outlives the session that created it. Somebody who learned your password could create one and keep access after their session ends, which is why a password reset revokes your personal tokens. Managing personal tokens takes a signed-in session, so a leaked token cannot create more of its own kind. A token of an administrator can still [create other access](/guides/create-api-tokens/#if-a-token-leaks), including a reset link that leads to a session.
 
 ### Control of the host is administrator control
 
@@ -175,7 +179,7 @@ Sortie does not include a secrets vault, KMS integration, or encrypted config st
 
 Sign-in gives Sortie secrets of its own. It only has to recognize them, so the database holds hashes and not the values. People choose passwords, so those get a slow, salted hash that makes guessing expensive. API tokens, link tokens, and session values are long random strings, for which a fast hash is enough.
 
-You never see a stored password, because the person types it and Sortie does not show it back. An API token is shown once, when it is issued. A link is shown when it is issued, and a setup link also appears at start when Sortie runs in a terminal. A session value goes to the browser in a cookie. A lost password or token cannot be recovered. An administrator [issues a reset link](/guides/manage-users/) or [a new token](/guides/create-api-tokens/) instead, and the host can do both with `sortie admin`.
+You never see a stored password, because the person types it and Sortie does not show it back. An API token is shown once, when it is issued. A link is shown when it is issued, and a setup link also appears at start when Sortie runs in a terminal. A session value goes to the browser in a cookie. A lost password or token cannot be recovered. An administrator [issues a reset link](/guides/manage-users/) or [a new service account token](/guides/create-api-tokens/) instead, a user [creates a new personal token](/guides/create-personal-api-tokens/), and the host can do all of these with `sortie admin`.
 
 One secret of this kind can lie in a readable file. While a new installation has no administrator, the [setup token](/reference/authentication/#files-beside-the-database) sits in `.sortie/` beside the database, readable by Sortie's account, so that you can finish setup without a terminal. Creating the administrator removes the file. If you choose the token yourself with `SORTIE_SETUP_TOKEN`, the place where you set it holds it too.
 

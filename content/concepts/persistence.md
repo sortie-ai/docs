@@ -87,7 +87,7 @@ The database also holds users and service accounts, their roles, sign-in session
 
 **Losing it means a new setup.** The next start creates an empty database and treats it as a new installation. Somebody has to [create the first administrator](/guides/set-up-sign-in/) again, add the users, and issue the tokens. A container that keeps its database outside a volume is new at every start. If the lost database had been created by a release without sign-in, the new one has not, and that changes [what a caller without a credential reaches](/reference/authentication/#callers-without-a-credential). Run history goes too, so session and token budgets start over.
 
-**A copy is sensitive, although no password is in it.** Sortie stores hashes of passwords, API tokens, sessions, and links. Somebody with a copy can try guesses against a password hash for as long as they like, so a weak password can fall. If somebody else got hold of a copy, [reset the password](/guides/manage-users/#reset-a-password) of each user. The old password keeps working until the reset link is used.
+**A copy is sensitive, although no password is in it.** Sortie stores hashes of passwords, API tokens, sessions, and links. Somebody with a copy can try guesses against a password hash for as long as they like, so a weak password can fall. If somebody else got hold of a copy, [reset the password](/guides/manage-users/#reset-a-password) of each user. The old password keeps working until the reset link is used. Using the link also revokes that user's personal API tokens, so their scripts need new ones.
 
 The other hashes call for less. Sortie generates API tokens, session IDs, and invite and reset links as long random values that cannot be guessed from a hash, and it does not accept a hash in place of the value. A setup token you chose with [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables) is the exception. If it is guessable and the installation still has no administrator, choose a new random value, or somebody can use the old one to become the administrator.
 
@@ -95,8 +95,8 @@ The copy also names your users and says who did what, and run history holds issu
 
 **Restoring an old copy restores old access.** Whatever you changed about access after the copy was taken is undone:
 
-- A disabled user can sign in again, and the tokens of a disabled service account work again.
-- A revoked API token is accepted again, unless it has expired.
+- A disabled user can sign in again. The API tokens of a disabled user or service account work again, unless they have expired.
+- A revoked API token is accepted again, unless it has expired. That includes a personal token that a password reset revoked.
 - A changed password reverts. The old one works and the new one is refused. A changed role reverts too.
 - A session that ended after the copy can work again for whoever still holds its cookie, within the [session limits](/reference/authentication/#sessions) counted from the times in the copy.
 - An invite or reset link that was used after the copy can be used again until it expires.

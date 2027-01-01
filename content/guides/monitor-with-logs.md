@@ -102,7 +102,7 @@ A second Sortie on the same database does not start. In text format it prints th
 At the default level, a wrong password, a missing token, or a token with too low a role leaves no record. Run with `--log-level debug` to see each refusal:
 
 ```
-time=2026-03-26T14:30:05.913+00:00 level=DEBUG msg="request refused" principal_id=TOKEN-ID auth_method=api_token method=POST path=/api/v1/refresh status=403 code=insufficient_role remote_addr=127.0.0.1:51604
+time=2026-03-26T14:30:05.913+00:00 level=DEBUG msg="request refused" principal_id=ACCOUNT-ID auth_method=api_token method=POST path=/api/v1/refresh status=403 code=insufficient_role remote_addr=127.0.0.1:51604
 ```
 
 ### Poll cycle

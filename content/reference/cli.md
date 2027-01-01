@@ -1566,7 +1566,7 @@ Sets up sign-in, manages users, service accounts, and API tokens, and lets an ad
 sortie admin <command> [flags] [NAME] [TOKEN-ID] [workflow-path]
 ```
 
-The guides have the procedures: [set up sign-in](/guides/set-up-sign-in/), [turn on sign-in](/guides/turn-on-sign-in/), [manage users](/guides/manage-users/), [create API tokens](/guides/create-api-tokens/), and [recover access](/guides/recover-access/).
+The guides have the procedures: [set up sign-in](/guides/set-up-sign-in/), [turn on sign-in](/guides/turn-on-sign-in/), [manage users](/guides/manage-users/), [create service account tokens](/guides/create-api-tokens/), [create personal API tokens](/guides/create-personal-api-tokens/), and [recover access](/guides/recover-access/).
 
 #### Commands
 
@@ -1578,7 +1578,7 @@ The guides have the procedures: [set up sign-in](/guides/set-up-sign-in/), [turn
 | `user list` | Lists users, disabled ones included. | Table with `NAME`, `ROLE`, `STATE` |
 | `user create --role ROLE NAME` | Adds a user, who has no password yet. | `NAME has the role ROLE.` |
 | `user set-role --role ROLE NAME` | Changes the role of a user. | `NAME has the role ROLE.` |
-| `user disable NAME` | Disables a user for good. | `NAME is disabled.` |
+| `user disable NAME` | Disables a user and revokes their personal API tokens, for good. | `NAME is disabled.` |
 | `user invite NAME` | Issues a link with which a user sets a password. | The link |
 | `user reset NAME` | Issues a link with which a user sets a new password. | The link |
 | `service-account list` | Lists service accounts, disabled ones included. | Table with `NAME`, `ROLE`, `STATE`, `LAST USED`, `ID` |
@@ -1587,7 +1587,10 @@ The guides have the procedures: [set up sign-in](/guides/set-up-sign-in/), [turn
 | `service-account disable NAME` | Disables a service account and its tokens for good. | `NAME is disabled.` |
 | `token list NAME` | Lists the API tokens of a service account, revoked and expired ones included. | Table with `ID`, `NAME`, `ROLE CAP`, `STATE`, `EXPIRES`, `LAST USED` |
 | `token create --name TOKEN-NAME NAME` | Issues an API token for a service account. | The token, which is not shown again |
-| `token revoke NAME TOKEN-ID` | Revokes an API token for good. | `The token TOKEN-ID is revoked.` |
+| `token revoke NAME TOKEN-ID` | Revokes an API token of a service account for good. | `The token TOKEN-ID is revoked.` |
+| `personal-token list NAME` | Lists the personal API tokens of a user, revoked and expired ones included. | Table with `ID`, `NAME`, `ROLE CAP`, `STATE`, `EXPIRES`, `LAST USED` |
+| `personal-token create --name TOKEN-NAME NAME` | Issues a personal API token that acts as the user, who needs no password yet. | The token, which is not shown again |
+| `personal-token revoke NAME TOKEN-ID` | Revokes a personal API token for good. | `The token TOKEN-ID is revoked.` |
 
 `STATE` is `enabled` or `disabled` for a user or a service account, and `active`, `expired`, or `revoked` for a token. An empty list prints the header row alone. Times are RFC 3339 in UTC, and `never` stands for no time.
 
@@ -1597,22 +1600,22 @@ Creating an account with the role `admin`, or giving an account that role, is re
 
 | Argument | Required | Default | Description |
 |---|---|---|---|
-| `NAME` | For the commands that show it | _(none)_ | The user or the service account. For an existing account, letter case does not matter. |
-| `TOKEN-ID` | For `token revoke` | _(none)_ | The `ID` that `token list` shows. The token itself is refused. |
+| `NAME` | For the commands that show it | _(none)_ | The user or the service account. The `token` commands take a service account, and the `personal-token` commands take a user. For an existing account, letter case does not matter. |
+| `TOKEN-ID` | For `token revoke` and `personal-token revoke` | _(none)_ | The `ID` that `token list` or `personal-token list` shows. The token itself is refused. |
 | `workflow-path` | No | `./WORKFLOW.md` | Path to the workflow file. Resolved identically to the main command. |
 
 #### Flags
 
 | Flag | Commands | Description |
 |---|---|---|
-| `--role` | `user create`, `user set-role`, `service-account create`, `service-account set-role`, `token create` | `viewer`, `operator`, or `admin`. Required, except with `token create`, where it caps what the token may do. |
-| `--name` | `token create` | Name of the token. Required. Tokens of one account can share a name. |
-| `--expires-at` | `token create` | When the token stops working, as an RFC 3339 time in the future, such as `2027-06-30T00:00:00Z`. Without it, the token does not expire. |
+| `--role` | `user create`, `user set-role`, `service-account create`, `service-account set-role`, `token create`, `personal-token create` | `viewer`, `operator`, or `admin`. Required, except with `token create` and `personal-token create`, where it caps what the token may do. `personal-token create` refuses a role above the user's. |
+| `--name` | `token create`, `personal-token create` | Name of the token. Required. Tokens of one account can share a name. |
+| `--expires-at` | `token create`, `personal-token create` | When the token stops working, as an RFC 3339 time in the future, such as `2027-06-30T00:00:00Z`. Without it, the token does not expire. |
 | `--base-url` | `setup-link` | Address to put in the link, as an absolute `http` or `https` URL. A path in it is dropped. |
 | `--env-file` | All | Path to a `.env` file, as for the [main command](#--env-file), except that an empty value or a missing file is [refused](/reference/errors/#sortie-admin-and-sortie-stats). |
 | `-h`, `--help` | All | Print the admin help message and exit. |
 
-Flags go after the command and before `NAME`, `TOKEN-ID`, and the workflow path. A flag after `NAME` counts as another argument, and the command fails with `sortie admin: too many arguments`. `token create` refuses an empty `--role` or `--expires-at` instead of ignoring it.
+Flags go after the command and before `NAME`, `TOKEN-ID`, and the workflow path. A flag after `NAME` counts as another argument, and the command fails with `sortie admin: too many arguments`. `token create` and `personal-token create` refuse an empty `--role` or `--expires-at` instead of ignoring it.
 
 Without `--base-url`, a setup link starts with [`server.public_url`](/reference/workflow-config/#server), or else with the address Sortie listens on. An invite or reset link starts with `server.public_url`, and is a path alone when that key is not set.
 
@@ -1686,13 +1689,13 @@ It also reads the `server` section. A wrong value of a key for access or HTTPS f
 
 | Command | When it runs again |
 |---|---|
-| `auth on`, `auth off`, `set-role`, `disable`, `token revoke` | Exits `0` and leaves the same result. |
-| `user list`, `service-account list`, `token list` | Changes nothing. |
+| `auth on`, `auth off`, `set-role`, `disable`, `token revoke`, `personal-token revoke` | Exits `0` and leaves the same result. |
+| `user list`, `service-account list`, `token list`, `personal-token list` | Changes nothing. |
 | `user create`, `service-account create` | Exits `1`, because the name is taken. The account stays as it is. |
 | `setup-link`, `user invite`, `user reset` | Issues a new link, which replaces the unused one. |
-| `token create` | Issues another token. The first one keeps working. |
+| `token create`, `personal-token create` | Issues another token. The first one keeps working. |
 
-When the connection breaks or the command is interrupted before Sortie answers, the message says whether a change is possible. After an interrupted `user create` or `service-account create`, a repeat that says the name is taken can mean that the first try worked, so check the list. After an interrupted `token create`, `token list` shows whether a token was issued.
+When the connection breaks or the command is interrupted before Sortie answers, the message says whether a change is possible. After an interrupted `user create` or `service-account create`, a repeat that says the name is taken can mean that the first try worked, so check the list. After an interrupted `token create` or `personal-token create`, the matching `list` command shows whether a token was issued.
 
 #### Exit codes
 

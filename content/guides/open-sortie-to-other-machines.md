@@ -307,7 +307,7 @@ For nginx, put the `map` outside the `server` block:
 
 ```nginx {filename="/etc/nginx/conf.d/sortie.conf"}
 map $http_authorization $proxy_password {
-    "~^Bearer sortie_sa_" off;
+    "~^Bearer sortie_(sa|pat)_" off;
     default               "Sortie";
 }
 ```
@@ -321,7 +321,7 @@ For Caddy, with a hash from `caddy hash-password`:
 
 ```text {filename="Caddyfile"}
 sortie.example.com {
-    @no_token not header_regexp Authorization "^Bearer sortie_sa_"
+    @no_token not header_regexp Authorization "^Bearer sortie_(sa|pat)_"
     basic_auth @no_token {
         team <password hash>
     }

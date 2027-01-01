@@ -34,10 +34,10 @@ This applies to every state in the table, except where [`server.metrics_anonymou
 
 - **Role.** `viewer` is enough. `operator` and `admin` include it. See [Roles](/reference/authentication/#roles).
 - **Host.** A valid token is served under any `Host`, listed or not.
-- **Invalid token.** A token that is wrong, revoked, or expired, or whose service account is disabled, gets `401` `authentication_required`. This holds with sign-in off too, where the same scrape without a token can be served.
+- **Invalid token.** A token that is wrong, revoked, or expired, or whose service account or user is disabled, gets `401` `authentication_required`. This holds with sign-in off too, where the same scrape without a token can be served.
 - **Plain HTTP.** Sortie refuses a token over plain HTTP with `403` `insecure_transport`, whether the token is valid or not and whether sign-in is on or off. It accepts one over plain HTTP when the `Host` is `localhost` or a loopback address such as `127.0.0.1` and no listed proxy reports another scheme, when a proxy listed in `server.trusted_proxies` reports that the client used HTTPS, or when `server.allow_insecure_transport` is `true`. See [Credentials and HTTPS](/reference/authentication/#credentials-and-https).
 
-A value in the `Authorization` header that does not start with `Bearer sortie_sa_`, such as the password of a proxy, is ignored. The scrape is then answered like one without a token. For the format, see [API tokens](/reference/authentication/#api-tokens).
+A value in the `Authorization` header that does not start with `Bearer sortie_sa_` or `Bearer sortie_pat_`, such as the password of a proxy, is ignored. The scrape is then answered like one without a token. For the format, see [API tokens](/reference/authentication/#api-tokens).
 
 The browser session of a signed-in user also opens `/metrics`.
 
@@ -55,7 +55,7 @@ Under a `Host` that is not accepted, Sortie reads the token and applies the rule
 | No token, sign-in was off when Sortie started, and nobody has tried to turn it on since | The same as with a readable database |
 | Any other scrape, with a token or without one | `503` `authentication_unavailable` |
 
-A malformed token that starts with `sortie_sa_` still gets `401`, and a token over refused plain HTTP still gets `403`, because Sortie refuses both without the database.
+A malformed token that starts with `sortie_sa_` or `sortie_pat_` still gets `401`, and a token over refused plain HTTP still gets `403`, because Sortie refuses both without the database.
 
 See [HTTP API errors](/reference/errors/#http-api-errors) for the remedy of each code, and [Monitor with Prometheus](/guides/monitor-with-prometheus/) for the scrape configuration of each case.
 

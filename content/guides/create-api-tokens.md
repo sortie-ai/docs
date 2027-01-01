@@ -7,7 +7,7 @@ date: 2026-12-31
 weight: 106
 url: /guides/create-api-tokens/
 ---
-Give a program a service account and an API token, so that it can call Sortie without anybody's password. You can replace or revoke that token later without touching other programs. If a token is exposed right now, go to [If a token leaks](#if-a-token-leaks).
+Give a program a service account and an API token, so that it can call Sortie without anybody's password. You can replace or revoke that token later without touching other programs. If a token is exposed right now, go to [If a token leaks](#if-a-token-leaks). For a script of your own that should act as you, create a [personal API token](/guides/create-personal-api-tokens/), which needs no administrator and no access to the server.
 
 Run the `sortie admin` commands on the machine that runs Sortie, with the same workflow file and settings. If Sortie runs as a service or in a container, take the form of the command from [Who can run sortie admin](/guides/recover-access/#who-can-run-sortie-admin). On Windows, stop Sortie before each command and start it afterwards.
 
@@ -250,17 +250,20 @@ sortie admin token revoke dashboard-sync TOKEN-ID
 
 The next request with that token gets `401`, and its open event streams close. A revoked token can't be made valid again. If you can't tell which token leaked, revoke every active one in the list.
 
-Then [issue a new token](#create-a-token) and give it to the program. Deleting the message or log that exposed the old token is not a substitute for revoking it.
+Then [issue a new token](#create-a-token) and give it to the program, after the [steps for an `admin` token](#if-the-token-had-the-admin-role) if they apply. Deleting the message or log that exposed the old token is not a substitute for revoking it.
 
-If the account has the role `admin` and the token had no lower cap, its holder could create other access that outlives the token. Look for accounts, roles, and tokens you don't recognize:
+For a leaked personal token, use `sortie admin personal-token list NAME` and `sortie admin personal-token revoke NAME TOKEN-ID` instead.
 
-```bash
-sortie admin user list
-sortie admin service-account list
-sortie admin token list NAME
-```
+### If the token had the admin role
 
-Run the last command for each service account. [Disable an unknown user](/guides/manage-users/#disable-a-user), and [disable an unknown service account](#retire-a-program). The holder could also have issued a reset link for a known user, so if somebody's password stopped working, [reset it](/guides/manage-users/#reset-a-password).
+This applies when the account or user behind the token has the role `admin` and the token had no lower cap. Revoking it is then not enough. Its holder can have reset a user's password and signed in, and that session survives. They can also have added accounts and tokens, and changed roles. Work through these steps on the server, in order:
+
+1. Let only addresses you trust reach Sortie, at the firewall or the proxy, until you finish. An administrator's session that the holder still has can recreate what you remove.
+2. Run `sortie admin user list` and `sortie admin service-account list`. [Disable every user](/guides/manage-users/#disable-a-user) and [every service account](#retire-a-program) that you don't recognize.
+3. Check the role of every account that remains, and restore any that you didn't set, with `sortie admin user set-role` or `sortie admin service-account set-role`.
+4. Run `sortie admin token list NAME` for each service account, and revoke every token that you can't account for. Names can repeat, so a familiar name proves nothing.
+5. Run `sortie admin user reset NAME` for every enabled user, also one whose password still works, and send each their link. The new link replaces an unused one that the holder kept. It ends no session or personal token until the user opens it and sets a password.
+6. Wait until every user has done that, because the server doesn't show whom the holder signed in as. Disable a user who can't. Then lift the restriction from step 1 and issue new tokens.
 
 ## Retire a program
 

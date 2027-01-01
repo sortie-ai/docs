@@ -554,7 +554,7 @@ Read the message:
 |---|---|
 | `...until setup is complete` | No administrator exists yet. [Set up sign-in](/guides/set-up-sign-in/), or, on a machine that only you use, [skip setup](/guides/set-up-sign-in/#skip-setup-on-a-machine-only-you-use). The dashboard shows **Sortie is not set up yet**. |
 | `This request needs a valid credential.` | Sign in on the dashboard, or send `Authorization: Bearer <token>`. |
-| `This API token is not known here, was revoked, or has expired, or its service account is disabled.` | Get a [new token](/guides/create-api-tokens/#create-a-token) from an administrator. Check also that you call the Sortie that issued it. |
+| `This API token is not known here, was revoked, or has expired, or its owner is disabled.` | For a token of your own, [create a new one](/guides/create-personal-api-tokens/). A password reset revokes all of them. For a service account, get a [new token](/guides/create-api-tokens/#create-a-token) from an administrator. Check also that you call the Sortie that issued it. |
 | `...this store does not serve callers without one` | Sign-in is off, and this database does not serve callers without a credential. Set `server.trust_network: true` and restart, or [turn sign-in on](/guides/turn-on-sign-in/#turn-sign-in-off-and-on-again). |
 
 ### `host_not_allowed` (403)
@@ -578,15 +578,19 @@ level=WARN msg="credential refused over insecure transport" peer=127.0.0.1 liste
 - **Behind a proxy that serves HTTPS**, [find the address of the proxy](/guides/open-sortie-to-other-machines/#find-the-address-of-the-proxy) and list its range in `server.trusted_proxies`, have the proxy send `X-Forwarded-Proto: https`, and restart Sortie. Until then, every sign-in through the proxy fails with this code.
 - **Without a proxy**, use an `https://` address. Sortie can [serve HTTPS itself](/guides/open-sortie-to-other-machines/#serve-https-from-sortie) when `server.tls.cert_file` and `server.tls.key_file` are set.
 
-A token or password that crossed a network over plain HTTP may have been read on the way, so [replace the token](/guides/create-api-tokens/#if-a-token-leaks) or [reset the password](/guides/manage-users/#reset-a-password).
+A token or password that crossed a network over plain HTTP may have been read on the way, so replace the [service account token](/guides/create-api-tokens/#if-a-token-leaks) or [personal token](/guides/create-personal-api-tokens/#if-a-token-leaks), or [reset the password](/guides/manage-users/#reset-a-password).
 
 ### `insufficient_role` (403)
 
-The message is `This action needs the operator role.` or names the `admin` role. Your user or service account is known but its role is too low. Ask an administrator to change the role of the [user](/guides/manage-users/#change-a-role) or of the [service account](/guides/create-api-tokens/#change-what-a-program-may-do). If the token was issued with a lower role than its account has, ask for another token instead.
+The message is `This action needs the operator role.` or names the `admin` role. Your user or service account is known but its role is too low. Ask an administrator to change the role of the [user](/guides/manage-users/#change-a-role) or of the [service account](/guides/create-api-tokens/#change-what-a-program-may-do). If the token was issued with a lower role than its account has, ask for another token instead. A personal token follows the role of its user, so create a new one if yours was capped too low.
 
 ### `origin_required` and `cross_origin_request_rejected` (403)
 
-Sortie could not confirm that a change came from its own dashboard, and nothing changed. `origin_required` means a request with a session cookie had neither an `Origin` nor a `Sec-Fetch-Site` header, which a proxy or a browser extension may remove. A script needs an API token instead of a cookie. `cross_origin_request_rejected` means the origin does not match; a proxy has to pass on the `Host` header the browser sent, port included. [Check the proxy](/guides/open-sortie-to-other-machines/#check-the-proxy) shows how to see the name that Sortie receives.
+Sortie could not confirm that a change came from its own dashboard, and nothing changed. `origin_required` means a request with a session cookie had neither an `Origin` nor a `Sec-Fetch-Site` header, which a proxy or a browser extension may remove. A script has to send an `Origin` header with the address it calls, or use an API token. `cross_origin_request_rejected` means the origin does not match; a proxy has to pass on the `Host` header the browser sent, port included. [Check the proxy](/guides/open-sortie-to-other-machines/#check-the-proxy) shows how to see the name that Sortie receives.
+
+### `session_required` (403)
+
+The message is `An API token cannot manage personal tokens. Sign in with your name and password first.` Listing, creating, and revoking your personal tokens takes a signed-in session. [Sign in from the shell](/guides/create-personal-api-tokens/#sign-in) and send the session cookie without an `Authorization` header.
 
 ### `authentication_unavailable` (503)
 

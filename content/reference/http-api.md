@@ -57,10 +57,10 @@ A request identifies its caller with one of these credentials:
 
 | Credential | How the request carries it | Used by |
 |---|---|---|
-| [API token](/reference/authentication/#api-tokens) | The header `Authorization: Bearer <token>` | Scripts, CI jobs, and other programs |
+| [API token](/reference/authentication/#api-tokens), of a service account or a user | The header `Authorization: Bearer <token>` | Scripts, CI jobs, and other programs |
 | [Session](/reference/authentication/#sessions) | The cookie that [sign-in](#post-apiv1authsign-in-sign-in) and the [link exchange](#post-apiv1authexchange-set-a-password-with-a-link) set. Its name is `sortie_session_<port>`, or `__Host-sortie_session_<port>` over HTTPS, where `<port>` is the port of the address the client opens. | The dashboard |
 
-Sortie reads no credential from the query string. A bearer value that does not start with `sortie_sa_` is not a Sortie token, and Sortie ignores it. When a request carries a Sortie token and a session cookie, the token decides and the cookie is not read.
+Sortie reads no credential from the query string. A bearer value that does not start with `sortie_sa_` or `sortie_pat_` is not a Sortie token, and Sortie ignores it. When a request carries a Sortie token and a session cookie, the token decides and the cookie is not read.
 
 Each route on this page states the role it requires. [Roles](/reference/authentication/#roles) lists what each role may do, and [Callers without a credential](/reference/authentication/#callers-without-a-credential) says when Sortie serves a request that carries none.
 
@@ -71,7 +71,7 @@ printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
   curl -H @- http://localhost:7678/api/v1/state
 ```
 
-[How to create API tokens](/guides/create-api-tokens/) shows how to get the file.
+[Service account tokens](/guides/create-api-tokens/) and [personal tokens](/guides/create-personal-api-tokens/) each have a guide that shows how to get the file.
 
 ### How a request is checked
 
@@ -86,7 +86,7 @@ Sortie runs these checks in order and answers with the first one that fails. The
 | 5 | A request that a session cookie identifies has a `Sec-Fetch-Site` or an `Origin` header. This applies to every method except `GET`, `HEAD`, and `OPTIONS`. | `403` | `origin_required` |
 | 6 | Without a token or a session cookie, Sortie [serves callers without a credential](/reference/authentication/#callers-without-a-credential) on this route. | `401` | `authentication_required` |
 | 7 | Such a caller names an [accepted host](/reference/authentication/#host-names) in the `Host` header. | `403` | `host_not_allowed` |
-| 8 | The caller holds the role that the route requires. | `403` | `insufficient_role` |
+| 8 | The caller holds the role that the route requires. A [personal token route](#get-apiv1authtokens-list-your-api-tokens) requires a session instead, and a request with an API token fails here. | `403` | `insufficient_role`, or `session_required` on a personal token route |
 | 9 | The path exists. The answer is plain text. | `404` | none |
 | 10 | The route takes the method. See [method enforcement](#method-enforcement). | `405` | `method_not_allowed` |
 | 11 | The query parameters or the [request body](#request-bodies) are well formed. | `400`, `413`, `415` | By route |
@@ -838,8 +838,8 @@ Most members follow the last successful load of `WORKFLOW.md`; a reload that fai
 
 | Field | Description |
 |---|---|
-| `caller.role` | The role this request holds. For an API token with a role of its own, the lower of that role and the role of its service account. |
-| `caller.user_name` | The name of the signed-in user. `null` for a service account and for a caller without a credential. |
+| `caller.role` | The role this request holds. For an API token with a role of its own, the lower of that role and the role of its service account or user. |
+| `caller.user_name` | The name of the user, for a session or a personal token. `null` for a service account and for a caller without a credential. |
 | `sign_in_remedy` | How to turn sign-in on from the machine that runs Sortie, one of the values below. `null` while sign-in is on. |
 | `exposure` | An object while sign-in is off, Sortie serves callers without a credential, and one of these holds: it listens beyond loopback, `server.allowed_hosts` or `server.public_url` holds a host name other than `localhost`, or it has served a request under a host name outside the accepted ones. `null` otherwise. The dashboard shows its [exposure banner](/reference/dashboard/#exposure-banner) from this object. |
 | `exposure.unlisted_hosts` | The host names outside the [accepted ones](/reference/authentication/#host-names) under which Sortie has served a request without a credential since it started, in ascending order. `[]` when there are none. |
@@ -1953,6 +1953,9 @@ A browser's `EventSource` cannot send an `Authorization` header, so a page uses 
 | [`POST /api/v1/auth/sign-in`](#post-apiv1authsign-in-sign-in) | Sign in with a name and a password |
 | [`POST /api/v1/auth/exchange`](#post-apiv1authexchange-set-a-password-with-a-link) | Set a password with a setup, invite, or reset link |
 | [`POST /api/v1/auth/sign-out`](#post-apiv1authsign-out-sign-out) | End a session |
+| [`GET /api/v1/auth/tokens`](#get-apiv1authtokens-list-your-api-tokens) | List your personal API tokens |
+| [`POST /api/v1/auth/tokens`](#post-apiv1authtokens-create-your-api-token) | Create a personal API token |
+| [`POST /api/v1/auth/tokens/{token_id}/revoke`](#post-apiv1authtokenstoken_idrevoke-revoke-your-api-token) | Revoke a personal API token |
 | [`GET /api/v1/users`](#get-apiv1users-list-users) | List users |
 | [`POST /api/v1/users`](#post-apiv1users-create-a-user) | Create a user |
 | [`POST /api/v1/users/{id}/role`](#post-apiv1usersidrole-change-a-users-role) | Change a user's role |
@@ -1967,9 +1970,9 @@ A browser's `EventSource` cannot send an `Authorization` header, so a page uses 
 | [`POST /api/v1/service-accounts/{id}/tokens`](#post-apiv1service-accountsidtokens-issue-an-api-token) | Issue an API token |
 | [`POST /api/v1/service-accounts/{id}/tokens/{token_id}/revoke`](#post-apiv1service-accountsidtokenstoken_idrevoke-revoke-an-api-token) | Revoke an API token |
 
-The user, service account, and token routes require the `admin` role. While sign-in is off, a caller without a credential holds at most the `operator` role, so these routes need a credential then too.
+The user and service account routes, including the tokens of service accounts, require the `admin` role. While sign-in is off, a caller without a credential holds at most the `operator` role, so these routes need a credential then too. The routes under `/api/v1/auth/tokens` act on the signed-in user alone and require a session.
 
-[`sortie admin`](/reference/cli/#admin) does the tasks of the user, service account, and token routes from the machine that runs Sortie.
+[`sortie admin`](/reference/cli/#admin) does the tasks of the user, service account, and token routes from the machine that runs Sortie, including the personal tokens of any user.
 
 ### Request bodies
 
@@ -2025,7 +2028,7 @@ A success has no body. Its `Set-Cookie` header holds the session cookie.
 
 Requires no credential.
 
-Spends a [setup, invite, or reset link](/reference/authentication/#setup-invite-and-reset-links), sets the password of its user, ends the earlier sessions of that user, and starts a session. A setup link creates the first administrator and turns sign-in on.
+Spends a [setup, invite, or reset link](/reference/authentication/#setup-invite-and-reset-links), sets the password of its user, ends the earlier sessions of that user, and starts a session. A link that replaces a password also [revokes the personal tokens](/reference/authentication/#limits-and-end) of that user. A setup link creates the first administrator and turns sign-in on.
 
 ```sh
 curl -c cookies -H 'Content-Type: application/json' \
@@ -2064,7 +2067,7 @@ Sortie checks the link first, then the name, then the password. An unused invite
 
 ## POST /api/v1/auth/sign-out: Sign out
 
-Requires a credential, with any role or with none.
+Requires a credential, with any role.
 
 Ends the session of the cookie that the request carries and clears the cookie. With an API token and no session cookie, the request succeeds and ends nothing.
 
@@ -2084,6 +2087,89 @@ The example sends an `Origin` header, because a session cookie alone does not pa
 | Code | Error code | Meaning |
 |---|---|---|
 | `204 No Content` |  | The session has ended. The body is empty. |
+
+---
+
+## GET /api/v1/auth/tokens: List your API tokens
+
+Requires a [session](/reference/authentication/#sessions) of a signed-in user, with any role. An API token gets `403` with `session_required`.
+
+Returns every personal token of the signed-in user, revoked and expired ones included, ordered by name without regard to letter case. It does not return the tokens themselves. The examples read the session from the file `cookies`, which [sign-in](#post-apiv1authsign-in-sign-in) writes.
+
+```sh
+curl -b cookies http://localhost:7678/api/v1/auth/tokens
+```
+
+{{% http-api route="GET /api/v1/auth/tokens" %}}
+
+### Field notes
+
+The members of each entry are those of a [service account token](#get-apiv1service-accountsidtokens-list-api-tokens). `revoked_at` is also set when a password reset or a disabled user ended the token.
+
+### Status codes
+
+| Code | Error code | Meaning |
+|---|---|---|
+| `200 OK` |  | Tokens returned. |
+| `403 Forbidden` | `session_required` | The request carried an API token. |
+
+---
+
+## POST /api/v1/auth/tokens: Create your API token
+
+Requires a [session](/reference/authentication/#sessions) of a signed-in user, with any role. An API token gets `403` with `session_required`.
+
+Creates a personal token, which acts as the signed-in user. The response is the one place where Sortie shows the token. Because the request changes something and carries a session cookie, it needs an `Origin` or `Sec-Fetch-Site` header.
+
+```sh
+curl -b cookies -H 'Origin: http://localhost:7678' -H 'Content-Type: application/json' \
+  -d '{"name":"report","role":"viewer","expires_at":"2027-06-30T00:00:00Z"}' http://localhost:7678/api/v1/auth/tokens
+```
+
+{{% http-api route="POST /api/v1/auth/tokens" %}}
+
+### Field notes
+
+The [request body](#request-bodies) has the members of a [service account token](#post-apiv1service-accountsidtokens-issue-an-api-token) request. The one difference is that a `role` above the role of the user is refused.
+
+```json
+{"id":"<token ID>","name":"report","role":"viewer","expires_at":"2027-06-30T00:00:00Z","last_used_at":null,"revoked_at":null,"token":"sortie_pat_<48 hexadecimal digits>"}
+```
+
+### Status codes
+
+| Code | Error code | Meaning |
+|---|---|---|
+| `201 Created` |  | The token is created. |
+| `400 Bad Request` | `invalid_token_name` | The `name` is missing or breaks the rules. |
+| `400 Bad Request` | `invalid_role` | The `role` is not a role, or is above the role of the user. |
+| `400 Bad Request` | `invalid_expiry` | The `expires_at` is present and is not an RFC 3339 time in the future. |
+| `401 Unauthorized` | `authentication_required` | The session ended while Sortie served the request. No token was created. |
+| `403 Forbidden` | `session_required` | The request carried an API token. |
+| `409 Conflict` | `user_disabled` | The user was disabled while Sortie served the request. |
+
+---
+
+## POST /api/v1/auth/tokens/{token_id}/revoke: Revoke your API token
+
+Requires a [session](/reference/authentication/#sessions) of a signed-in user, with any role. An API token gets `403` with `session_required`.
+
+Revokes one personal token of the signed-in user. Sortie refuses it from the next request on, and an open event stream of the token closes. Revoking a revoked token succeeds and changes nothing. `{token_id}` is the `id` from the list, not the token itself. Because the request changes something and carries a session cookie, it needs an `Origin` or `Sec-Fetch-Site` header.
+
+```sh
+curl -X POST -b cookies -H 'Origin: http://localhost:7678' \
+  http://localhost:7678/api/v1/auth/tokens/Y3L6JSDAFQALAOSYMLUFPWCUQH/revoke
+```
+
+{{% http-api route="POST /api/v1/auth/tokens/{token_id}/revoke" %}}
+
+### Status codes
+
+| Code | Error code | Meaning |
+|---|---|---|
+| `204 No Content` |  | The token is revoked. The body is empty. |
+| `403 Forbidden` | `session_required` | The request carried an API token. |
+| `404 Not Found` | `token_not_found` | The signed-in user has no token with the `token_id`. |
 
 ---
 
@@ -2219,7 +2305,7 @@ printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
 
 Requires the [`admin` role](/reference/authentication/#roles).
 
-Returns a link with which the user sets a new password. The old password and the open sessions work until the link is used. The link works once, also while failed sign-ins make the user wait, and replaces the unused link of that user. Sortie does not send it. `{id}` is the `id` of a user.
+Returns a link with which the user sets a new password. The old password, the open sessions, and the personal tokens work until the link is used. The link works once, also while failed sign-ins make the user wait, and replaces the unused link of that user. Sortie does not send it. `{id}` is the `id` of a user.
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
@@ -2249,7 +2335,7 @@ printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
 
 Requires the [`admin` role](/reference/authentication/#roles).
 
-Disables the user for good and ends the sessions and the unused link of that user. No route enables a user again. Disabling a disabled user succeeds and changes nothing. `{id}` is the `id` of a user.
+Disables the user for good and ends the sessions, the personal tokens, and the unused link of that user. No route enables a user again. Disabling a disabled user succeeds and changes nothing. `{id}` is the `id` of a user.
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |

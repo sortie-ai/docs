@@ -136,7 +136,7 @@ This is a path alone. Put the address people use to reach Sortie in front of it,
 
 [Open the link](#open-the-link), enter a new password of 15 to 256 characters, and select **Set password and sign in**. You are in when the dashboard opens.
 
-The old password works until the link is used, and using it ends the user's other sessions. The link works even while Sortie refuses sign-ins after failed tries. Running the command again replaces the unused link.
+The old password works until the link is used. Using it ends the user's other sessions and revokes their [personal API tokens](/guides/create-personal-api-tokens/), so any script that used one needs a new token. The link works even while Sortie refuses sign-ins after failed tries. Running the command again replaces the unused link.
 
 If you are resetting the password for somebody else, send them the link. For the day-to-day procedure, see [Reset a password](/guides/manage-users/#reset-a-password).
 

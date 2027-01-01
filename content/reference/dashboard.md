@@ -145,7 +145,7 @@ Who can open the dashboard depends on the installation. The page itself loads fo
 The reasons are under [why new and upgraded installations differ before sign-in is on](/concepts/security/#before-sign-in-is-on).
 
 {{< callout type="warning" >}}
-**A visitor served as an `operator` can read and act.** That visitor sees every issue Sortie handles, its tracker and pull request links, its run history, the agent events of every retained run, and the workflow configuration in effect, and can use every [action](#actions). Managing users and API tokens needs an administrator.
+**A visitor served as an `operator` can read and act.** That visitor sees every issue Sortie handles, its tracker and pull request links, its run history, the agent events of every retained run, and the workflow configuration in effect, and can use every [action](#actions). Managing users, service accounts, and their tokens needs an administrator.
 {{< /callout >}}
 
 A signed-in person has the role of their account, also where visitors without one are served. See [roles](/reference/authentication/#roles) and [callers without a credential](/reference/authentication/#callers-without-a-credential).
