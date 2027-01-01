@@ -545,7 +545,7 @@ The entries are ordered by the issue's place, then `issue_identifier`, then `iss
 
 Sortie keeps the places in memory and serves them nowhere. A restart discards them, and each issue then takes its place from the earliest `dispatched_at` of its restored rows. A client that filters the list keeps the served order.
 
-**`held[]` entries:** Eligible issues in an active state that the latest dispatch pass held back instead of dispatching. A dispatch pass is one run of the dispatch loop of a poll tick. The list is always present, `[]` when the pass held nothing, and sorted by `issue_identifier`, then `issue_id`. `counts.held` equals its length.
+**`held[]` entries:** Eligible issues in an active state that the latest dispatch pass held back instead of dispatching. A dispatch pass is one run of the dispatch loop of a poll tick. The list is always present, `[]` when the pass held nothing, and in [dispatch order](/reference/state-machine/#dispatch-order), the order in which the pass went through the issues, whatever holds each one. `counts.held` equals its length.
 
 An issue is listed here only when no other list shows it: not while it is running, scheduled for a retry, held by a budget, parked, waiting on a pending reaction, or between stages. An issue between stages serves its hold on its `between_stages[]` entry. A held issue is not an active issue, so it is not an `active[]` entry and adds nothing to `counts.attention` or `attention[]`. The spend ceiling keeps its own `spend_ceiling_reached` attention items. [`GET /api/v1/{identifier}`](#get-apiv1identifier-issue-detail) serves a hold only as the `hold` of a `between_stages` entry: for an issue that only this list holds, it answers from run history, or `404` when the issue has none.
 
@@ -568,22 +568,23 @@ The `hold` of a `held[]` entry and of a `between_stages[]` entry has these membe
 | `reason` | Why the pass held the issue; one of the values below. A client that meets a value it does not know shows `reason_text` and `release_text`. |
 | `held_since` | When a dispatch pass first held the issue, in UTC. Never `null`. It does not change while later passes keep the issue held, whatever their reasons, nor across a tick that ends before the loop. It is new when a pass that runs the loop does not hold the issue and a later pass does, and after a restart. |
 | `blockers` | Non-null exactly for `blocked_by`: every blocker whose state is empty or not terminal, in the order the tracker returned them. Each has `issue_id`, `issue_identifier`, `display_identifier` (omitted when empty), and `state` (omitted when the tracker returned none; masked). |
-| `slot` | Non-null exactly for `agent_slots_full`. `scope` is `global` or `state`. `state` is the issue's tracker state as the pass read it, present exactly for scope `state`, and masked. `used` is the number of sessions running against the limit, and `limit` is the limit. |
+| `slot` | Non-null exactly for `agent_slots_full`. `scope` is `global` or `state`. `state` is the issue's tracker state as the pass read it, present exactly for scope `state`, and masked. `used` is the number of sessions running against the limit, and `limit` is the limit. `used` can be lower than `limit` while a retry [keeps a slot](/reference/state-machine/#slots-kept-for-retries). `ahead` is the number of `held` entries that stand before the issue, whatever they wait for; on a `between_stages[]` entry, the number the pass went through before it. It counts neither retries nor `active` issues, so one of those can start first. |
 | `resets_at` | Non-null exactly for the spend reasons and `usage_limit`: when the holding window or usage limit resets, in UTC. |
 | `agent_kind` | Present exactly for `usage_limit`: the agent kind whose new sessions the hold stops. |
 | `model_only` | Present and `true` for a `usage_limit` hold that stops the agent kind on one configured model alone. Absent when the hold stops every model of the kind. |
 | `model` | The configured model a `model_only` hold stops. Absent for a hold on every model and for the runtime's default model. |
 | `reason_text` | A short sentence that says why. It ends without a period. |
-| `release_text` | One sentence that says what releases the hold. It ends with a period. |
+| `release_text` | One sentence that says what releases the hold, ending with a period. Empty for `agent_slots_full`, `ssh_hosts_full`, and `earlier_issue_unread`, where `reason_text` says it all; draw no line for an empty value. |
 
 | `reason` | The pass held the issue because |
 |---|---|
 | `blocked_by` | A blocker has a non-terminal state or none. |
 | `blockers_unresolved` | Reading the blockers failed, or an earlier failure ended blocker reads for the pass. |
-| `blockers_not_read` | The pass reads the blockers of a limited number of issues, in turn, and did not reach this one. |
+| `blockers_not_read` | The pass had no [blocker read](/reference/state-machine/#blocker-resolution) left for the issue, or the current round already passes it over. |
 | `blockers_incomplete` | The tracker declared the blocker list incomplete. |
-| `agent_slots_full` | The global agent slot limit, `agent.max_concurrent_agents`, or the limit of the issue's state, `agent.max_concurrent_agents_by_state`, is taken. |
-| `ssh_hosts_full` | Every SSH host runs as many sessions as its per-host limit allows. |
+| `earlier_issue_unread` | An issue ahead of this one has not had its blockers read. |
+| `agent_slots_full` | The global agent slot limit, `agent.max_concurrent_agents`, or the limit of the issue's state, `agent.max_concurrent_agents_by_state`, is taken by running sessions and kept slots. |
+| `ssh_hosts_full` | No SSH host has room under its per-host limit beyond the kept slots. |
 | `daily_spend_ceiling`, `weekly_spend_ceiling`, `monthly_spend_ceiling` | A spend window holds dispatch. |
 | `stage_hop_unconfirmed` | The read that should confirm the issue's stage move failed or did not show the hop's stage label. |
 | `usage_limit` | The agent provider refused a session because the account's usage limit is reached, and Sortie starts no session of the issue's agent kind (on that model alone, for a hold with `model_only`) until it resets. A dispatch from a poll tick stays held for one poll interval past `resets_at`, so the hold can still be listed with a `resets_at` in the past. The refused issue's own retry fires at the reset. |
@@ -809,7 +810,7 @@ Most members follow the last successful load of `WORKFLOW.md`; a reload that fai
 | `dispatch.rules[].name` | The rule's name. Omitted when it has none. |
 | `dispatch.rules[].selected_by` | `"stage"` for a rule that carries a `stage` label, `"catch_all"` for a rule without a `match` block, and `"match"` otherwise. |
 | `dispatch.rules[].stage` | The stage label as written. Present only when `selected_by` is `"stage"`. |
-| `dispatch.rules[].match` | Present only when `selected_by` is `"match"`. Holds each non-empty key of the rule's `match` block: `labels`, `issue_type`, `title`, `identifier`, and `assignee` as lists in the order written, and `priority` as `{"op": "<op>", "value": n}` for `eq`, `lt`, `lte`, `gt`, and `gte`, or `{"op": "in", "values": [...]}` for `in`. |
+| `dispatch.rules[].match` | Present only when `selected_by` is `"match"`. Holds each non-empty key of the rule's `match` block: `labels`, `issue_type`, `title`, `identifier`, and `assignee` as lists in the order written, and `priority` as `{"op": "<op>", "value": n}` for `eq`, `lt`, `lte`, `gt`, and `gte`, or `{"op": "in", "values": [...]}` for `in`. A `priority` that writes names is served as `priority_names`, the names as written, and `priority` is then absent. |
 | `dispatch.rules[].next` | The rule that follows this one in a [stage chain](/reference/workflow-config/#stage-chains). Omitted when the rule has none. |
 | `dispatch.rules[].agent_kind` | The agent kind dispatch resolves for the rule. |
 | `dispatch.rules[].usage_arrival` | The rule's usage-reporting arrival, derived like `agent.usage_arrival` from the rule's agent kind. The rule's settings block does not change it, so rules that run the same kind report the same value. |

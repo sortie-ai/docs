@@ -214,7 +214,7 @@ sortie --dry-run ./WORKFLOW.md
 level=INFO msg="dry-run: candidate" issue_id=42 issue_identifier=PROJ-42 ... would_dispatch=true ... ssh_host=build01.internal
 ```
 
-A line with `would_dispatch=false skip_reason=ssh_hosts_at_capacity` is an issue that has to wait for a free slot. If no line carries `ssh_host`, Sortie does not see your `worker` block. Then start Sortie:
+A line with `would_dispatch=false skip_reason=ssh_hosts_at_capacity` is an issue that has to wait for a free slot. Lines come in the order the issues would start; to change it, see [choose which issues start first](/guides/choose-which-issues-start-first/). If no line carries `ssh_host`, Sortie does not see your `worker` block. Then start Sortie:
 
 ```bash
 sortie ./WORKFLOW.md

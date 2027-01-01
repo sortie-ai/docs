@@ -122,7 +122,7 @@ Sortie uses two different retry strategies depending on what happened, and they 
 
 When an agent finishes its turns normally but the issue is still in an active tracker state, Sortie treats this as "keep going," not an error. It waits 1 second and dispatches the issue again, resuming the same agent session. This also applies when a handoff transition fails, but not when the handoff is withheld by the evidence policy: that outcome takes the exponential-backoff lane below, covered under [park issues stuck in a loop of empty runs](#park-issues-stuck-in-a-loop-of-empty-runs).
 
-You don't configure this delay. It's fixed at 1,000 ms because the agent succeeded; there's no reason to wait.
+You don't configure this delay. It's fixed at 1,000 ms because the agent succeeded; there's no reason to wait. The issue [keeps its agent slot](/reference/state-machine/#slots-kept-for-retries) through that second, so a waiting issue can't take it.
 
 ### Error retries (exponential backoff)
 
@@ -253,7 +253,7 @@ What this means in practice: each issue gets up to 3 sessions. Each session runs
 
 Worst case for a single issue: 3 sessions × 3 turns × 30 minutes = 4.5 hours of compute time, plus retry delays between sessions. In reality, most issues resolve in one session, and failed turns trigger backoff well before hitting the turn timeout.
 
-If a retry fires and every concurrency slot or SSH host is busy, it waits in the queue with the issue's claim and its error reads `no available orchestrator slots` or `no available SSH hosts`. Its attempt number stays where it was, so the wait never stretches toward `agent.max_retry_backoff_ms`: Sortie looks again every `polling.interval_ms`. A session that ends and frees a slot starts the waiting retries without waiting for that look, earliest first, as far as the free slots and `agent.max_concurrent_agents_by_state` allow.
+If a retry fires and every concurrency slot or SSH host is busy, it waits in the queue with the issue's claim and its error reads `no available orchestrator slots` or `no available SSH hosts`. Its attempt number stays where it was, so the wait never stretches toward `agent.max_retry_backoff_ms`: Sortie looks again every `polling.interval_ms`. A free slot goes to these waiting retries, earliest due first, before a poll starts any new issue, as far as `agent.max_concurrent_agents_by_state` allows. They don't wait for the next look when a session ends.
 
 ## Run a waiting retry now
 

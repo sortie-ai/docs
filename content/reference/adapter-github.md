@@ -69,7 +69,7 @@ Label names that map to active Sortie states. An open issue carrying one of thes
 
 There is no default list, and an empty list dispatches nothing. An entry cannot be blank. The labels must exist in the repository: GitHub has no built-in equivalents.
 
-At the first poll, and again after a reload changes the list, the adapter reads the repository's labels and logs a warning, `configured active label missing from tracker labels`, naming each active label the repository does not have, so a mistyped label shows up at the first poll. `in_progress_state` is not checked, because Sortie writes that label itself.
+At the first poll, and again after a reload changes the list, the adapter reads the repository's labels and logs a warning, `configured active label missing from tracker labels`, naming each active label the repository does not have, so a mistyped label shows up at the first poll. `in_progress_state` is not checked, because Sortie writes that label itself. The same read checks the labels [`dispatch.candidate_order`](/reference/workflow-config/#candidate-order) names, patterns excepted, and logs `candidate order label missing from tracker labels` for each one missing.
 
 ### `terminal_states`
 
@@ -205,11 +205,11 @@ The adapter implements every method of the tracker contract against GitHub's iss
 
 ### Candidate polling
 
-Without `query_filter`, the adapter reads open issues and filters them by state label on the client. With `query_filter` set, it moves to the search surface and lets GitHub apply the filter, composing your expression with a repository and open-issue constraint. That choice is the one with operational consequences: search is metered far more tightly, so a filter plus a short poll interval is what exhausts a budget. See [rate limits](#rate-limits).
+Without `query_filter`, the adapter reads open issues and filters them by state label on the client. With `query_filter` set, it moves to the search surface and lets GitHub apply the filter, composing your expression with a repository and open-issue constraint. A filter that contains `field.` is sent with `advanced_search=true`, without which an issue field qualifier matches nothing. No other filter gets the flag, because it changes how several `repo`, `org`, or `user` qualifiers combine. That choice is the one with operational consequences: search is metered far more tightly, so a filter plus a short poll interval is what exhausts a budget. See [rate limits](#rate-limits).
 
 Pull requests are removed from every response. GitHub's issues surface returns both, and Sortie drops the pull-request entries rather than dispatching an agent against one.
 
-Paging is bounded. The adapter reads 50 records per page and stops at 200 pages, so a single poll sees at most 10,000 issues. On reaching that ceiling it logs a warning and returns what it has rather than failing, which means a repository larger than the ceiling is silently truncated at the tail. A search response that reports incomplete results also logs a warning and is used rather than discarded.
+Paging is bounded. The adapter reads 50 records per page and stops at 200 pages, so a single poll sees at most 10,000 issues. On reaching that ceiling it logs a warning and returns what it has rather than failing, which means a repository larger than the ceiling is truncated at the tail. The search endpoint serves at most 1,000 results. When a search matches more, the adapter logs `github search truncated at its result limit`, once until a listing stays within the limit, and the newest issues are the ones missing. A search response that reports incomplete results also logs a warning and is used rather than discarded.
 
 Comments are not fetched during candidate polling. They are `nil` on those issues and are read on demand.
 
@@ -253,7 +253,8 @@ An add after which the issue does not carry the label, or a removal after which 
 | `.issue.identifier` | `number` | The issue number as a string, for example `"42"`. |
 | `.issue.title` | `title` | String, as-is. |
 | `.issue.description` | `body` | `nil` → `""`. Markdown pass-through. |
-| `.issue.priority` | _(not available)_ | Always `nil`. GitHub issues have no native priority field. |
+| `.issue.priority` | _(not available)_ | Always `nil`. GitHub names a priority and gives it no number. |
+| `.issue.priority_name` | `issue_field_values` | The option chosen in the [`Priority` issue field](#priority-field). Empty string when there is none. |
 | `.issue.state` | `labels` + `state` | Derived via [state derivation algorithm](#state-derivation). |
 | `.issue.branch_name` | _(not available)_ | Always `""`. Issues API does not expose branch metadata. |
 | `.issue.url` | `html_url` | String, as-is. |
@@ -289,6 +290,16 @@ The feed reads two more things from each comment. The first is the author's kind
 | Any other `user.type`, or none | Unknown | Not delivered under `members` |
 
 `user.type` decides before the app does, so an app's own `[bot]` account is a bot. The second is `updated_at`, which the feed uses to see that a comment was edited. `authors: all` delivers every kind.
+
+### Priority field
+
+Sortie reads GitHub's own priority from the single-select issue field named `Priority`, ignoring letter case. The value arrives with the issue, so reading it costs no request. A field with another name or type, a renamed field, and a field the token can't see all read as no priority. Priority labels are ordinary labels.
+
+Issues with a value start in the order of the options in the field's definition, ahead of issues without one. This applies without any configuration, so an issue marked `Low` starts before an issue whose field is empty. To change that, see [choose which issues start first](/guides/choose-which-issues-start-first/).
+
+The option order comes from one extra GraphQL request after each candidate listing in which an issue has a value, including the listing behind the agent's `search_issues` operation. When that request fails or finds no such field, the listing still succeeds with the last order Sortie read, or by issue age before it has read one. It logs `priority field order not read` once until a read succeeds.
+
+A [priority condition](/reference/workflow-config/#priority-conditions) on GitHub takes option names. A number predicate never matches.
 
 ### Blocker extraction
 
@@ -370,6 +381,8 @@ The adapter follows `rel="next"` links directly and does not construct URLs manu
 GitHub meters the REST API and its search endpoint on separate budgets, and search is the tighter of the two. The current quotas are GitHub's to publish; see [external references](#external-references).
 
 What decides how much of either budget Sortie spends is the poll interval and whether `query_filter` is set. Without a filter, candidate polling uses the issues endpoint. With one, it uses search, which is metered far more tightly, so a short `polling.interval_ms` combined with a filter is the configuration most likely to exhaust a budget. Terminal-state reconciliation at startup also uses search.
+
+When issues carry a value in the [`Priority` field](#priority-field), each candidate listing adds one GraphQL request. GraphQL has a budget of its own.
 
 With the comment feed on, a turn adds requests to the REST budget, not the search budget:
 

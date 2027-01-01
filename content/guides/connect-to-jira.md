@@ -92,8 +92,10 @@ tracker:
 Sortie wraps your fragment in `AND (...)` and appends it to the base query. The resulting JQL for this example:
 
 ```
-project = "PROJ" AND status IN ("To Do", "In Progress") AND (labels = 'agent-ready') ORDER BY priority ASC, created ASC
+project = "PROJ" AND status IN ("To Do", "In Progress") AND (labels = 'agent-ready') ORDER BY priority DESC, created ASC
 ```
+
+Sortie starts issues in the order Jira lists the priorities, most urgent first, including priorities your site added. To put your own order in front of that, see [choose which issues start first](/guides/choose-which-issues-start-first/).
 
 Other useful filters:
 

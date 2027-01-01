@@ -72,7 +72,7 @@ The adapter carries no default labels. Both lists are written in the workflow, a
 
 An opened issue is dispatched only when it carries a label from `active_states`, so labeling an issue is how you hand it to Sortie. An empty `active_states` dispatches nothing, and validation rejects a workflow with both lists empty. `terminal_states` must name at least one state, because a closed issue that carries no terminal label reads as the first entry; an empty list fails the workflow load.
 
-At the first poll, and again after a reload changes `active_states`, the adapter reads the project's labels, inherited group labels included, and logs a warning, `configured active label missing from tracker labels`, for each active label the project does not hold. `in_progress_state` is not checked, because a transition attaches that label itself.
+At the first poll, and again after a reload changes `active_states`, the adapter reads the project's labels, inherited group labels included, and logs a warning, `configured active label missing from tracker labels`, for each active label the project does not hold. `in_progress_state` is not checked, because a transition attaches that label itself. The same read checks the labels [`dispatch.candidate_order`](/reference/workflow-config/#candidate-order) names, patterns excepted, and logs `candidate order label missing from tracker labels` for each one missing.
 
 ---
 
@@ -267,6 +267,7 @@ The adapter normalizes GitLab issue responses to the [issue object](/reference/w
 | `.issue.title` | `title` | String, as-is. |
 | `.issue.description` | `description` | Markdown pass-through. Empty string when null. |
 | `.issue.priority` | _(not available)_ | Always `nil`. GitLab issues carry no priority field. |
+| `.issue.priority_name` | _(not available)_ | Always empty. Order by priority labels with [`dispatch.candidate_order`](/reference/workflow-config/#candidate-order). |
 | `.issue.state` | `labels` + native `state` | Derived via the [state model](#state-model). Native `state` is `opened` or `closed`. |
 | `.issue.branch_name` | _(not available)_ | Always empty. GitLab issues carry no branch reference field. |
 | `.issue.url` | `web_url` | Stored opaque and never parsed. Points at the work-item path at the researched version; both that form and the issue path resolve. |

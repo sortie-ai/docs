@@ -74,7 +74,7 @@ The startup sequence through preflight validation is identical to a normal run. 
 
 #### Dry-run output
 
-Each candidate issue produces an `INFO`-level log line:
+Each candidate issue produces an `INFO`-level log line, in [dispatch order](/reference/state-machine/#dispatch-order):
 
 ```
 level=INFO msg="dry-run: candidate" issue_id=abc123 issue_identifier=MT-649 title="Fix pagination bug" state="To Do" would_dispatch=true global_slots_available=4 state_slots_available=2 priority=1
@@ -87,7 +87,9 @@ Key fields:
 | `would_dispatch` | `true` if the issue would be dispatched under current config. `false` with a `skip_reason` when ineligible. |
 | `global_slots_available` | Remaining global agent slots at this point in the simulation. |
 | `state_slots_available` | Remaining per-state slots for this issue's tracker state. |
-| `priority` | Issue priority (present only when the tracker provides it). |
+| `priority` | The tracker's priority number (present only when the tracker gives one). |
+| `priority_name` | The tracker's priority name (present only when the issue has one). |
+| `order_entry` | The [`dispatch.candidate_order`](/reference/workflow-config/#candidate-order) entry the issue meets (present only when the workflow sets the list). |
 | `ssh_host` | Assigned SSH host (present only when SSH worker mode is configured). |
 | `skip_reason` | Present only when a blocker or an SSH host limit is why `would_dispatch` is `false`. Absent for any other ineligibility, such as a full concurrency slot or a basic eligibility check. The candidate log line still reports `would_dispatch=false` in those cases, with no `skip_reason`. |
 
@@ -97,11 +99,12 @@ Key fields:
 |---|---|
 | `blocked_by` | At least one blocker has a non-terminal or unknown state. |
 | `blockers_unresolved` | The blocker read for this candidate failed, or this simulated poll already gave up on further reads after an earlier failure. |
-| `blockers_not_read` | This simulated poll's read budget was already spent on other candidates before reaching this one. |
+| `blockers_not_read` | This simulated poll had no blocker read left for this candidate. |
 | `blockers_incomplete` | The candidate's blocker list was not authoritative and nothing was available to complete it. |
+| `earlier_issue_unread` | An issue ahead of this one has not had its blockers read. |
 | `ssh_hosts_at_capacity` | Every configured SSH host is at its concurrency limit. |
 
-See [candidate eligibility](/reference/state-machine/#candidate-eligibility) for how the first four are decided, and the [Prometheus metrics reference](/reference/prometheus-metrics/#counters) for the `sortie_candidate_holds_total` counter a live run increments for the same four reasons.
+See [candidate eligibility](/reference/state-machine/#candidate-eligibility) for how the blocker reasons are decided, and the [Prometheus metrics reference](/reference/prometheus-metrics/#counters) for the `sortie_candidate_holds_total` counter a live run increments for those reasons.
 
 A summary line follows all candidates:
 
@@ -132,8 +135,8 @@ sortie: --once and --dry-run cannot be used together
 
 What the run does:
 
-- The first poll tick is the only poll. Candidates dispatch under `agent.max_concurrent_agents` and the per-state limits. A candidate that finds no free slot waits for a running session to finish. An issue that a later fetch would return, and the first poll did not, is never dispatched.
-- A candidate that fails the eligibility checks is not dispatched later in the run. A candidate whose blocker read failed, or could not be made in that pass, is evaluated again on a later tick.
+- The first poll tick is the only poll. Candidates dispatch in [dispatch order](/reference/state-machine/#dispatch-order) under `agent.max_concurrent_agents` and the per-state limits. A candidate that finds no free slot waits for a running session to finish. An issue that a later fetch would return, and the first poll did not, is never dispatched.
+- A candidate that fails the eligibility checks is not dispatched later in the run. A candidate whose blocker read failed or could not be made in that pass, or that stood behind an unread issue, is evaluated again on a later tick.
 - Retries and continuation sessions of those issues run and are awaited, bounded by `agent.max_sessions`, `agent.max_tokens`, and `agent.max_cost_usd`. When all three are `0`, an issue keeps starting sessions until it leaves the active states, and Sortie logs a warning at startup:
 
   ```
@@ -410,6 +413,7 @@ The pipeline checks:
 - Agent adapter config validation. The `agent-client-protocol` kind checks the types and values of `mcp_config`, `args`, `env`, `permissions`, `effort`, and `config_options` in its block. It reports errors under `agent-client-protocol.<key>.wrong_type`, `agent-client-protocol.args.empty_element`, `agent-client-protocol.env.invalid_name`, and `agent-client-protocol.permissions.invalid_value`; each message and condition is listed in [validate-time checks](/reference/adapter-agent-client-protocol/#validate-time-checks).
 - Settings block presence (`dispatch.agent.missing_block`), for every agent kind a `dispatch.default.agent` or a `dispatch.rules[i].agent` names, when that kind is registered and differs from the top-level `agent.kind`. The kind must carry its own top-level block in the front matter, or the workflow is refused, naming the selector that introduced the kind and the block it expects. An empty block (`codex: {}` or a bare `codex:` key) is enough. A kind whose every selector is a rule that carries the kind's own settings block needs no top-level block, so the check does not fire for it. Skipped for a kind Sortie does not recognize as a registered adapter, since that is already reported separately as `agent_adapter`.
 - Session-resume refusal (`agent.kind.session_resume`), for every agent kind the configuration can reach. An adapter declares which of its own pass-through keys stops it resuming a session across separate agent launches; when the configuration sets that key to the blocking value, the workflow is refused. Sortie hands an issue its earlier session back on a continuation, including one still queued when Sortie restarts, and on the retry after a stall while Sortie keeps running, so every resumed turn would fail. The check reads the adapter's declaration and that adapter's own pass-through block, and no core setting; it runs offline with no network access and no subprocess launch. `claude-code.session_persistence` set to `false` is the only key any built-in adapter declares.
+- [`dispatch.candidate_order`](/reference/workflow-config/#candidate-order): the shape of each entry, rule names, label patterns, and entries no issue can reach, reported as `config.dispatch.candidate_order...` fields.
 - Dispatch rule settings blocks: the structural checks on `dispatch.rules` that fail the load (a block for a kind the rule does not run, a block that is not a mapping or writes `command` or a timeout, a missing or reserved rule `name`) and the [`match.title`](/reference/workflow-config/#title-phrases) checks, reported as `config.dispatch.rules[<i>]...` fields.
 - Stage labels and `next` links on [dispatch rules](/reference/workflow-config/#stage-chains), reported as `config.dispatch.rules[<i>].stage`, `config.dispatch.rules[<i>].next`, or `config.dispatch.rules[<i>]`. A `stage` is a string with at least one character other than white space and repeats no other rule's stage label, compared without regard to case. A rule that carries `stage` or `next` has a `name`, and a rule that carries `stage` has no `match` block. A `next` names another rule, that rule carries a `stage`, and the `next` links form no cycle. Any `next` requires `tracker.handoff_state`. Both keys belong to rules only: under `dispatch.default` either one is rejected as `config.dispatch.default.<key>` with the message `unknown key`.
 - `dispatch.max_consecutive_hops`, when written, is an integer greater than `0` and at least the number of hops in the longest stage chain, reported as `config.dispatch.max_consecutive_hops`.
@@ -619,7 +623,7 @@ The `check` field in JSON output and the prefix in text output use these values:
 |---|---|
 | `workflow_load` | Workflow file missing, unreadable, or unparseable YAML. |
 | `workflow_front_matter` | Front matter is not a YAML map. |
-| `config.<field>` | Configuration field type or value error (e.g., `config.polling.interval_ms`, `config.tracker.handoff_state`, `config.tracker.handoff_evidence`, `config.dispatch.rules[0].match.title`, `config.dispatch.rules[0].codex`, `config.dispatch.partials[0]`). |
+| `config.<field>` | Configuration field type or value error (e.g., `config.polling.interval_ms`, `config.tracker.handoff_state`, `config.tracker.handoff_evidence`, `config.dispatch.rules[0].match.title`, `config.dispatch.rules[0].codex`, `config.dispatch.candidate_order[1].rule[0]`, `config.dispatch.partials[0]`). |
 | `config.workspace.retention_days` | Workspace retention window is not an integer, is negative, or is non-zero but below the accepted minimum. |
 | `config.agent.turn_timeout_ms` | The per-turn timeout is not a positive integer. |
 | `reactions.review_comments` | Invalid `reactions.review_comments` block. |
@@ -698,6 +702,8 @@ Warning diagnostics use a separate set of check values. They appear only in the 
 | `token_rates.per_kind` | A `token_rates` entry is keyed by an agent kind, so it prices every model of that kind alike and turns off per-model pricing for it. |
 | `token_rates.model_incomplete` | A `token_rates` entry for a model that no price table in force lists leaves a rate unset. It prices only the classes it sets. |
 | `tracker.active_states.empty` | `tracker.active_states` is empty, so no issue is dispatched. The check does not block startup. |
+| `dispatch.candidate_order.inactive_state` | A `state` in `dispatch.candidate_order` is not in `tracker.active_states`, so no waiting issue is in it. Only `validate` reports it. |
+| `dispatch.condition.never_matches` | A `priority` condition of a rule or of `dispatch.candidate_order`, or a rule's `issue_type`, that no issue of the tracker kind can meet. The message says why, for example `tracker kind "gitlab" gives an issue no priority of its own; match the label instead, with labels`. Only `validate` reports it. See [priority conditions](/reference/workflow-config/#priority-conditions). |
 | `dispatch.next.max_sessions` | `agent.max_sessions` is above `0` and smaller than the number of runs the longest stage chain needs, so an issue on that chain exhausts its session budget before the chain ends. |
 
 #### Adapter-specific warning check values

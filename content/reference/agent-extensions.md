@@ -307,6 +307,7 @@ Retrieves a single issue by its tracker-internal ID. Returns the full issue reco
   "description": "The webhook handler currently fails silently...",
   "state": "In Progress",
   "priority": 2,
+  "priority_name": "High",
   "labels": ["backend", "reliability"],
   "assignee": "alice",
   "issue_type": "Bug",
@@ -327,7 +328,7 @@ Retrieves a single issue by its tracker-internal ID. Returns the full issue reco
 }
 ```
 
-Fields that have no value in the tracker return `null` (for `priority`, `parent`, `comments`) or `""` (for string fields). `labels` and `blocked_by` return `[]` when empty.
+Fields that have no value in the tracker return `null` (for `priority`, `parent`, `comments`) or `""` (for string fields, `priority_name` included). The fields and their meaning are those of the [`.issue` template variable](/reference/workflow-config/#issue). `labels` and `blocked_by` return `[]` when empty.
 
 ---
 

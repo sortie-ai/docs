@@ -125,6 +125,8 @@ This is the line to look for when you want to know which model an issue was give
 
 An empty `rule_name` means no rule routed the issue. An empty `model` or `effort` means nothing is configured, so the runtime uses its own default.
 
+To see why an issue started when it did, read two more fields on the same line. `priority_name` is the tracker's name for the issue's priority, and `order_entry` is the [candidate order](/reference/workflow-config/#candidate-order) entry it met. `priority_name` appears when the issue has a priority name, and `order_entry` when the workflow sets the list. A retry line carries neither.
+
 These are the configured values. The model the runtime reports running can differ, and is on the [session view](/reference/dashboard/#session-view) of the dashboard and in the [state API](/reference/http-api/#configured-and-reported-model).
 
 A retry logs the same settings, beside the attempt number:

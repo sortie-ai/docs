@@ -92,12 +92,12 @@ dispatch:
   rules:                                # Stage labels first, then first match in order
     - name: bug-fix                     # ^[a-z][a-z0-9_-]*$; logs/metric
       match:
-        labels: ["bug", "bug/*"]        # glob vs lowercased labels
+        labels: ["bug", "bug/*"]        # glob, letter case ignored
       agent: claude-code                # overrides agent.kind
       template: ./prompts/bug.md        # path relative to WORKFLOW.md
     - name: urgent
       match:
-        priority: { lte: 2 }            # op: eq/in/lt/lte/gt/gte
+        priority: [Highest, High]       # names, or eq/in/lt/lte/gt/gte
       template: ./prompts/urgent.md
     - name: specify
       match:
@@ -109,6 +109,11 @@ dispatch:
       template: ./prompts/implement.md
   default:                              # Applied when no rule matches
     template: ./prompts/default.md      # agent omitted -> agent.kind
+  candidate_order:                      # which waiting issues start first
+    - rule: urgent                      # issues that meet this rule's match
+    - state: In Progress
+    - rest                              # every issue no other entry takes
+    - labels: "chore/*"
 
 # --- Reactions (post-PR feedback loops) ---------------------------
 reactions:
@@ -727,15 +732,18 @@ Agents can read the remaining token budget mid-session through the `cost_budget`
 
 Routing for the dispatch of each issue. Rules select an agent kind, a prompt template, and that kind's settings from the issue's tracker metadata, evaluated first-match-wins in declaration order. A rule can instead be selected by a stage label on the issue, and a rule can name the rule that a successful run moves the issue to, so rules form a [stage chain](#stage-chains).
 
+The block can also set the [order in which waiting issues start](#candidate-order).
+
 When the `dispatch` block is absent, every issue dispatches with the top-level `agent.kind`, the WORKFLOW.md body template, and the top-level settings block of that kind. The block is additive and changes no default.
 
-The block accepts four keys:
+The block accepts these keys:
 
 | Field     | Type | Default     | Description                                                                 |
 | --------- | ---- | ----------- | --------------------------------------------------------------------------- |
 | `rules`   | list | _(absent)_  | Dispatch rules. A rule with `stage` is selected by its label first; the other rules are evaluated first-match-wins in YAML declaration order. See [Resolution and fallback](#resolution-and-fallback). |
 | `max_consecutive_hops` | integer | the larger of `10` and the hops in the longest chain | Per-issue ceiling on consecutive automatic stage hops. Must be greater than `0` and at least the number of hops in the longest chain, which is that chain's rule count minus one. No upper bound. Absent or null takes the default. See [Stage chains](#stage-chains). |
 | `default` | map  | _(absent)_  | Fallback selection applied when no rule matches. Keys: `agent`, `template`. It carries no settings block: a key that names an agent kind fails the load, because the top-level block of each kind holds the default settings. |
+| `candidate_order` | list | _(absent)_ | The order in which waiting issues start. It selects no rule. Absent or `null` leaves the [default order](#candidate-order). |
 | `partials` | list of strings | _(absent)_ | Files, or glob patterns that select files, whose `define` blocks every prompt template of the workflow can call. Entries resolve relative to the WORKFLOW.md directory. Absent, `null`, and `[]` select nothing. See [Partials](#partials). |
 
 Each entry in `rules` accepts:
@@ -762,18 +770,27 @@ The default kind is the kind resolution produces when no rule supplies an agent:
 
 ### Match predicates
 
-The `match` block accepts six keys. A rule matches when every key present in the block matches (AND across keys); within a single key, a list matches when any element matches (OR within a key). Absent keys do not participate.
+The `match` block accepts the keys below. A rule matches when every key present in the block matches (AND across keys); within a single key, a list matches when any element matches (OR within a key). Absent keys do not participate.
 
 | Key          | Type           | Matching                                                                          |
 | ------------ | -------------- | --------------------------------------------------------------------------------- |
-| `labels`     | string or list | Glob (`*`, `?`, `[set]`) against the adapter-normalized lowercase label set.      |
+| `labels`     | string or list | Glob (`*`, `?`, `[set]`) against the adapter-normalized lowercase label set, ignoring the letter case of the pattern. |
 | `issue_type` | string or list | Case-insensitive equality. Globs are not expanded.                                |
-| `priority`   | predicate      | Numeric comparison. An issue with no priority value never matches.                |
+| `priority`   | name, list, or predicate | The tracker's priority name, or a comparison of its priority number. See [priority conditions](#priority-conditions). |
 | `identifier` | string or list | Glob against the issue key or number.                                             |
 | `assignee`   | string or list | Case-insensitive equality. An issue with no assignee never matches a non-empty value. |
 | `title`      | string or list | Whole-word phrase against the issue title. No wildcards. An issue with an empty title never matches. See [Title phrases](#title-phrases). |
 
-The `priority` predicate carries exactly one operator. Priority is an integer where lower values are more urgent.
+Tracker support differs. Every tracker supplies a title, `labels`, `assignee`, and `identifier`, which is the issue number on GitHub, GitLab, and Gitea and a key such as `ACME-123` on Jira and Linear. `issue_type` is empty on Linear and Gitea, and what `priority` can compare is in the [table below](#priority-conditions).
+
+A `labels`, `issue_type`, `identifier`, or `assignee` key whose value is null or an empty list is left out of the match, and so is a null `priority`. A `title` key in that state, or an empty list of priority names, fails the load instead.
+
+#### Priority conditions
+
+`priority` takes one of two forms, in a `match` block and in [`candidate_order`](#candidate-order) alike.
+
+- **Names.** One name or a list, such as `priority: [Urgent, High]`, compared with the tracker's own name for the issue's priority. Letter case is ignored and there are no wildcards.
+- **Predicate.** A map with exactly one operator, which compares the tracker's priority number. `in` takes a list of integers, and the other operators take one integer.
 
 | Operator | Match condition                                       |
 | -------- | ----------------------------------------------------- |
@@ -784,9 +801,17 @@ The `priority` predicate carries exactly one operator. Priority is an integer wh
 | `gt`     | Greater than the value.                               |
 | `gte`    | Greater than or equal to the value.                   |
 
-Tracker support differs. GitHub supplies `labels`, `issue_type`, `assignee`, and `identifier` (the issue number) and carries no priority. Jira supplies all five of those, with `identifier` as the issue key (for example `ACME-123`). Every tracker supplies a title.
+An issue without the name or the number that a condition compares never matches it. Which forms can match, and how issues order by priority, depend on `tracker.kind`.
 
-A `labels`, `issue_type`, `identifier`, or `assignee` key whose value is null or an empty list is left out of the match. A `title` key in that state fails the load instead.
+| `tracker.kind` | Number | Name | Priority order |
+| --- | --- | --- | --- |
+| `jira` | The priority's ID | The priority's name | The order Jira lists its priorities in, most urgent first |
+| `linear` | `1` to `4` | `Urgent`, `High`, `Medium`, `Low` for `1` to `4` | Urgent first |
+| `file` | The number in the file | None | Lower number first |
+| `github` | None | The option chosen in the [`Priority` issue field](/reference/adapter-github/#priority-field) | The option order in the field's definition |
+| `gitlab`, `gitea` | None | None | None |
+
+On Jira, write names. A site can add and reorder priorities, so an ID doesn't say how urgent a priority is. On GitLab and Gitea, match a priority label with `labels`.
 
 #### Title phrases
 
@@ -897,6 +922,71 @@ A rule's block cannot write `kind`, `command`, `turn_timeout_ms`, `read_timeout_
 
 A block must be a mapping. An empty block is written `{}`; a bare `claude-code:` key with no value fails the load.
 
+### Candidate order
+
+`dispatch.candidate_order` is one list that sets the order in which waiting issues start. It selects no agent, template, or settings; rules do that.
+
+```yaml
+dispatch:
+  candidate_order:
+    - rule: incident              # issues that meet the conditions of this rule
+    - priority: [Urgent, High]    # the tracker's own names
+    - state: Ready to Deploy
+    - rest                        # every issue no other entry takes
+    - labels: ["priority/low", "chore/*"]
+  rules:
+    - name: incident
+      match:
+        labels: ["incident"]
+      template: ./prompts/incident.md
+```
+
+An entry is the word `rest`, or a map of the conditions below. An issue belongs to the first entry it meets. One that meets none belongs to `rest`, which is last when you don't write it. An entry after `rest` therefore starts after everything else.
+
+| Condition | Compared with | Patterns | Letter case |
+| --- | --- | --- | --- |
+| `labels` | The issue's labels | Glob, as in `match` | Ignored |
+| `state` | The issue's state as Sortie reads it | None | Ignored |
+| `priority` | The tracker's priority name or number; see [priority conditions](#priority-conditions) | None | Ignored |
+| `rule` | The `match` block or the stage label of the named rule | None | Exact, as in `next` |
+
+The conditions of one entry must all hold. The values within one condition are alternatives, and a single value can stand without a list.
+
+A `rule` condition borrows the rule's conditions and doesn't ask which rule runs the issue, so an issue that an earlier rule routes keeps its place. A rule with neither `stage` nor `match` takes every issue.
+
+Within an entry, issues start in the tracker's [priority order](#priority-conditions), those without a priority last, then by creation time, oldest first, then by identifier. Without `candidate_order`, every waiting issue is ordered this way.
+
+The list orders waiting issues only. It stops no running session, and it doesn't order retries and continuations, which [keep their slot or wait for one ahead of the list](/reference/state-machine/#slots-kept-for-retries). An issue between two stages, or released from a park, waits again and takes its place in the list. A reload applies at the next poll.
+
+The `issue dispatched` record and every `dry-run: candidate` record carry `order_entry` when the workflow sets the list, and `priority_name` when the issue has one. `order_entry` is the entry's index, counted from `0`, and its conditions, such as `[1] priority: Urgent, High`. A written `rest` reads like any entry, such as `[3] rest`, and an issue no entry takes reads `rest` when the list has none.
+
+#### Candidate order errors
+
+These fail the load like a [rule error](#validation). Each reads `config: <field>: <message>`.
+
+| Field | Message | Cause |
+|---|---|---|
+| `dispatch.candidate_order` | `expected a non-empty list` | The value is not a list, or the list is empty. |
+| `dispatch.candidate_order[<i>]` | `expected labels, state, priority or rule, or the word rest` | The entry is an empty map, or neither a map nor `rest`. |
+| `dispatch.candidate_order[<i>].<key>` | `unknown condition; expected labels, state, priority or rule` | A misspelled or unsupported condition. |
+| `dispatch.candidate_order[<i>].<condition>` | `needs at least one name` | The condition is null or an empty list. |
+| `dispatch.candidate_order[<i>].<condition>[<j>]` | `a name needs a character other than white space` | A blank name. A single value has index `0`. |
+| `dispatch.candidate_order[<i>].labels[<j>]` | `invalid glob pattern: <cause>` | A malformed label pattern. |
+| `dispatch.candidate_order[<i>].rule[<j>]` | `"<name>" names no dispatch rule` | No rule has that `name`. |
+| `dispatch.candidate_order[<i>]` | `no issue reaches this entry, because entry <k> takes them all` | An earlier entry covers this one, a second `rest` included. Sortie compares the values as written and doesn't detect that one pattern covers another. |
+
+#### Candidate order warnings
+
+Sortie warns about a value that can't match, without refusing the workflow. [`sortie validate`](/reference/cli/#validate) reports the offline ones, and the running service doesn't log them:
+
+- `dispatch.candidate_order.inactive_state`: a `state` is not in `tracker.active_states`.
+- `dispatch.condition.never_matches`: the tracker kind can't meet a `priority` condition here, or a `priority` or `issue_type` condition of a rule's `match`.
+
+The running service checks written names against the tracker and logs each miss once, and again after the written names change:
+
+- GitHub, GitLab, and Gitea log `candidate order label missing from tracker labels` with the `label`. Patterns are not checked.
+- GitHub and Linear log `priority name missing from tracker priorities` with the `priority`, for names written in rules and in the list. GitHub compares with the options of the field as it last read them, so the check waits for a first read.
+
 ### Validation
 
 Errors fail the load, so `sortie validate` exits non-zero and Sortie does not start. A reload with an error keeps the last good configuration, and the failure appears in `health.workflow` of [`GET /api/v1/state`](/reference/http-api/#get-apiv1state-system-state).
@@ -908,7 +998,8 @@ Errors fail the load, so `sortie validate` exits non-zero and Sortie does not st
 - A `rule.agent` or `default.agent` names an unregistered adapter kind.
 - A `match` key is not one of `labels`, `issue_type`, `priority`, `identifier`, `assignee`, or `title`.
 - A `labels` or `identifier` glob is malformed.
-- A `priority` predicate carries no operator or more than one.
+- A `priority` value is not a name, a list of names, or an operator map (`expected a priority name, a list of names, or one of eq, in, lt, lte, gt, gte`), holds a blank name or an empty list, or is a map with no operator or more than one.
+- A `dispatch.candidate_order` fault from the [candidate order errors](#candidate-order-errors).
 - A `title` value is null, empty, an empty list, or contains an empty or blank phrase, or a phrase that YAML read as a list, mapping, number, or date. The check is reported under `config.dispatch.rules[<i>].match.title`, with `[<j>]` appended for a list element.
 - A rule's settings block names a kind other than the one the rule runs. The message reads `settings block for agent kind "<block>", but this rule runs agent kind "<kind>"`, followed by `, taken from dispatch.default.agent` or `, taken from agent.kind` when the rule has no `agent` of its own. A block left behind after a rule's `agent`, `dispatch.default.agent`, or `agent.kind` changed draws it too.
 - A rule's settings block is not a mapping, or writes one of the keys listed above that Sortie derives from `agent`.
@@ -2253,7 +2344,8 @@ Normalized issue object. All fields are present regardless of the underlying tra
 | `.issue.title`       | string          | Issue summary.                                                                     |
 | `.issue.description` | string          | Full description body. Empty string when absent.                                   |
 | `.issue.state`       | string          | Current tracker state name.                                                        |
-| `.issue.priority`    | integer or nil  | Numeric priority (lower = higher). `nil` when the tracker does not provide it.     |
+| `.issue.priority`    | integer or nil  | The tracker's own priority number, such as the Linear level or the Jira priority ID. It does not order dispatch. `nil` when the tracker gives none.     |
+| `.issue.priority_name` | string        | The tracker's own name for the priority, such as `High`. Empty string when it gives none. See [priority conditions](#priority-conditions). |
 | `.issue.url`         | string          | Web URL to the issue. Empty string when absent.                                    |
 | `.issue.labels`      | list of strings | Labels, normalized to lowercase. Non-nil empty list when none.                     |
 | `.issue.assignee`    | string          | Assignee identity. Empty string when absent.                                       |
@@ -2578,6 +2670,7 @@ Sortie watches `WORKFLOW.md` for filesystem changes and re-applies configuration
 | `agent.stop_grace_ms`                  | Future worker attempts for the per-session stop bound, which each attempt freezes when it starts. The shutdown worker-drain ceiling reads the active value instead, so a reloaded value bounds the next shutdown without waiting for a new attempt. |
 | `worker.ssh_hosts`, `worker.max_concurrent_agents_per_host`, `worker.ssh_strict_host_key_checking`, `worker.ssh_pass_env`, `worker.ssh_disallow_pass_env` | Dynamic. Future dispatches use the reloaded value; in-flight sessions are unaffected. |
 | Prompt template                        | Future worker attempts.                |
+| `dispatch.candidate_order`            | Next poll tick. |
 | `dispatch.rules`, `dispatch.default`   | Future claims. In-flight issues keep the agent and template frozen at first dispatch. A waiting retry keeps its recorded selection unless the configuration no longer reaches its kind or holds its template; see [Freeze and reload](#freeze-and-reload). A rule's settings block applies from the next attempt, like the top-level block of its kind. A rule's `next` and its target's `stage` are read when the worker exits; see [Stage chains](#stage-chains). |
 | `dispatch.max_consecutive_hops`       | The next worker exit that reaches a hop decision. |
 | Per-rule `dispatch` template files     | Read on WORKFLOW.md load and reload; a standalone edit applies on the next WORKFLOW.md change or dispatch. |

@@ -157,7 +157,7 @@ You should see output similar to:
 
 ```
 level=INFO msg="sortie dry-run starting" version=1.x.x workflow_path=/home/you/sortie-jira/WORKFLOW.md
-level=INFO msg="dry-run: candidate" issue_id=12345 issue_identifier=PROJ-42 title="Test Sortie integration" state="To Do" would_dispatch=true global_slots_available=10 state_slots_available=10 priority=3
+level=INFO msg="dry-run: candidate" issue_id=12345 issue_identifier=PROJ-42 title="Test Sortie integration" state="To Do" would_dispatch=true global_slots_available=10 state_slots_available=10 priority=3 priority_name=Medium
 level=INFO msg="dry-run: complete" candidates_fetched=1 would_dispatch=1 ineligible=0 max_concurrent_agents=10
 ```
 

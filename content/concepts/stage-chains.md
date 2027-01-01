@@ -29,7 +29,7 @@ A [dispatch rule](/guides/configure-dispatch-rules/) already decides which agent
 
 That is a chain. It can have two rules or ten, linked one to the next through `next`. The last rule has no `next` and ends the way every rule ended before chains existed, on `tracker.handoff_state`. The first rule does not need a stage label of its own; it can match an ordinary label such as `feature`, so the person who files the issue labels it once and the chain does the rest.
 
-When a run of `specify` succeeds, Sortie makes a **hop**: it adds `stage-implement` to the issue, removes the other stage labels, and releases its claim on the issue. It writes no tracker state, so the issue stays in the active state it was in. On the next poll tick, the issue carries `stage-implement`, and the `implement` rule picks it up on a new claim, with its own agent, its own template, and its own model.
+When a run of `specify` succeeds, Sortie makes a **hop**: it adds `stage-implement` to the issue, removes the other stage labels, and releases its claim on the issue. It writes no tracker state, so the issue stays in the active state it was in. On the next poll tick, the issue carries `stage-implement`, and the `implement` rule picks it up on a new claim, with its own agent, its own template, and its own model. Until then it waits like any other issue, so when slots are scarce its place in the [dispatch order](/reference/state-machine/#dispatch-order) decides how soon that is.
 
 Think of the stage label as a routing slip clipped to the issue. Each station reads the slip, does its work, and writes the next station's name on it. The stations never talk to each other directly, and the slip is visible to anyone who looks at the issue.
 

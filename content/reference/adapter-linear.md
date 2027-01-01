@@ -139,6 +139,7 @@ The adapter normalizes Linear GraphQL responses to [issue object](/reference/wor
 | `.issue.title` | `issue.title` | String, as-is. |
 | `.issue.description` | `issue.description` | Markdown. Null maps to empty string. |
 | `.issue.priority` | `issue.priority` | `0` (No priority) maps to `nil`. `1` (Urgent), `2` (High), `3` (Medium), `4` (Low) map to a non-nil integer. |
+| `.issue.priority_name` | `issue.priority` | `Urgent`, `High`, `Medium`, or `Low` for levels `1` to `4`. Empty string otherwise. |
 | `.issue.state` | `issue.state.name` | String with original casing preserved. |
 | `.issue.branch_name` | `issue.branchName` | Opaque string, as-is. The prefix is workspace-configurable; it is never parsed. |
 | `.issue.url` | `issue.url` | String, as-is. Provided directly, not constructed. |
@@ -151,7 +152,7 @@ The adapter normalizes Linear GraphQL responses to [issue object](/reference/wor
 | `.issue.created_at` | `issue.createdAt` | ISO-8601 timestamp string, as-is. |
 | `.issue.updated_at` | `issue.updatedAt` | ISO-8601 timestamp string, as-is. |
 
-Candidates are sorted client-side by normalized priority ascending, then by creation time ascending. Issues with no priority sort last. The server sort hint is not trusted.
+The adapter returns candidates in the order Linear serves them, and Sortie puts them in [dispatch order](/reference/state-machine/#dispatch-order), where a lower priority level comes first and issues with no priority come last. The `search_issues` agent operation returns the served order.
 
 The nested `labels` connection returns the first 25 labels. For an issue that carries more, the adapter reads the rest with a separate paginated query, so `.issue.labels` holds every label of the issue on candidate polls, state queries, and single-issue reads.
 

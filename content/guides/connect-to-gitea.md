@@ -116,7 +116,7 @@ tracker:
 
 Names match case-insensitively, so `In-Progress` and `in-progress` behave identically. Sortie lowercases the configured names at startup.
 
-To hand an issue to Sortie, add one of the `active_states` labels to it. Create those labels in the repository (or the owning organization) first, because you apply them yourself. At the first poll, Sortie logs a warning, `configured active label missing from tracker labels`, for each `active_states` label that neither has. A token without `read:organization` also draws the warning `organization labels not readable, checking active labels against repository labels only` in that case; see the [Gitea adapter reference](/reference/adapter-gitea/#state-lists) for when it appears.
+To hand an issue to Sortie, add one of the `active_states` labels to it. Create those labels in the repository (or the owning organization) first, because you apply them yourself. At the first poll, Sortie logs a warning, `configured active label missing from tracker labels`, for each `active_states` label that neither has. A token without `read:organization` also draws the warning `organization labels not readable, checking configured labels against repository labels only` in that case; see the [Gitea adapter reference](/reference/adapter-gitea/#state-lists) for when it appears.
 
 You do not have to pre-create the other state labels. When Sortie transitions an issue into a state whose label does not yet exist in the repository, it creates the label on demand with a neutral gray color and then applies it, so expect your configured state labels to appear in the repository the first time issues move through them.
 

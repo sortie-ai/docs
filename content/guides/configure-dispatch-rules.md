@@ -70,7 +70,7 @@ You are a coding assistant. Resolve {{ .issue.identifier }}: {{ .issue.title }}.
 
 An issue labeled `bug` matches the first rule and runs Claude Code with `./prompts/bug.md`. An issue labeled `docs` matches the second rule and runs Codex with `./prompts/docs.md`. An issue with neither label falls through to `dispatch.default`.
 
-Label matching uses glob syntax and runs against the adapter-normalized lowercase label set. The pattern `bug/*` matches `bug/regression` and `bug/crash`. Write label patterns in lowercase.
+Label matching uses glob syntax and runs against the adapter-normalized lowercase label set. The pattern `bug/*` matches `bug/regression` and `bug/crash`. Letter case in a pattern is ignored, so `Bug` and `bug` do the same.
 
 ## Create the per-rule template files
 
@@ -321,18 +321,19 @@ Each key matches in its own way:
 
 - `labels` and `identifier` use glob patterns (`*`, `?`, `[set]`).
 - `issue_type` and `assignee` use case-insensitive equality. A glob like `Bug*` does not expand here.
-- `priority` takes a predicate object with exactly one operator: `eq`, `in`, `lt`, `lte`, `gt`, or `gte`.
+- `priority` takes the tracker's own names, such as `[Urgent, High]`, or a predicate with exactly one operator (`eq`, `in`, `lt`, `lte`, `gt`, or `gte`) on the tracker's priority number.
 
-Priority is an integer where lower numbers are more urgent: priority 1 outranks priority 5. The predicate `{ lte: 2 }` matches the most urgent issues. An issue with no priority value never matches a priority predicate.
+On Linear and with the file tracker, lower numbers are more urgent, so `{ lte: 2 }` matches the two highest levels. On Jira the number is the priority's ID, so write names instead. An issue without the name or number a rule compares never matches it. Which trackers give which is in [priority conditions](/reference/workflow-config/#priority-conditions).
 
 ### Match keys depend on the tracker
 
 Not every tracker supplies every field. Match on keys your tracker populates:
 
-- **GitHub** supplies `labels`, `issue_type` (when the issue has a GitHub issue type set), `assignee`, and `identifier` (the issue number). GitHub issues have no priority, so a `priority` predicate never matches a GitHub issue.
-- **Jira** supplies all five: `labels`, `issue_type`, `priority`, `assignee`, and `identifier` (the issue key, for example `ACME-123`).
+- **GitHub** supplies `labels`, `issue_type` (when the issue has a GitHub issue type set), `assignee`, `identifier` (the issue number), and a priority name from the [`Priority` issue field](/reference/adapter-github/#priority-field). It has no priority number, so write names.
+- **Jira** supplies `labels`, `issue_type`, `priority` by name or ID, `assignee`, and `identifier` (the issue key, for example `ACME-123`).
+- **Linear** has no issue type. **GitLab** and **Gitea** have no priority, so match a priority label with `labels`. Gitea has no issue type either.
 
-Every tracker supplies a title, so `title` works everywhere. If a rule never fires, confirm the tracker actually provides the field it matches on.
+Every tracker supplies a title, so `title` works everywhere. If a rule never fires, run `sortie validate`, which warns about a `priority` or `issue_type` condition your tracker can never meet.
 
 ## Set the fallback for unmatched issues
 
@@ -559,7 +560,7 @@ Check the configuration offline before starting the orchestrator:
 sortie validate WORKFLOW.md
 ```
 
-`validate` parses the dispatch block and reports rule errors: an unknown agent kind, a missing or unreadable template file, a duplicate rule name, a non-final catch-all, an unknown match key, a malformed glob, a priority predicate without exactly one operator, or a `title` with no phrase or an unquoted phrase.
+`validate` parses the dispatch block and reports rule errors: an unknown agent kind, a missing or unreadable template file, a duplicate rule name, a non-final catch-all, an unknown match key, a malformed glob, a `priority` that is neither a name nor a predicate with exactly one operator, or a `title` with no phrase or an unquoted phrase.
 
 It also reports a settings block that names a kind the rule does not run, one that sets `command` or a timeout, and one on a rule with no `name`. It reports a registered agent kind that a rule routes to but that carries no settings block of its own, neither at the top level nor in every rule that selects it.
 
@@ -571,11 +572,11 @@ Then run one poll cycle without spawning agents:
 sortie --dry-run WORKFLOW.md
 ```
 
-`--dry-run` fetches candidate issues and reports which of them would dispatch under your slot limits and blockers. It does not evaluate your rules, so it cannot show which rule an issue would match. To confirm the routing, start Sortie against a test project and read the dispatch record of the first issue each rule should catch; it names the rule, the agent kind, and the model and effort. See [Confirm the routing](#confirm-the-routing), and the [CLI reference](/reference/cli/) for both subcommands.
+`--dry-run` fetches candidate issues and reports which of them would dispatch under your slot limits and blockers. It does not report which rule an issue would match. To confirm the routing, start Sortie against a test project and read the dispatch record of the first issue each rule should catch; it names the rule, the agent kind, and the model and effort. See [Confirm the routing](#confirm-the-routing), and the [CLI reference](/reference/cli/) for both subcommands.
 
 ## Troubleshooting
 
-**A rule never matches.** Confirm the tracker supplies the field. A `priority` predicate never matches a GitHub issue, because GitHub issues carry no priority. Confirm label spelling and case: labels are normalized to lowercase, so match patterns must be lowercase. Confirm `issue_type` and `assignee` values are exact, since those keys do not glob.
+**A rule never matches.** Confirm the tracker supplies the field; `sortie validate` warns with `dispatch.condition.never_matches` when it can't. A priority name must be the tracker's own, so a Jira site that renamed `High` needs the new name. Confirm label spelling; letter case does not matter. Confirm `issue_type` and `assignee` values are exact, since those keys do not glob.
 
 **Validation reports "unreachable rules".** A catch-all rule (one with no `match` block) sits before other rules. Move it to the end of the list, or replace it with a `dispatch.default` block.
 
@@ -614,16 +615,17 @@ sortie --dry-run WORKFLOW.md
 
 The `dispatch` block accepts a `rules` list, a `default` fallback for when nothing matches, and `max_consecutive_hops`, the ceiling on hops in a row. A rule with a `stage` label is selected by that label before any other rule; the rest are evaluated first-match-wins in YAML order. A rule's `next` names the staged rule an issue moves to after a successful run.
 
-Each rule pairs a `match` predicate (keys: `labels`, `issue_type`, `priority`, `identifier`, `assignee`, `title`), or a `stage` label, with the `agent` and `template` to use, falling through to `default` and then to the top-level `agent.kind` when a rule leaves them unset, and may carry a settings block for its agent kind that is laid over the kind's top-level block. The `priority` predicate takes exactly one numeric operator (`eq`, `in`, `lt`, `lte`, `gt`, `gte`).
+Each rule pairs a `match` predicate (keys: `labels`, `issue_type`, `priority`, `identifier`, `assignee`, `title`), or a `stage` label, with the `agent` and `template` to use, falling through to `default` and then to the top-level `agent.kind` when a rule leaves them unset, and may carry a settings block for its agent kind that is laid over the kind's top-level block. `priority` takes names or one numeric operator (`eq`, `in`, `lt`, `lte`, `gt`, `gte`).
 
 For the complete field-by-field table, including every match key's matching rule, the overlay rules for a settings block, and every accepted operator, see the [`dispatch` section of the workflow config reference](/reference/workflow-config/#dispatch).
 
 ## Related guides
 
+- [Choose which issues start first](/guides/choose-which-issues-start-first/): order the waiting issues, reusing a rule's conditions if you like
 - [Stage chains](/concepts/stage-chains/): why a pipeline of agent steps runs as a chain of rules, and when one rule is enough
 - [Check issue readiness](/guides/check-issue-readiness/): a first stage that parks vague issues before the main stage runs
 - [Write a prompt template](/guides/write-prompt-template/): template syntax and variables for per-rule files
-- [Connect to Jira](/guides/connect-to-jira/): Jira adapter setup, which supplies priority and issue type
+- [Connect to Jira](/guides/connect-to-jira/): Jira adapter setup, which supplies priority and issue type names
 - [Connect to GitHub](/guides/connect-to-github/): GitHub adapter setup, label-based state mapping
 - [Configure review feedback](/guides/configure-review-feedback/): reaction continuations reuse the frozen rule selection
 - [Control agent costs](/guides/control-costs/): model and effort as cost levers

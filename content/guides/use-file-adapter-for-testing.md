@@ -150,7 +150,7 @@ Scenarios worth testing:
 
 - **Nil parent guard.** Add `"parent": null` and confirm your template handles it.
 - **Empty description.** Set `"description": ""` and verify the `{{ if }}` block skips it.
-- **Priority sorting.** Add issues with `"priority": 1`, `"priority": 3`, and `"priority": null` to confirm dispatch order.
+- **Priority sorting.** Add issues with `"priority": 1`, `"priority": 3`, and `"priority": null` and confirm they start in that order. To try your own [start order](/guides/choose-which-issues-start-first/), add `dispatch.candidate_order` and run `sortie --dry-run`.
 - **Blocker rendering.** Give `blocked_by` several entries with the state `Done`, so that the issue is dispatched and the template loop runs over them.
 - **Tracker comments.** Add a `tracker_comment` entry that lists `session.started` under `notifications` and check the logs for "dispatch comment posted" messages. The file adapter keeps the comments Sortie posts in memory for the duration of the process and never writes them to `issues.json`. They follow the comments of the file in every read, and the feed never hands them to the agent.
 - **A comment that arrives mid-run.** Add a comment to an issue's `comments` while its agent is between turns. The next turn logs `issue comments delivered` with the new comment. An edit to the text of a comment that has an `id` is delivered again, marked as replacing the earlier text. An edit to a comment without an `id` gives it a new identity, so it arrives as a new comment.

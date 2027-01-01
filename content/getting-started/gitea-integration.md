@@ -237,7 +237,7 @@ level=INFO msg="sortie started"
 level=INFO msg="http server listening" addr=127.0.0.1:7678 transport=http
 No administrator exists. Create one with this link. It works once, and the next start replaces it.
 http://127.0.0.1:7678/ui/setup#<setup-token>
-level=WARN msg="organization labels not readable, checking active labels against repository labels only" owner=sortie error="..."
+level=WARN msg="organization labels not readable, checking configured labels against repository labels only" owner=sortie error="..."
 level=WARN msg="configured active label missing from tracker labels" label=in-progress
 level=INFO msg="issue dispatched" issue_id=1 issue_identifier=1 agent_kind=mock ...
 level=INFO msg="issue dispatched" issue_id=2 issue_identifier=2 agent_kind=mock ...
