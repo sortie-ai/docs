@@ -150,6 +150,7 @@ Auto-merge merges only when all of these hold at the same time. While any one is
 - **Mergeable.** The normalized mergeability state is `clean` or `unstable` (no conflicts). Only GitHub ever reports `unstable`, so on Gitea and GitLab this precondition is effectively `clean`. See [normalized mergeability states](/reference/reactions/#normalized-mergeability-states).
 - **Review.** The review decision is `APPROVED`, or reviews are not required (`NOT_REQUIRED`).
 - **CI.** The CI conclusion is `success` when `require_ci` is `true`. CI is ignored when `require_ci` is `false`.
+- **No run can still push.** With `tracker.handoff_state` set, Sortie waits for a run working on the issue to end, unless it is a read-only review, so the run's latest commits are not left out of the merge.
 
 ### Require a human approval with branch protection
 
@@ -329,6 +330,8 @@ The check runs on the next poll tick, not inside the request, and it follows eve
 ## Reactions run during handoff
 
 Reactions are useful precisely because they fire while the issue waits for a human. After a successful first run, Sortie transitions the issue to your `handoff_state` (for example, `review`) and releases the worker. Reaction continuations dispatch even while the issue sits in `handoff_state`.
+
+With the [handoff hold](/guides/wait-for-ci-before-review/) on, that move waits for the pull request's checks. Review, bot review, merge conflict, auto-merge, and label commands work during the wait, and `merge_completion` starts after the handoff.
 
 This differs from fresh-work retries (stall recovery and transient agent errors), which dispatch only when the issue is in an `active_state`. When the issue reaches a terminal state, Sortie drops its reactions. When a person moves it to another non-terminal state, the fix reactions (CI, review, bot review, and merge conflict) wait. See the [state machine reference](/reference/state-machine/) for the claim and retry model, and the [reactions reference](/reference/reactions/#state-eligibility) for the eligibility rule.
 

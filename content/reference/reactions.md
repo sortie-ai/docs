@@ -8,7 +8,7 @@ url: /reference/reactions/
 ---
 Reactions are feedback loops that respond to events on a Sortie-created pull request after the initial agent run hands off. Each reaction kind watches one external signal (failing CI, requested review changes, automated review-bot comments, a merge conflict against the PR's base branch, a mergeable approved PR, or a merged pull request) and responds in one of three ways: it dispatches a continuation turn so the agent can respond, or, for auto-merge, performs the merge directly, or, for merge-completion, transitions the linked tracker issue.
 
-Reactions are opt-in: a kind is inactive until its `provider` is set, and omitting the `reactions` block disables all of them.
+Reactions are opt-in: a kind is inactive until its `provider` is set, and omitting the `reactions` block disables all of them. `ci_failure` can also [hold the handoff](#handoff-hold) until the pull request's checks finish.
 
 ---
 
@@ -60,6 +60,8 @@ flowchart TD
 
 ### Fix runs and the watch
 
+With `tracker.handoff_state` set, a fix reaction queues no fix, runs no [triage command](#triage-command), uses no try, and begins no escalation while a run of the issue is active. It waits with the `wait` value `retry_slot`, and after the run ends it decides from what the forge shows then.
+
 When a fix reaction queues a fix run, it normally stops checking the pull request until that run and any retry of it end. Meanwhile it has no row in `pending_reactions`. If another run of the issue ends while the fix is still queued, that run can add a row, which starts nothing and is removed when the fix starts.
 
 The watch comes back in either case:
@@ -82,17 +84,19 @@ Sortie waits at least one minute after the latest run of the issue ended, so tha
 
 Queuing a fix uses one try. The try comes back when the fix never starts, and when its run stops `blocked`. A passing check restarts the `ci_failure` count, and a check that finds no conflict restarts the `merge_conflicts` count. A check that turns red, green, and red again on one commit can therefore start new fixes each round. Across such rounds, only the per-issue ceilings `agent.max_sessions`, `agent.max_tokens`, and `agent.max_cost_usd` bound the total, and all of them are off by default.
 
-A restart resets the try counts, except those stored with a [standing escalation](#standing-escalations), but keeps the record of what each fix run was given. An unchanged head or comment set therefore starts no run after a restart, unless a [park](#held-fix-reactions) removed that record.
+A restart resets the try counts, except those stored with a [standing escalation](#standing-escalations) or a [handoff hold](#handoff-hold), but keeps the record of what each fix run was given. A restart also ends every fix run in flight, and Sortie treats each fix given before it as ended. So an interrupted fix starts again, and a problem that is still there gets [another fix](#another-fix-for-the-same-problem) under the rules above. A head that a [`handled`](#result-document) triage answer closed starts nothing, and neither does the commit of a handoff that ended as [`moved`](#how-a-handoff-hold-ends).
 
 ### Retry budgets
 
-The attempt counter is tracked per issue and per kind. It is cleared when the issue reaches a terminal tracker state, and it is held in memory, so a restart clears it. The exception is the counter of a kind with a standing escalation: Sortie stores it with the escalation and restores it at startup. A person returning the issue to work ends that escalation and clears the counter; see [how a standing escalation ends](#how-a-standing-escalation-ends). Dropping an entry at the end of its watch window also clears it, except for a spent `review_comments` or `bot_review` budget (see below). Dropping a watch that was [held too long](#held-fix-reactions) does the same. `auto_merge` clears it too when it finds its pull request already merged (see [`reactions.auto_merge`](#reactionsauto_merge)). `ci_failure` also clears it, while the entry keeps watching, when CI returns to `passing`.
+The attempt counter is tracked per issue and per kind. It is cleared when the issue reaches a terminal tracker state, and it is held in memory, so a restart clears it. Sortie stores two counters and restores them at startup, that of a kind with a standing escalation and the `ci_failure` counter of an issue under a [handoff hold](#handoff-hold). A person returning the issue to work ends that escalation and clears the counter; see [how a standing escalation ends](#how-a-standing-escalation-ends). Dropping an entry at the end of its watch window also clears it, except for a spent `review_comments` or `bot_review` budget (see below). Dropping a watch that was [held too long](#held-fix-reactions) does the same. `auto_merge` clears it too when it finds its pull request already merged (see [`reactions.auto_merge`](#reactionsauto_merge)). `ci_failure` also clears it, while the entry keeps watching, when CI returns to `passing`.
 
 The budget field differs by kind: `ci_failure` and `auto_merge` use `max_retries` (default `2`), `review_comments` uses `max_continuation_turns` (default `3`) as its hard cap, and `bot_review` uses `max_continuation_turns` (default `5`) as its hard cap. `merge_conflicts` uses `max_retries` (default `1`), the lowest of the kinds, and its counter is episodic, resetting when the conflict clears.
 
 A budget of `0` escalates `ci_failure` and `merge_conflicts` on the first actionable signal with no fix attempt. `auto_merge` is the exception: its escalation check requires `max_retries` greater than zero, so a budget of `0` turns count-based escalation off entirely instead of making it immediate.
 
 Polling is bounded, for every kind, by `watch_window_ms`, a shared and configurable field: once it elapses, the orchestrator drops the entry and logs a warning instead of escalating, so the reaction goes silent with no tracker-visible signal. The window never drops an entry that holds a [standing escalation](#standing-escalations), and never drops a `review_comments` entry whose pull request is [waiting on a required approval](#waiting-on-a-required-approval). `review_comments`, `bot_review`, `merge_conflicts`, and `auto_merge` default to thirty minutes. For `auto_merge` the window is measured from the entry's creation. For the other three it is measured from the entry's latest watch restart, or from its creation when it has had none. A wait for the issue's retry slot restarts the watch from the time of that wait, and so does the [return of a watch](#fix-runs-and-the-watch) after a dropped fix. A [hold](#held-fix-reactions) restarts it from the next check the hold schedules.
+
+The window does not apply to `ci_failure` while its issue is under a [handoff hold](#handoff-hold), which `hold_timeout_ms` bounds instead.
 
 `ci_failure` defaults instead to twenty-four hours, measured from the last recorded head change, or from the entry's creation while it has recorded none. It is measured from the return of the watch after a dropped fix, or from the next check a hold scheduled, when that is later. A wait for the retry slot does not restart it. Every kind's value must be non-negative and must not exceed `9223372036854` (about 292 years); `0` removes the bound entirely, and where the bound does apply, the entry drops with the same silent warning and no escalation. A pending reaction's `watch_ends_at` in the [HTTP API](/reference/http-api/#field-notes) reports when its window ends.
 
@@ -188,11 +192,11 @@ A fix reaction starts no fix run while the issue is on hold. The reaction stays 
 | ------ | ------------------- | ------------------ |
 | `parked` | The issue is [parked](/reference/state-machine/#candidate-eligibility), for any reason. | The park is released, for example when a person removes the parking label or moves the issue. |
 | `budget` | The issue is not parked and `agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd` holds it. | The ceiling is raised or removed. Failing checks need [extra room under `agent.max_sessions`](#failing-checks-and-agentmax_sessions). |
-| `issue_state` | The tracker reads the issue in a non-terminal state other than `tracker.handoff_state` (any non-terminal state when that field is unset), and Sortie neither runs, retries, claims, nor parks it. | The issue returns to `tracker.handoff_state`. From an active state it gets an ordinary run once dispatch allows it, and that run's normal exit watches the pull request again. |
+| `issue_state` | The tracker reads the issue in a non-terminal state other than `tracker.handoff_state` (any non-terminal state when that field is unset), and Sortie neither runs, retries, claims, nor parks it, and holds no [handoff](#handoff-hold) of it. | The issue returns to `tracker.handoff_state`. From an active state it gets an ordinary run once dispatch allows it, and that run's normal exit watches the pull request again. |
 
 Under `parked` and `budget`, a check waits only when it finds something to start a run for. Under `issue_state`, the check reads nothing from the forge and comes due again after `polling.interval_ms`. A held check runs no [triage command](#triage-command), starts no fix, and escalates nothing, and it logs `issue on hold, deferring` at debug level. A [standing escalation](#standing-escalations) is judged as it is without a hold.
 
-`auto_merge`, `merge_completion`, and the [label commands](/reference/label-commands/) are not held, so an approved, mergeable pull request of a parked issue can still merge.
+`auto_merge` and `merge_completion` are not held, so an approved, mergeable pull request of a parked issue can still merge. A park does not hold the [label commands](/reference/label-commands/), but a spent budget does. A handoff hold holds no reaction here, and it changes only [how `ci_failure` is judged](#while-a-handoff-is-held).
 
 **When the fix starts.** A held reaction does not start at the release. It starts on the first poll tick at or after its next check, the `next_poll_at` of its row. `ci_failure` checks back off, so that can be five minutes away. The other fix reactions under `parked` or `budget` check again after their `poll_interval_ms`. A [check reaction now request](/reference/http-api/#post-apiv1reactionsidentifierkindcheck-check-a-pending-reaction-now) brings the check forward.
 
@@ -207,7 +211,7 @@ Under `parked` and `budget`, a check waits only when it finds something to start
 
 **Budget holds.** A `budget` wait is an ordinary budget hold. It emits `budget.held` and lists an attention item until the ceiling is raised or removed, the issue leaves both the active states and `tracker.handoff_state`, or, in the handoff state, no fix reaction of the issue is left.
 
-**Restarts.** Pending reactions are held in memory. A restart during a park keeps the park, but brings a fix reaction back only as [startup recovery](/reference/state-machine/#recovery-at-startup) rebuilds any other, for an issue in `tracker.handoff_state` whose latest successful run, and the push recorded for it, fall within the last 30 days.
+**Restarts.** Pending reactions are held in memory. A restart during a park keeps the park, but brings a fix reaction back only as [startup recovery](/reference/state-machine/#recovery-at-startup) rebuilds any other, for an issue in `tracker.handoff_state`, or under a handoff hold, whose latest successful run, and the push recorded for it, fall within the last 30 days.
 
 #### Failing checks and `agent.max_sessions`
 
@@ -237,6 +241,8 @@ Whatever the value, the escalation also emits one event: `escalation.ci_failure`
 | `none` | None. | None, unless a `tracker_comment` entry lists the event. |
 | `comment` (deprecated) | None. | Posted. |
 
+The end of a [handoff hold](#how-a-handoff-hold-ends) that needs a person is an exception to the comment column. While `notifications` has no `tracker_comment` entry, it posts a comment under every posture.
+
 A reaction block that omits `escalation` resolves to `label`, `auto_merge` included, and draws no warning. A comment on the issue, from `escalation: comment` or from a subscription, is posted each time an escalation applies its action, which is once for each [subject](#standing-escalations), while a label is applied idempotently.
 
 The action runs asynchronously with a 30-second timeout. A failed escalation is logged and counted but does not block cleanup. Escalation outcomes are recorded by the per-kind escalation counters, such as `sortie_ci_escalations_total`; see the [Prometheus metrics reference](/reference/prometheus-metrics/).
@@ -253,6 +259,8 @@ Every escalation has a trigger, served as `escalation_trigger`:
 | ------- | ------- | ----- |
 | `budget_exhausted` | The kind used up its tries. | Every kind that escalates |
 | `triage` | The kind's [triage command](#triage-command) answered `escalate`. | `ci_failure`, `review_comments`, `bot_review`, `merge_conflicts` |
+| `handoff_hold` | A [handoff hold](#handoff-hold) ended needing a person for a reason other than the other triggers here. | `ci_failure` |
+| `pull_request_closed` | A handoff hold ended because its pull request was closed without a merge. | `ci_failure` |
 | `refused` | The forge refused the merge call, or the tracker refused the issue move, with an authentication or payload error. | `auto_merge`, `merge_completion` |
 | `missing_merge_commit` | The forge reports the pull request merged but gives no merge commit after the 30-minute grace period. | `merge_completion` |
 
@@ -269,14 +277,14 @@ The subject is what the escalation judged. An escalation applies its action once
 
 An escalation ends when any of these holds, and on no other fact:
 
-- The pull request merges, closes, or no longer exists. For `merge_completion` the pull request has already merged, so only a pull request that no longer exists ends it.
+- The pull request merges, closes, or no longer exists. A `pull_request_closed` escalation does not end when the pull request is read closed, which is the fact it reports. For `merge_completion` the pull request has already merged, so only a pull request that no longer exists ends it.
 - The issue reaches a terminal tracker state.
 - A person answers it by moving the issue out of `tracker.handoff_state`, or by releasing its park so Sortie runs the issue again. This ends the escalation of every kind that stands on the issue, drops the entries and their attempt counters, and lets the next run start the reaction with a fresh budget. Sortie acts on this only when no run, retry, claim, or park of its own holds the issue, and only after a direct read of the issue shows a state that is neither the handoff state nor terminal; a search that trails Sortie's own handoff write ends nothing. An issue the tracker reads with no state ends the escalations at the second reading in a row. Without `tracker.handoff_state` set, no state marks a person's answer.
 - A fact of the kind itself, in the table below.
 
 | Kind | The escalation also ends when |
 | ---- | ----------------------------- |
-| `ci_failure` | A check of the pull request passes, or a new commit lands on it. For a `budget_exhausted` escalation, a reloaded `max_retries` rises above the CI fixes used. |
+| `ci_failure` | A check of the pull request passes, or a new commit lands on it. A `commit_missing` escalation from a handoff hold does not end on a passing check. With `hold_handoff` on, passing means the required checks passed. A deleted issue ends a `pull_request_closed` escalation. For a `budget_exhausted` escalation, a reloaded `max_retries` rises above the CI fixes used. |
 | `review_comments`, `bot_review` | The pull request holds no actionable comment. For a `triage` escalation, the set of comments changes. For a `budget_exhausted` escalation, no comment is left that no run was given (for `bot_review`, on the code), or a restart finds `max_continuation_turns` above the turns used. A comment that arrives while a budget escalation stands joins it. |
 | `merge_conflicts` | A check finds no merge conflict, or a conflict appears on a different head. For a `budget_exhausted` escalation, a restart finds `max_retries` above the rebases used. |
 | `auto_merge` | For a `budget_exhausted` escalation, a restart finds `max_retries` above the merge calls made, or at `0`. |
@@ -458,6 +466,9 @@ Polls CI status for Sortie-created branches and dispatches a continuation turn w
 | ------------------ | ------- | ------------ | ----------------------------------------------------------------- |
 | `max_log_lines`     | integer | `50`         | Maximum number of log lines in the CI failure excerpt injected into the prompt. The `[sortie]` lines described under the excerpt format below are not counted, so the excerpt holds at most this value plus three lines. `0` disables log injection. |
 | `watch_window_ms`   | integer | `86400000`   | Milliseconds the watch keeps following a pull request counted from the last recorded head change, or from a later [watch restart](#retry-budgets) (twenty-four hours by default). Must be non-negative and must not exceed `9223372036854` (about 292 years). `0` removes the bound. A standing escalation is never aged out. |
+| `hold_handoff`      | boolean | `false`      | Holds the handoff until the pull request's checks finish. See [handoff hold](#handoff-hold). |
+| `hold_timeout_ms`   | integer | `7200000`    | How long a handoff is held (two hours by default). See [time limit](#time-limit). |
+| `ignore_checks`     | list of strings | _(empty)_ | Check names that Sortie leaves out, both when it holds a handoff and when it decides whether to start a CI fix. Names match exactly. Auto-merge's CI condition does not use the list. |
 
 **Activation:** active when `provider` names a registered CI status provider and an SCM adapter is also configured. `provider` must match the provider named by every other active SCM reaction; a mismatch fails startup and is reported by `sortie validate` under the `reactions.scm_provider_conflict` check.
 
@@ -465,9 +476,11 @@ The agent or an `after_run` hook must write `pr_number` (positive integer), `own
 
 **Behavior:** the reconcile loop resolves the pull request's current head live on every due tick, through the SCM adapter, and fetches CI status for that head; no ref is captured once and held for later polls. Two check conclusions are failing, `failure` and `timed_out`; a completed check that concludes `cancelled` withholds a passing verdict without asserting a failing one, holding the aggregate at pending rather than passing or failing.
 
+With `hold_handoff` on, only a failed required check turns the status failing, and a canceled optional check counts as finished (see [which checks count](#which-checks-count)).
+
 A `pending` status re-enqueues under capped exponential backoff. A `passing` status clears the attempt counter and ends a standing escalation, and the reaction keeps watching, so a commit pushed to the pull request afterward is still observed. A `failing` status dispatches a continuation turn carrying the failing checks through the `.ci_failure` template variable and increments the attempt counter, while the counter is below `max_retries`. A head that is still red after the fix run ends gets [another fix](#another-fix-for-the-same-problem). At `max_retries` the reaction escalates instead and the counter stays there, so the count the escalation reports is the number of fixes dispatched.
 
-The reaction keeps watching after it escalates and records a [standing escalation](#standing-escalations) on the head. A recheck of a head that stays red dispatches nothing, repeats nothing, keeps the time the escalation began, and records no further `ci_failed` run, which would count against [`agent.max_sessions`](/reference/workflow-config/#agent). A passing check or a new head ends the escalation. The action applies once per head: a later escalation of the same head records a new time and applies no second action.
+The reaction keeps watching after it escalates and records a [standing escalation](#standing-escalations) on the head. A recheck of a head that stays red dispatches nothing, repeats nothing, keeps the time the escalation began, and records no further `ci_failed` run, which would count against [`agent.max_sessions`](/reference/workflow-config/#agent). A passing check or a new head ends the escalation, with the exceptions under [how a standing escalation ends](#how-a-standing-escalation-ends). The action applies once per head: a later escalation of the same head records a new time and applies no second action.
 
 The watch ends on merge, on close without merging, when the pull request is not found on the forge, when the watch window elapses (never while an escalation stands), when a [hold](#held-fix-reactions) outlasts `workspace.retention_days`, or when the tracker issue enters a `tracker.terminal_states` state; the end of a CI fix run, a later normal worker exit for the same issue, or [startup recovery](/guides/resume-sessions-across-restarts/#what-happens-to-handoff-stage-prs) rebuilding the entry from the workspace metadata, begins a fresh watch. See the [`.ci_failure` template variable](/reference/workflow-config/#ci_failure) for its schema.
 
@@ -699,6 +712,7 @@ An auth-class scope failure disables auto-merge for the process lifetime; a tran
 | Mergeability   | The [normalized mergeability state](#normalized-mergeability-states) is `clean` or `unstable`. |
 | Review         | The review decision is `APPROVED`, or reviews are not required (`NOT_REQUIRED`).    |
 | CI             | The CI conclusion is `success` when `require_ci` is `true`; ignored when `false`.   |
+| Agent          | With `tracker.handoff_state` set, no run of the issue that can push is active. A label review run does not count. |
 
 The `unstable` arm of the mergeability precondition is reachable on `github` alone. Neither `gitea` nor `gitlab` ever reports `unstable`, so on those two providers this precondition is effectively `clean`. The arm also does not decide the merge on its own: the CI precondition is evaluated separately from mergeability, so `require_ci: true` can still hold a merge that `unstable` let past. An `unknown` state defers the entry rather than failing it, and on `gitea` that is where a merge conflict lands as well.
 
@@ -794,7 +808,7 @@ Once delivery is marked, a later pass keeps watching without repeating the signa
 
 A merge waits on human review for an unbounded time, so this kind takes the same posture as the label commands and carries no expiry.
 
-The entry is bounded another way: it stops being re-enqueued once the issue leaves the configured handoff state, and it is dropped outright when the issue is already terminal, when the issue is missing from the tracker's state response, or when the pull request is gone from the forge. For an entry with a standing escalation, a missing issue or one outside the handoff state ends the entry only after a direct read of the issue confirms it. One post-merge condition carries a clock of its own: a pull request reported merged with no commit identifier escalates after 30 minutes and keeps watching, as described above.
+The entry is bounded another way: it stops being re-enqueued once the issue leaves the configured handoff state, and it is dropped outright when the issue is already terminal, when the issue is missing from the tracker's state response, or when the pull request is gone from the forge. A missing issue or one outside the handoff state ends the entry only after a direct read of the issue confirms it, because a listing can trail Sortie's own handoff write. Under a [handoff hold](#handoff-hold), this kind starts at the handoff. One post-merge condition carries a clock of its own: a pull request reported merged with no commit identifier escalates after 30 minutes and keeps watching, as described above.
 
 **Failure matrix:** a failed transition is routed to one of four dispositions.
 
@@ -843,6 +857,131 @@ reactions:
 
 ---
 
+## Handoff hold
+
+With `reactions.ci_failure.hold_handoff: true`, Sortie moves an issue to `tracker.handoff_state` after the checks on its pull request finish, not when the agent's run ends. The run ends and frees its agent slot, the issue stays in its current state, and Sortie dispatches no new run of it until the hold ends. A hold survives a restart. [Wait for CI before review](/guides/wait-for-ci-before-review/) shows how to turn it on, and the [field reference](/reference/workflow-config/#reactionsci_failure) lists the settings.
+
+### When a handoff is held
+
+A run holds the handoff when all of these are true:
+
+- The run would otherwise write `tracker.handoff_state`. It ended normally on an active issue, it was not a label command, it did not stop `blocked`, and its [handoff evidence](/reference/state-machine/#handoff-evidence) permits the write.
+- The workspace's `.sortie/scm.json` names the pull request with `pr_number`, `owner`, `repo`, and `branch`.
+- A CI status provider and an SCM adapter are configured, and Sortie is not running with [`--once`](/reference/cli/#--once).
+- The run makes no [stage hop](/reference/state-machine/#stage-hop).
+- The run is not a `no-change-needed` declaration that targets a separate `tracker.no_change_state`.
+
+Otherwise the handoff is written as it is without the setting. A new hold logs `handoff held until the checks finish` and publishes [`handoff.held`](/reference/workflow-config/#event-catalog). A run that could have held and did not, for example because the workspace names no pull request, logs `handoff not held` with a `reason`.
+
+Sortie takes the pushed commit from `sha` in `.sortie/scm.json`, or from the workspace's `HEAD` when `sha` is absent or stale, as after a failed push. A run that pushed nothing leaves the hold waiting on the commit it already expects. A later run of a held issue keeps the hold, even when its file names no pull request.
+
+### While a handoff is held
+
+| Area | Behavior |
+| ---- | -------- |
+| Tracker | No handoff write and no in-progress write. No `handed_off` outcome or handoff metric is recorded. |
+| Dispatch | No new run starts. A queued retry is canceled unless it is a fix or a label command. |
+| Failing checks | A CI fix starts within `max_retries`, without moving the issue. Another person's push does not renew that budget. |
+| Other reactions | `review_comments`, `bot_review`, `merge_conflicts`, `auto_merge`, and the label commands work as usual. `merge_completion` starts after the handoff. |
+| `no-change-needed` | A run that declares it does not move the issue to `tracker.no_change_state`, because the checks have not passed. |
+| Ending without a handoff | A run that stops `blocked` (a label command excepted), an [`agent.max_consecutive_absences`](/reference/workflow-config/#agent) park, or a stage hop ends the hold and writes no handoff. Releasing the park of a held issue also ends it. |
+
+### Which checks count
+
+A hold waits for the checks on the pushed commit, or on a later commit of the pull request.
+
+- The checks the base branch requires decide a pass. When it requires none, or the list cannot be read, every check is required.
+- A check named in `ignore_checks` does not count. Naming a required check there does not make the others required.
+- A canceled optional check counts as finished.
+- A required check that has not reported yet keeps the handoff held.
+- A check that failed or timed out starts a CI fix, required or not, while fixes remain. Only a failed required check ends the hold as [needing a person](#how-a-handoff-hold-ends).
+
+What each forge reports as a check, and what it reports as required, is on the adapter pages for [GitHub](/reference/adapter-github/#checks-for-a-handoff-hold), [GitLab](/reference/adapter-gitlab/#checks-for-a-handoff-hold), and [Gitea](/reference/adapter-gitea/#checks-for-a-handoff-hold).
+
+### Time limit
+
+`hold_timeout_ms` (two hours by default) is wall-clock time, downtime included. It starts with the hold and starts again when a CI fix run pushes a new commit. It does not run out while the issue is [parked](/reference/state-machine/#candidate-eligibility). Sortie reads the checks before it applies the limit, and cancels a queued fix run when the limit runs out.
+
+A required check that waits for a person, such as an approval, holds the issue until the limit unless `ignore_checks` names it. An expired forge token ends a hold with `limit_reached`, not `checks_unreadable`.
+
+### How a handoff hold ends
+
+A hold ends by writing `tracker.handoff_state`. It ends with no write when the issue is terminal or deleted, or when [a person moved it](#a-person-moves-the-issue). The reason is served as [`handoff_checks.reason`](/reference/http-api/#handoff-checks).
+
+| Reason | Needs a person | When |
+| ------ | -------------- | ---- |
+| `passed` | No | Every check finished and none failed. |
+| `no_checks` | No | No check reported on the commit, two minutes or more after Sortie first read it and with nothing running or failed on a second read of the forge where Sortie makes one, or when the limit ran out. |
+| `optional_not_passed` | No | The required checks passed, and an optional check failed with no fix left or stayed unfinished until the limit. |
+| `other_app_failed` | Unless the required checks passed | GitHub, with a token that [cannot read check runs](/reference/adapter-github/#checks-for-a-handoff-hold). The commit's combined state failed and no visible check did. |
+| `other_apps_unreadable` | No | GitHub, with the same kind of token. The visible checks passed, or none is visible, and the other checks cannot be read or a required check is not among them. |
+| `merged` | No | The pull request was merged. |
+| `switched_off` | No | `hold_handoff` was turned off, the CI provider is gone, or Sortie runs with `--once`. Without `tracker.handoff_state`, the hold is dropped and nothing is written. |
+| `moved` | No | A person moved the issue to the handoff state first. Sortie also records it for a run dispatched in another state that left a pull request and found the issue already moved there. |
+| `limit_reached` | Yes | The checks did not pass, or could not be read, within `hold_timeout_ms`. |
+| `fixes_used_up` | Yes | A required check still fails after `max_retries` CI fixes, or on a commit that an earlier fix already answered. |
+| `fix_refused` | Yes | A required check fails, and a session, token, or cost limit allows no further CI fix. |
+| `triage` | Yes | The [triage command](#triage-command) answered `escalate`. |
+| `merge_conflict` | Yes | A merge conflict keeps the checks from starting, two minutes or more after the commit was first read, and no rebase is coming, for example because `merge_conflicts` is not configured or has escalated, or a budget holds the issue. Also when the conflict still stands as the limit runs out with no check reported. |
+| `checks_unreadable` | Yes | The forge refused to report the checks twice in a row. |
+| `commit_missing` | Yes | The pushed commit did not appear on the pull request within two minutes. |
+| `pull_request_closed` | Yes | The pull request was closed without a merge. |
+
+The comment on the issue, and the `handoff_checks` object, carry a sentence for the reason:
+
+| Reason | Sentence |
+| ------ | -------- |
+| `passed` | Every required check passed on commit {commit}. |
+| `no_checks` | No checks reported on commit {commit}. |
+| `optional_not_passed` | The required checks passed on commit {commit}. {checks} did not pass. |
+| `other_app_failed` | A check of another app failed or was canceled on commit {commit}. This token cannot show which one. |
+| `other_apps_unreadable` | The visible checks passed on commit {commit}. This token cannot read the checks of other apps. |
+| `merged` | The pull request was merged. |
+| `switched_off` | The hold was switched off before the checks finished. |
+| `moved` | Someone moved the issue before its checks passed. |
+| `limit_reached` | {checks} did not pass within {limit} on commit {commit}. When the last read failed, "The checks could not be read within {limit}." |
+| `fixes_used_up` | {checks} did not pass on commit {commit} after {count} CI fixes. |
+| `fix_refused` | {checks} did not pass on commit {commit}, and a session, token, or cost limit allows no further CI fix. |
+| `triage` | {checks} did not pass on commit {commit}, and the triage command asked for a person. |
+| `merge_conflict` | A merge conflict keeps the checks from starting on commit {commit}. |
+| `checks_unreadable` | Sortie cannot read the checks of this repository. The token needs {permission}. |
+| `commit_missing` | Commit {commit} did not appear on the pull request. |
+| `pull_request_closed` | The pull request was closed without a merge. |
+
+`{commit}` is the first seven characters of the commit, `{checks}` names the checks behind the reason or reads "The checks", and `{limit}` reads like `2h`. A reason that needs a person adds "The list of required checks could not be read, so every check counts as required." when that happened.
+
+When a reason needs a person, Sortie does the following once for the hold:
+
+- Adds `escalation_label` under `escalation: label`, unless the issue already carries it.
+- Publishes `escalation.ci_failure`.
+- Posts a comment that reads `Handed off without passed checks.` followed by the sentence, while `notifications` has no `tracker_comment` entry, whatever `escalation` says. With such an entry, the entry's `events` decide.
+
+If the tracker refuses the handoff write with an authentication or payload error, Sortie does the same, keeps the hold, and retries the write with backoff. The comment then opens with `The tracker refused to move this issue to <state>.` A failed write of any other kind is retried without a notice.
+
+### A person moves the issue
+
+Sortie reads the issue directly before it writes, and does not undo a move.
+
+| Moved to | Effect |
+| -------- | ------ |
+| The handoff state | The handoff counts as made. No CI fix starts until the pull request's head differs from the run's commit. |
+| Another active state | The hold ends, and the watches wait until the next run. |
+| A state that is neither active nor the handoff state | The hold and the CI watch end. |
+
+After a move to another active or inactive state, and after a person releases the park of a held issue, the issue has all its `max_retries` CI fixes again. A forge that shows the run's commit late can make a red head look new, and one more CI fix then moves the issue out of the handoff state.
+
+### After the handoff
+
+The CI watch continues. While `hold_handoff` is on, a CI fix or escalation needs a failed required check, so a failed optional check starts none. A reason that needed a person leaves a [standing escalation](#standing-escalations). Once the required checks pass, Sortie removes the label the hold added, unless a park or another escalation of the issue uses the same label, or the reason was `commit_missing` and the passing commit is the one the pull request showed then. This removal also happens after `hold_handoff` is turned off.
+
+A CI fix that starts after the handoff moves the issue as it does without the setting. When the fix run moves the issue back into an active state, through [`tracker.in_progress_state`](/reference/workflow-config/#tracker), its exit holds the handoff again.
+
+### One database
+
+The hold is stored in the database of one Sortie. Another Sortie with its own database on the same project sees a held issue in an active state and starts it. A lost database costs one more run for each held issue.
+
+---
+
 ## Validation rules
 
 Rules marked **startup only** are not reachable by `sortie validate`. They are enforced when the orchestrator builds the reaction at startup, so a workflow that breaks one passes validation cleanly and the process exits `1` on the first run.
@@ -859,6 +998,7 @@ Rules marked **startup only** are not reachable by `sortie validate`. They are e
 - `bot_usernames` must be a list of strings for `bot_review`.
 - `poll_interval_ms` must be at least `30000` for `merge_conflicts`. **Startup only.**
 - `strategy` for `auto_merge` must be `merge`, `squash`, or `rebase`.
+- `hold_handoff` must be boolean, `hold_timeout_ms` must be an integer from `1` to `9223372036854`, and `ignore_checks` must be a list of non-blank strings, for `ci_failure` with a `provider`. `hold_handoff: true` also requires `tracker.handoff_state`.
 - `triage` is accepted only under `ci_failure`, `review_comments`, `bot_review`, and `merge_conflicts`. Under any other key of `reactions`, including `auto_merge`, `merge_completion`, and `label_commands`, it is rejected.
 - `triage` must be a map, `triage.script` must be a string that is not blank after trimming, and `triage.timeout_ms` must be an integer between `1` and `600000`.
 - `require_ci` and `delete_branch` for `auto_merge` must be boolean.

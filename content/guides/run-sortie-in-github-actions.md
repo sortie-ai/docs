@@ -147,7 +147,7 @@ A `stopped` outcome fails the step like any other outcome that is not `succeeded
 The action runs Sortie with `--once` and `--once-result`, so the [CLI reference](/reference/cli/#--once) describes how the run polls, waits, and exits. The workflow file needs these settings:
 
 - `tracker.kind: file` with `file.path: $SORTIE_ACTION_TASK_FILE`. Sortie expands the variable in the `file` block, and the action sets the tracker kind to `file` itself.
-- `To Do` in `tracker.active_states`. The work item always starts in that state. Add a `tracker.handoff_state` outside `active_states` and `terminal_states`, as the examples do, so a finished turn ends the run.
+- `To Do` in `tracker.active_states`. The work item always starts in that state. Add a `tracker.handoff_state` outside `active_states` and `terminal_states`, as the examples do, so a finished turn ends the run. A [handoff hold](/guides/wait-for-ci-before-review/) has no effect here, because Sortie holds no handoff under `--once`.
 - A cap on the run: at least one of `agent.max_sessions`, `agent.max_tokens`, and `agent.max_cost_usd`. When all three are `0`, Sortie keeps starting sessions until the item leaves the active states and logs a warning at startup. The [control costs guide](/guides/control-costs/) covers the limits.
 
 The work item has the `id` and `identifier` `gha-<run_id>-<run_attempt>`, so a re-run of a job gets a new identifier. The recipes use it to name the branch. Prompt templates read the title as `.issue.title`, the task text as `.issue.description`, and the labels as `.issue.labels`. Dispatch rules match on the same labels and title.

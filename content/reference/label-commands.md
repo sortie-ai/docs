@@ -49,6 +49,8 @@ Label commands are configured in a single `reactions.label_commands` block in `W
 
 **No escalation machinery.** The block carries no `max_retries`, `escalation`, or `escalation_label`, and detection has no retry budget. A human is in the loop; when nothing visibly happens, the operator re-applies the label.
 
+**Spent budget.** While the issue's `agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd` is used up, the command waits with the `wait` value `budget`. The label stays on the pull request, and the run starts after you raise the limit. A park does not hold a label command.
+
 **Validation.** Setting `provider` while both `review_label` and `fix_label` are empty strings is a configuration error, a loud misconfiguration rather than a silently inert block. Because this is a config-shape check, it surfaces offline through `sortie validate`.
 
 A `provider` naming an unregistered SCM adapter is also a validate error, reported under the check name `scm_adapter`. When more than one SCM reaction kind is active (label commands, `ci_failure`, `review_comments`, `bot_review`, `merge_conflicts`, `auto_merge`, or `merge_completion`), every active kind must name the same `provider`; a mismatch is fatal at startup and `sortie validate` reports it offline under `reactions.scm_provider_conflict`.

@@ -649,6 +649,19 @@ The excerpt is the end of the trace, with the matching note, when the trace hold
 
 `.ci_failure.ref` always echoes the input ref, never the resolved SHA.
 
+#### Checks for a handoff hold
+
+Under a [handoff hold](/reference/reactions/#handoff-hold), and on the CI watch after it while `hold_handoff` is on, the checks are the jobs and external statuses of the merge request's head pipeline. Every job without `allow_failure` is required. No branch setting is read. A `manual` job that blocks the pipeline is unfinished.
+
+| Head pipeline | Checks |
+|---|---|
+| Failed before it had a job, as with an invalid CI file | One failed check named `pipeline`. |
+| Belongs to another commit, and the head commit has a pipeline of its own, or the head pipeline is a merged-results or merge-train one | One unfinished check named `pipeline`. |
+| Belongs to another commit, and the head commit has none | No check. |
+| None | No check. |
+
+Reading them needs `read_api`, which the `api` [scope](#scopes) covers. A refused read ends the hold with the reason [`checks_unreadable`](/reference/reactions/#how-a-handoff-hold-ends) on the second refusal in a row.
+
 ### The write surface
 
 The write surface covers merging a pull request, deleting a branch, and removing a label. The supported merge strategies are `merge`, `squash`, and `rebase`, the same set the auto-merge [`strategy` field](/reference/reactions/#reactionsauto_merge) accepts.

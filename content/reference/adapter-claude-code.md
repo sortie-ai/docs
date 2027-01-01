@@ -156,7 +156,7 @@ Under the launch flags Sortie passes, Claude Code exposes no route for answering
 
 | Denied tool | Consequence |
 |---|---|
-| `AskUserQuestion` | A genuine question addressed to a person. The attempt ends at once with the [`turn_input_required`](/reference/errors/#agent-errors) error, the claim is released rather than retried, and the run is recorded with status `needs_person`. |
+| `AskUserQuestion` | A genuine question addressed to a person. The attempt ends at once with the [`turn_input_required`](/reference/errors/#agent-errors) error, is not retried, and is recorded with status `needs_person`. An ordinary run [parks its issue](/reference/state-machine/#runs-that-wait-for-a-person). |
 | Any other tool | A request for consent to act, already denied by the runtime. The session continues, and the agent may reach the result another way. |
 
 ---

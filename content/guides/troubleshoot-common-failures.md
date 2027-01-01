@@ -12,10 +12,10 @@ Each section below covers one failure: the log line you see, why it happens, and
 ## Agent won't start
 
 ```
-level=ERROR msg="worker run failed, non-retryable, releasing claim" error="agent session start: agent: agent_not_found: agent command \"claude\" not found: exec: \"claude\": executable file not found in $PATH"
+level=WARN msg="worker run failed, scheduling retry" error="agent session start: agent: agent_not_found: agent command \"claude\" not found: exec: \"claude\": executable file not found in $PATH" next_attempt=1 delay_ms=10000
 ```
 
-The agent binary isn't installed or isn't on `PATH`.
+The agent binary isn't installed or isn't on `PATH`. Sortie retries on a growing delay until the binary is there. Each try counts toward `agent.max_sessions`.
 
 1. Check whether the binary exists:
 
@@ -37,7 +37,7 @@ The agent binary isn't installed or isn't on `PATH`.
     ssh build01.internal "which claude && echo ok"
     ```
 
-4. Confirm the fix. Sortie released the issue, so a later poll dispatches it again, and `agent credential verified` in the log shows that the agent started. `sortie validate` does not look for the program.
+4. Confirm the fix. The waiting retry picks the issue up (or [run it now](/guides/configure-retry-behavior/#run-a-waiting-retry-now)), and `agent credential verified` in the log shows that the agent started. `sortie validate` does not look for the program.
 
 ## Agent crashes on authentication
 
@@ -195,9 +195,10 @@ The turn ran longer than `agent.turn_timeout_ms`. The attempt fails and is retri
 ```
 level=WARN msg="agent asked for a decision only a person can make, ending the attempt"
 level=ERROR msg="worker run failed, non-retryable, releasing claim" error="agent turn 2: agent: turn_input_required: agent asked for a decision only a person can make: an answer to a question"
+level=WARN msg="issue parked" issue_id="PROJ-42" issue_identifier="PROJ-42" reason="input_required" parked_state="In Progress" label="needs-human"
 ```
 
-The agent asked for something no unattended run can supply: an answer to a question, or a permission the runtime gave Sortie no way to refuse and still continue. Sortie refuses rather than consenting on your behalf, and ends the attempt rather than waiting. The claim is released, no retry is scheduled, and the run is recorded with status `needs_person` rather than `failed`.
+The agent asked for something no unattended run can supply: an answer to a question, or a permission the runtime gave Sortie no way to refuse and still continue. Sortie refuses rather than consenting on your behalf, and ends the attempt rather than waiting. The run is recorded with status `needs_person` rather than `failed`, and Sortie parks the issue: it adds the parking label and starts nothing until you release it. A run the runtime declined (`turn_refused`, reason `agent_refused`) and one whose outcome Sortie could not read (`turn_outcome_unknown`, reason `outcome_unknown`) are parked the same way. A failed fix run for a pull request is not parked.
 
 1. **Read the message tail, not just the error kind.** The text after `turn_input_required:` names what the agent asked for. `an answer to a question` and `wider filesystem or network access` are the tails in use today.
 
@@ -205,7 +206,9 @@ The agent asked for something no unattended run can supply: an answer to a quest
 
 3. **Give the agent what it lacked, outside the run.** If it wanted wider access, widen the sandbox: for Codex, `codex.thread_sandbox` and `codex.turn_sandbox_policy`. If it asked a question, the answer belongs in the issue or in the prompt template, so the next dispatch does not need to ask. See the [Codex adapter reference](/reference/adapter-codex/#approval-policy-and-sandbox) for which requests end an attempt and which ones the agent can work around.
 
-4. **Narrow the task if neither applies.** An issue whose resolution genuinely needs a human decision is not work an unattended agent can finish, and repeated `needs_person` runs on the same issue are the signal to take it out of the dispatch set.
+4. **Release the issue.** Once the cause is gone, remove the parking label or move the issue to another state. See [how a park lifts](/guides/configure-retry-behavior/#park-issues-stuck-in-a-loop-of-empty-runs).
+
+5. **Narrow the task if neither applies.** An issue whose resolution genuinely needs a human decision is not work an unattended agent can finish, so take it out of the dispatch set.
 
 ## A session is stopped in flight by the token budget
 
@@ -405,10 +408,10 @@ Something replaced the per-issue workspace directory with a symbolic link during
 3. If the workspace directory disappears entirely instead of being swapped, at any point from a hook through a later turn, Sortie reports it as an agent error instead:
 
    ```
-   level=ERROR msg="worker run failed, non-retryable, releasing claim" error="agent session start: agent: invalid_workspace_cwd: workspace path does not exist: /opt/sortie_workspaces/PROJ-42: lstat /opt/sortie_workspaces/PROJ-42: no such file or directory"
+   level=WARN msg="worker run failed, scheduling retry" error="agent session start: agent: invalid_workspace_cwd: workspace path does not exist: /opt/sortie_workspaces/PROJ-42: lstat /opt/sortie_workspaces/PROJ-42: no such file or directory" next_attempt=1 delay_ms=10000
    ```
 
-   This one releases the claim instead of retrying with backoff. The issue becomes dispatchable again on the next poll cycle, and that dispatch's own workspace preparation recreates the missing directory from scratch.
+   Sortie retries, and the retry's workspace preparation recreates the missing directory from scratch.
 
 A hook that starts after the same directory breaks fails with its own `hook validate` error instead of either of the above; see [hook errors](/reference/errors/#hook-errors) in the error reference. See [control-file errors](/reference/errors/#control-file-errors), [agent errors](/reference/errors/#agent-errors), and [path errors](/reference/errors/#path-errors) for the full set of detail strings these checks can report.
 

@@ -21,11 +21,12 @@ Sortie keeps its state in a SQLite database, so a planned restart or a crash nee
 | Run history | The `max_sessions` budget still counts every session an issue has used. |
 | Token totals and the last session of each issue | Kept. |
 | Parked issues | Stay parked. |
+| [Held handoffs](/guides/wait-for-ci-before-review/) | Stay held, with their count of CI fixes. The limit includes the time Sortie was down. |
 | Acknowledged [attention items](/reference/http-api/#post-apiv1attentionidacknowledge-acknowledge-an-attention-item) | Stay acknowledged while the item exists. |
 | Escalated pull request reactions | Stay escalated. Sortie runs no second round of fixes and applies no second label. |
 | Users, service accounts, API tokens, and sign-in sessions | Kept, so nobody has to sign in again unless their [session has expired](/reference/authentication/#sessions). |
 
-The fix counters of pull request reactions that have not escalated are held in memory and start again. What each fix run was given is kept, so an unchanged commit or comment set starts no new run, unless a [park](/reference/reactions/#held-fix-reactions) removed that record. See [retry budgets](/reference/reactions/#retry-budgets).
+The fix counters of pull request reactions that have not escalated, and that no held handoff keeps, are held in memory and start again. A CI, review comment, or merge conflict fix that a restart cut off starts again if its problem is still there. See [retry budgets](/reference/reactions/#retry-budgets) for when a restart starts no fix.
 
 A setup link that nobody used does not carry over on a new installation. The next start replaces it, so use the newest one.
 

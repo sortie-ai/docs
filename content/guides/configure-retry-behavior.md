@@ -169,31 +169,34 @@ level=WARN msg="worker run refused by usage limit, retrying at reset" issue_id="
 
 To see the wait, open the [Overview](/reference/dashboard/#overview) or read the `held` list of `GET /api/v1/state`: every issue the hold stops appears with the reason `usage_limit` and the reset time. The refused issue sits in the `retrying` list with the trigger `usage_limit`. See the [HTTP API reference](/reference/http-api/#hold-object). To test before the reset whether the limit has reopened, [run the waiting retry now](#run-a-waiting-retry-now).
 
-### Non-retryable errors skip the queue entirely
+### A failed launch is retried until you repair the host
 
-Retrying does not fix some failures. Sortie releases the claim immediately:
-
-| Error | Meaning |
-|-------|---------|
-| `agent_not_found` | Agent binary missing from PATH |
-| `invalid_workspace_cwd` | Workspace directory doesn't exist or isn't accessible |
-| `turn_cancelled` | Sortie cancelled the turn itself, for example because the issue reached a final state or left the active states, a token or money budget was reached, or Sortie is shutting down. A [stalled session](#stall-detection) is cancelled too, but it does get a retry. |
-| `turn_input_required` | Agent asked for human input |
-| `turn_refused` | The agent runtime declined to continue the turn |
-| `turn_outcome_unknown` | The runtime ended the turn with an outcome Sortie cannot interpret |
-| Tracker auth errors | 401/403 from your tracker |
-| `tracker_not_found` | 404: issue or resource doesn't exist |
-| `tracker_payload_error` | Malformed tracker response |
-
-When you see these, the fix is operational: install the binary, fix the workspace path, rotate the API key. The log line is explicit:
+A missing agent binary (`agent_not_found`) or an unusable workspace path (`invalid_workspace_cwd`) needs you, but Sortie keeps retrying on the backoff above, so the issue resumes on its own once the host is fixed:
 
 ```
-level=ERROR msg="worker run failed, non-retryable, releasing claim" error="agent: agent_not_found: agent command \"claude\" not found: exec: \"claude\": executable file not found in $PATH"
+level=WARN msg="worker run failed, scheduling retry" error="agent session start: agent: agent_not_found: agent command \"claude\" not found: exec: \"claude\": executable file not found in $PATH" next_attempt=1 delay_ms=10000
 ```
+
+Each failed launch counts toward `agent.max_sessions`, like any failed run. A long outage can spend that budget, and then you have to raise it to get the issue going again. Under `sortie --once`, Sortie releases the issue instead of retrying.
+
+### Errors that stop retries
+
+Retrying does not fix some failures. Sortie schedules nothing after them:
+
+| Error | Meaning | What happens to the issue |
+|-------|---------|---------------------------|
+| `turn_cancelled` | Sortie cancelled the turn itself, for example because the issue reached a final state or left the active states, a token or money budget was reached, or Sortie is shutting down. A [stalled session](#stall-detection) is cancelled too, but it does get a retry. | Released |
+| Tracker auth errors | 401/403 from your tracker | Released |
+| `tracker_not_found` | 404: issue or resource doesn't exist | Released |
+| `tracker_payload_error` | Malformed tracker response | Released |
+| `turn_input_required` | Agent asked for human input | Parked |
+| `turn_refused` | The agent runtime declined to continue the turn | Parked |
+| `turn_outcome_unknown` | The runtime ended the turn with an outcome Sortie cannot interpret | Parked |
+| `turn_token_limit` | The conversation outgrew the model | [Parked](/guides/troubleshoot-common-failures/#an-issue-is-parked-at-a-model-token-limit) |
+
+A released issue that is still in an active state can be picked up again at the next poll tick. A new run at every poll would pay for the same ending again, so the [parked endings](/reference/state-machine/#runs-that-wait-for-a-person) wait for you. Release one the same way as [any park](#park-issues-stuck-in-a-loop-of-empty-runs). A failed fix run for a pull request is different: apart from a token limit, it uses up one of the reaction's tries and parks nothing.
 
 For the full error catalog with every error kind and its retry classification, see the [error reference](/reference/errors/).
-
-An issue still in an active state can be picked up again at the next poll tick. `turn_token_limit` is not retried either, but a new run at every poll would pay for the same overflow, so Sortie parks the issue instead. See [an issue is parked at a model token limit](/guides/troubleshoot-common-failures/#an-issue-is-parked-at-a-model-token-limit).
 
 ## Catch stalled sessions
 

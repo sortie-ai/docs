@@ -390,6 +390,7 @@ Gitea never yields `dirty` or `unstable`; a merge conflict and an in-progress re
 |---|---|
 | `success` | Non-failing |
 | `warning` | Non-failing |
+| `skipped` | Non-failing |
 | `pending` | Pending |
 | `failure` | Failing |
 | `error` | Failing |
@@ -400,11 +401,17 @@ The CI status read reports `failing` when any entry is failing, `pending` when n
 
 The CI status provider drives the [`ci_failure` reaction](/reference/reactions/#reactionsci_failure). Reading a ref's CI status reads the combined commit status directly by ref (a branch name or SHA, percent-encoded into the route), with no PR fetch or SHA resolution, and normalizes it to the CI result. The repository is the one named by the pull request's `owner` and `repo`, never `tracker.project`, so the read works when issues are tracked in a different repository.
 
-Each per-status entry becomes a check run: `context` is the check name, `status` maps to the run status and conclusion, and `target_url` is the details URL. `success`, `failure`, `error`, and `warning` count as completed runs; any other value is in progress. The conclusion is `success` for `success`, `failure` for `failure` and `error`, `neutral` for `warning`, and `pending` otherwise.
+Each per-status entry becomes a check run: `context` is the check name, `status` maps to the run status and conclusion, and `target_url` is the details URL. `success`, `failure`, `error`, `warning`, and `skipped` count as completed runs; any other value is in progress. The conclusion is `success` for `success`, `failure` for `failure` and `error`, `neutral` for `warning`, `skipped` for `skipped`, and `pending` otherwise.
 
 The aggregate is failing when any run concludes failure, passing when every run has completed and none failed, and pending otherwise; a ref with no statuses yields a pending result with an empty, non-nil check-run list.
 
 The failing-run log excerpt is assembled from the first failing entry's `description` and `target_url`, both already present in the authenticated combined-status response; the provider never fetches `target_url`, so a third-party run URL cannot expand the request surface beyond the Gitea API. The excerpt keeps the last `max_log_lines` lines of that text after the line cleaning described in the [excerpt format](/reference/reactions/#reactionsci_failure), and has no `[sortie]` line or omission lines. A `max_log_lines` of zero, or a failing entry carrying neither field, omits the excerpt.
+
+#### Checks for a handoff hold
+
+Under a [handoff hold](/reference/reactions/#handoff-hold), and on the CI watch after it while `hold_handoff` is on, the checks are the commit statuses of the head. The required checks are the status check patterns of the base branch's protection, when status checks are enabled there. In a pattern, `*` matches any characters, `/` included, and `?` matches one. A required pattern that no status matches holds the handoff.
+
+A pattern with other glob syntax (`[`, `]`, `{`, `}`, or `\`) makes every check required, unless `ignore_checks` names that pattern. So does a branch protection that the token cannot read. Reading the statuses needs `read:repository`, and a refused read ends the hold with the reason [`checks_unreadable`](/reference/reactions/#how-a-handoff-hold-ends) on the second refusal in a row.
 
 ### SCM write operations
 

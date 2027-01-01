@@ -68,7 +68,7 @@ This cap lives in the orchestrator, not in the agent's own budget field, so it a
 
 `max_sessions` bounds how many attempts an issue gets. `max_tokens` and [`max_cost_usd`](#cap-an-issues-spend-in-dollars) are the two orchestrator-level caps on what those attempts consume, in tokens and in dollars. The three ceilings are independent, and whichever is reached first wins.
 
-An issue held at any of these ceilings also gets no fix run for failing checks, review comments, or merge conflicts on its pull request. Raising the ceiling releases the fix. Under `max_sessions`, a fix for failing checks needs [a limit at least two above the sessions used](/reference/reactions/#failing-checks-and-agentmax_sessions).
+An issue held at any of these ceilings also gets no fix run for failing checks, review comments, or merge conflicts on its pull request. Raising the ceiling releases the fix. A [label command](/guides/use-label-commands/) waits too, and its label stays on the pull request. An issue whose [handoff is held](/guides/wait-for-ci-before-review/) does not wait when a required check fails and no fix is allowed. It goes to review with the escalation label and a comment saying so. Under `max_sessions`, a fix for failing checks needs [a limit at least two above the sessions used](/reference/reactions/#failing-checks-and-agentmax_sessions).
 
 The ceiling binds the session in progress, not only the next one. Each token figure your agent runtime reports goes against the issue's total as it arrives. The moment that total reaches the budget, Sortie cancels the running session.
 

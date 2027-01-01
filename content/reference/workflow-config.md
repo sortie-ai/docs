@@ -112,6 +112,11 @@ dispatch:
 
 # --- Reactions (post-PR feedback loops) ---------------------------
 reactions:
+  ci_failure:
+    provider: github                      # CI status provider
+    hold_handoff: true                    # hand off after the checks finish; default false
+    hold_timeout_ms: 7200000              # longest hold (2h)
+    ignore_checks: [codecov/patch]        # check names to leave out
   review_comments:
     provider: github                      # SCM adapter for review polling
     escalation: label                     # "label" or "none" ("comment" is deprecated)
@@ -232,9 +237,9 @@ Issue tracker connection and query settings.
 | `active_states`   | list of strings | `[]`                  | Issue states eligible for dispatch. No tracker supplies a default list, and an empty list dispatches nothing. |
 | `terminal_states` | list of strings | `[]`                  | Issue states that trigger workspace cleanup. This is the primary removal ground and is always on; the opt-in age bound in [`workspace.retention_days`](#workspace) is the second. No tracker supplies a default list. Required and non-empty for `github`, `gitea`, and `gitlab`. |
 | `query_filter`    | string          | `""`                  | Query fragment that narrows candidate and terminal-state queries. For Jira: a JQL expression appended to the query. For Linear: an `IssueFilter` JSON object merged into the query (see the Linear example below). For Gitea: a URL query fragment merged into the repository issue-list query (see the Gitea example below). For GitLab: a URL query fragment merged into the project issue-list query, key-checked against a closed allowlist (see the GitLab example below). |
-| `handoff_state`   | string          | _(absent)_            | Target state after a successful agent run. A run whose dispatch rule carries `next` advances the issue to the next stage instead and writes no state; it takes this write only when the hop is not made. See [Stage chains](#stage-chains). Absent disables handoff, and a rule that carries `next` requires it. |
+| `handoff_state`   | string          | _(absent)_            | Target state after a successful agent run, written when the run ends, or after the pull request's checks finish under [`reactions.ci_failure.hold_handoff`](#reactionsci_failure), which requires this field. A run whose dispatch rule carries `next` advances the issue to the next stage instead and writes no state; it takes this write only when the hop is not made. See [Stage chains](#stage-chains). Absent disables handoff, and a rule that carries `next` requires it. |
 | `no_change_state` | string          | _(absent)_            | Target state for a run that declared the requested outcome already held (`no-change-needed` on `.sortie/status`). Absent falls back to `handoff_state`. A declared run on a rule that carries `next` advances to the next stage instead, and this target applies only when that hop is not made. Requires `handoff_state` to be set, and must equal `handoff_state` or name a member of `terminal_states`. It is the one target-state field allowed to name a terminal state. See [handoff evidence: declaring that nothing needed changing](/reference/state-machine/#declaring-that-nothing-needed-changing). |
-| `handoff_evidence` | string         | `"observed"`           | Evidence policy consulted before the handoff write. `observed` withholds the write only on a positively observed absence of workspace change; `strict` also withholds it when evidence cannot be determined; `off` performs no evidence check and leaves the write governed by the other handoff conditions alone. See [state machine reference](/reference/state-machine/#handoff-evidence). |
+| `handoff_evidence` | string         | `"observed"`           | Evidence policy consulted before the handoff write, and before a [handoff hold](/reference/reactions/#handoff-hold) begins. `observed` withholds the write only on a positively observed absence of workspace change; `strict` also withholds it when evidence cannot be determined; `off` performs no evidence check and leaves the write governed by the other handoff conditions alone. See [state machine reference](/reference/state-machine/#handoff-evidence). |
 | `in_progress_state` | string        | _(absent)_            | Target state for dispatch-time transition at the start of each worker attempt. Absent disables dispatch-time transitions. |
 | `api_version`     | string          | `"3"`                 | Jira REST API version: `"3"` for Jira Cloud, `"2"` for Jira Server / Data Center. Quote the value; a bare integer draws a `sortie validate` advisory. Adapters other than Jira ignore this field. `sortie validate` rejects a value other than `"2"` or `"3"`, and rejects `"2"` against an `.atlassian.net` endpoint. See the [Jira adapter reference](/reference/adapter-jira/#api_version) for deployment-mode behavior and [offline validation](/reference/adapter-jira/#offline-validation) for the full check list. |
 | `comments.on_dispatch`   | bool   | `false`               | Deprecated. Post a tracker comment when a worker is dispatched. See [Tracker comments](#tracker-comments).                     |
@@ -1183,6 +1188,35 @@ The variable is also set on the first turn of a new run of an issue that already
 
 For operational guidance on setting up review feedback, see [how to configure PR review feedback](/guides/configure-review-feedback/).
 
+### `reactions.ci_failure`
+
+Watches the checks on Sortie's pull requests and dispatches a fix run when one fails. With `hold_handoff`, it also decides when the issue moves to `tracker.handoff_state`. The block is active when `provider` is set. Behavior is on the reactions page under [`reactions.ci_failure`](/reference/reactions/#reactionsci_failure) and [handoff hold](/reference/reactions/#handoff-hold).
+
+| Field              | Type            | Default         | Description |
+| ------------------ | --------------- | --------------- | ----------- |
+| `provider`         | string          | _(required)_    | CI status provider (`github`, `gitea`, or `gitlab`). Without it the other keys are ignored. |
+| `max_retries`      | integer         | `2`             | CI fixes per issue before escalation. |
+| `escalation`       | string          | `"label"`       | `"label"`, `"none"`, or the deprecated `"comment"`. |
+| `escalation_label` | string          | `"needs-human"` | Label applied when `escalation` is `"label"`. |
+| `max_log_lines`    | integer         | `50`            | Lines of the failing check's log given to the agent. `0` disables the excerpt. |
+| `watch_window_ms`  | integer         | `86400000`      | How long the watch follows a pull request. `0` removes the bound. It does not apply while the issue is under a handoff hold. |
+| `hold_handoff`     | boolean         | `false`         | Holds the handoff until the pull request's checks finish. Requires `tracker.handoff_state`. |
+| `hold_timeout_ms`  | integer         | `7200000`       | Longest time a handoff is held, from `1` to `9223372036854`. See [time limit](/reference/reactions/#time-limit). |
+| `ignore_checks`    | list of strings | _(empty)_       | Check names, matched exactly, that count neither for the hold nor for starting a CI fix. Each entry must be a non-blank string. |
+| `triage`           | map             | _(none)_        | [Triage command](/reference/reactions/#triage-command). |
+
+A value of the wrong type or range fails the load with one of these errors:
+
+```text
+config: reactions.ci_failure.hold_handoff: expected bool, got string
+config: reactions.ci_failure.hold_timeout_ms: must be between 1 and 9223372036854, got 0
+config: reactions.ci_failure.ignore_checks: expected list of strings, got string
+config: reactions.ci_failure.ignore_checks[0]: must be a non-blank string
+config: tracker.handoff_state: tracker.handoff_state is required when reactions.ci_failure.hold_handoff is true
+```
+
+`sortie validate` reports an `ineffective_setting` warning for `hold_handoff: true` without `provider`, and for `hold_timeout_ms` while `hold_handoff` is not `true`.
+
 ### `reactions.merge_completion`
 
 Observes the merge state of Sortie-managed PRs and transitions the linked tracker issue to one configured terminal state once the PR merges, whoever performed the merge. This is the only reaction kind whose action is a tracker write; it performs no SCM write and dispatches no continuation turn. It is off by default, and a deployment that omits the block is unaffected. The runtime kind value is `merge-completion`.
@@ -1328,7 +1362,8 @@ The catalog is closed. Validation accepts exactly these names and rejects any ot
 | `session.completed` | A worker exits normally. | `info` |
 | `session.stopped` | A worker exits on a status signal: `blocked`, `needs-human-review`, or `no-change-needed`. Carries the agent's [stop statement](/reference/agent-extensions/#stop-statement) when it wrote one. | `warning`; `info` for `no-change-needed` |
 | `session.failed` | A worker exits with an error, or exits normally but the [handoff-evidence policy](/reference/state-machine/#handoff-evidence) withheld the handoff. | `warning` |
-| `escalation.ci_failure`, `escalation.review_comments`, `escalation.bot_review`, `escalation.merge_conflicts`, `escalation.auto_merge`, `escalation.merge_completion` | The matching [reaction](/reference/reactions/#escalation-actions) hands its subject to a person, under any `escalation` value. | `warning` |
+| `handoff.held` | A [handoff hold](/reference/reactions/#handoff-hold) begins. | `info` |
+| `escalation.ci_failure`, `escalation.review_comments`, `escalation.bot_review`, `escalation.merge_conflicts`, `escalation.auto_merge`, `escalation.merge_completion` | The matching [reaction](/reference/reactions/#escalation-actions) hands its subject to a person, under any `escalation` value. `escalation.ci_failure` is also sent when a [handoff hold](/reference/reactions/#how-a-handoff-hold-ends) ends needing a person, or the tracker refuses its write. | `warning` |
 | `auto_merge.merged` | The auto-merge reaction merges a pull request. | `info` |
 | `budget.held` | An issue is held out of dispatch by `agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd`. | `warning` |
 | `stage.advanced` | A [stage hop](#stage-chains) is made, including one that left an old stage label on the issue. | `info` |
@@ -1347,6 +1382,8 @@ A `tracker_comment` entry posts each event it receives as a comment on the event
 | `session.completed` | `Sortie session completed.`, then the duration and the turns completed. The headline gains a `(re-queuing)` suffix when a continuation retry is scheduled. |
 | `session.stopped` | `Sortie session completed (agent signaled: <value>).`, then the duration and the turns completed, then the agent's stop statement after a blank line when it wrote one. |
 | `session.failed` | `Sortie session failed.`, then the duration and the retry status: `Retry: yes (attempt N)` with the next attempt number, or `Retry: no (not retryable)`. |
+
+A `handoff.held` comment reads ``Work is done. The handoff waits for the checks of commit `1a2b3c4`, for at most 2h.``, and names `the pull request` when the commit is unknown. The comments on the end of a hold are listed under [how a handoff hold ends](/reference/reactions/#how-a-handoff-hold-ends).
 
 A stage event comments with a headline, then one line each for the source rule, the target rule, the reason when the hop was not made, the hop count, and the chain identifier:
 
@@ -1369,9 +1406,9 @@ The destination follows these rules:
 
 - At most one entry has this kind, and it requires a configured `tracker.kind`.
 - It requires `events`, and `agent.message` is rejected there: messages from the agent never reach the issue.
-- It receives the union of three sets: the events its entry lists, the events that the deprecated [`tracker.comments`](#tracker-comments) flags and `escalation: comment` enable, and, while no `tracker_comment` entry exists, `auto_merge.merged` and `budget.held`. Writing the new form never withdraws a comment an old setting enabled. One event is delivered at most once to a destination however many of these select it, so keeping `tracker.comments.on_completion: true` and also listing `session.completed` on the entry gives one comment per completion, not two.
+- It receives the events its entry lists, the events that the deprecated [`tracker.comments`](#tracker-comments) flags and `escalation: comment` enable, and, while no `tracker_comment` entry exists, `auto_merge.merged`, `budget.held`, and the `escalation.ci_failure` that a handoff hold sends. Writing the new form never withdraws a comment an old setting enabled. One event is delivered at most once to a destination however many of these select it, so keeping `tracker.comments.on_completion: true` and also listing `session.completed` on the entry gives one comment per completion, not two.
 
-**An explicit entry is authoritative for two comments.** The auto-merge success comment and the budget-hold comment have no setting of their own: they post whenever a tracker is configured. They keep posting only while no `tracker_comment` entry exists. Once you write an entry, it posts `auto_merge.merged` and `budget.held` only when it lists them, so an entry that omits them stops those comments. With no `tracker.kind` there is no issue to comment on and nothing posts.
+**An explicit entry is authoritative for the comments without a setting.** The auto-merge success comment, the budget-hold comment, and the comment a handoff hold posts have no setting of their own. They post whenever a tracker is configured and their feature is on. They keep posting only while no `tracker_comment` entry exists. Once you write an entry, it posts `auto_merge.merged`, `budget.held`, and the hold's `escalation.ci_failure` only when it lists them, so an entry that omits them stops those comments. With no `tracker.kind` there is no issue to comment on and nothing posts.
 
 ### What each destination receives
 
@@ -1444,6 +1481,7 @@ Every form below keeps working. Each one the configuration relies on draws one w
 | `reactions.<kind>.escalation: comment` on an active reaction | Set `escalation: none` and list `escalation.<kind>` in a `tracker_comment` entry. |
 | The auto-merge success comment, with the auto-merge reaction active, a tracker configured, and no `tracker_comment` entry | Add an entry that lists `auto_merge.merged`. |
 | The budget-hold comment, with `agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd` above `0`, a tracker configured, and no `tracker_comment` entry | Add an entry that lists `budget.held`. |
+| The comment on a handoff without passed checks, with `hold_handoff` on, a CI provider set, a tracker configured, and no `tracker_comment` entry | Add an entry that lists `escalation.ci_failure`. |
 | An entry of a backend kind without `events` | Add `events: [agent.message]`. |
 
 A configuration in the old form:
@@ -2259,8 +2297,8 @@ Present on every render, so `{{ .park }}` and `{{ if .park }}` work in every tem
 
 | Field               | Type   | Description |
 | ------------------- | ------ | ----------- |
-| `.park.reason`      | string | `agent_blocked` when the agent wrote `blocked`, `handoff_absence` when `agent.max_consecutive_absences` consecutive runs showed no evidence of work, or `turn_token_limit` when a run stopped at a token limit of the model. |
-| `.park.statement`   | string | The stop statement of the run the park follows. Empty when that run gave none, and after a `turn_token_limit` park, because the limit ends the run before the agent declares a stop. |
+| `.park.reason`      | string | `agent_blocked` when the agent wrote `blocked`, `handoff_absence` when `agent.max_consecutive_absences` consecutive runs showed no evidence of work, `turn_token_limit` when a run stopped at a token limit of the model, or one of `agent_refused`, `input_required`, and `outcome_unknown` for a [run that waits for a person](/reference/state-machine/#runs-that-wait-for-a-person). |
+| `.park.statement`   | string | The stop statement of the run the park follows. Empty when that run gave none. A run parked for `turn_token_limit`, `agent_refused`, `input_required`, or `outcome_unknown` ends before the agent declares a stop, so it is empty then too. |
 | `.park.parked_at`   | string | When the park was recorded, RFC 3339 in UTC, whole seconds. |
 | `.park.released_at` | string | When Sortie observed the release, in the same form. |
 | `.park.gesture`     | string | `label_removed` or `state_changed`. |
@@ -2303,7 +2341,7 @@ Set on every turn of a CI-fix run. `nil` on normal dispatches and non-CI retries
 | Field                    | Type            | Description                                                                                       |
 | ------------------------ | --------------- | ------------------------------------------------------------------------------------------------- |
 | `.ci_failure.status`     | string          | Always `"failing"` when present.                                                                  |
-| `.ci_failure.check_runs` | list of objects | Individual check runs. Each has `.name` (string), `.status` (string), `.conclusion` (string), `.details_url` (string). |
+| `.ci_failure.check_runs` | list of objects | Individual check runs, without those named in `ignore_checks`. Each has `.name` (string), `.status` (string), `.conclusion` (string), `.details_url` (string). |
 | `.ci_failure.log_excerpt` | string         | Output of the failing step of the first failing check, or the end of its job log when that step cannot be found. A log-derived excerpt opens with a `[sortie]` line; see the [excerpt format](/reference/reactions/#reactionsci_failure). Empty when log fetching is disabled or logs are unavailable. |
 | `.ci_failure.failing_count` | integer      | Number of checks with a failure conclusion.                                                       |
 | `.ci_failure.ref`        | string          | The git ref (branch or SHA) that was checked.                                                     |
@@ -2545,6 +2583,7 @@ Sortie watches `WORKFLOW.md` for filesystem changes and re-applies configuration
 | `reactions.ci_failure.max_retries`, `reactions.ci_failure.escalation`, `reactions.ci_failure.escalation_label` | Next reconcile tick. |
 | `reactions.ci_failure.provider`, `reactions.ci_failure.max_log_lines` | Requires restart. The CI provider is built once at startup with its log limit, so a reload neither swaps the provider nor turns CI feedback on or off. The reload is not refused; the running provider stays in use. |
 | `reactions.ci_failure.watch_window_ms` | Next reconcile tick.                   |
+| `reactions.ci_failure.hold_handoff`, `reactions.ci_failure.hold_timeout_ms`, `reactions.ci_failure.ignore_checks` | Next reconcile tick or worker exit. Turning `hold_handoff` off ends the current holds with the reason [`switched_off`](/reference/reactions/#how-a-handoff-hold-ends). A changed limit applies to holds already running. |
 | `reactions.ci_failure.triage.*`        | Requires restart. The triage configuration is frozen when the orchestrator is built. |
 | `comment_feed.*`                       | Future worker attempts, not in-flight sessions. A run reads the block once, when it starts, so a reload applies to runs that start after it. |
 | `self_review.*`                        | Next dispatch. Running workers use the snapshot captured at review-phase entry. |

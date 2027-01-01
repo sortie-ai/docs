@@ -25,7 +25,7 @@ Sortie needs a token that can read and write issues and labels on the repository
 
 The account that owns the token also needs the Write role or higher on the repository. By default, Sortie delivers an issue comment to the agent only when its author has write access (or is listed in `include_authors`), and GitHub answers that lookup only for an account with push access. A token from an account with the Triage role can manage issues and labels but cannot ask, so for the rest of the run Sortie delivers no comment from a person who is not listed in `include_authors`. The next run asks again. See [steer agents with issue comments](/guides/steer-agents-with-issue-comments/) for the feed and the [GitHub adapter reference](/reference/adapter-github/) for the permission detail.
 
-Nothing else is required for the tracker. Auto-merge and branch cleanup need a token that can also write to the repository.
+Nothing else is required for the tracker. Auto-merge and branch cleanup need a token that can also write to the repository. [Waiting for CI before review](/guides/wait-for-ci-before-review/#give-the-token-the-rights-it-needs) needs read access to checks.
 
 Store the token in an environment variable:
 

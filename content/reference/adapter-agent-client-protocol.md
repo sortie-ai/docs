@@ -357,7 +357,7 @@ The `session/prompt` response's `stopReason` decides how the turn ends, unless t
 
 Whether a runtime's own implementation actually produces every one of these five values, and what each one means for that runtime specifically, is that runtime's to document; see the runtime-specific pages linked at the top of this page.
 
-`refusal` and `max_tokens` are not retried. A retry of a refusal would meet the same refusal. After a token limit Sortie cannot know whether the next run fits, so it [parks the issue](/reference/state-machine/#token-limit-parks). `max_turn_requests` is retryable with exponential backoff, since a fresh turn starts a new request budget on the runtime's side.
+`refusal`, `max_tokens`, and an unrecognized value are not retried. A retry of a refusal would meet the same refusal, so after a refusal or an unrecognized value on an ordinary run Sortie [parks the issue for a person](/reference/state-machine/#runs-that-wait-for-a-person). After a token limit Sortie cannot know whether the next run fits, so it [parks the issue](/reference/state-machine/#token-limit-parks). `max_turn_requests` is retryable with exponential backoff, since a fresh turn starts a new request budget on the runtime's side.
 
 Two conditions precede a `stopReason` read at all: a protocol-level error on the response reports `response_error`, except code `-32000`, which reports `credential_unverified`, and except an error Sortie reads as a usage limit or a [token limit](#token-limits); and a lost connection reports `port_exit`.
 
@@ -471,7 +471,7 @@ A pull runs after a turn ends and not after a turn that was cancelled or timed o
 | An answer only a person could give, `elicitation/create` | Answered `method not found` at the protocol level, emits a `notification`, and ends the attempt with `turn_input_required`. |
 | Any other method this client does not implement | Answered `method not found`; the turn continues and a `malformed` event is recorded. |
 
-A request arriving between turns is answered the same way, and an ending it produces is held until the next turn: that turn starts, delivers the notification, and ends immediately without sending a prompt. A request ending the attempt releases the claim instead of scheduling a retry, and the run is recorded with status `needs_person` rather than `failed`.
+A request arriving between turns is answered the same way, and an ending it produces is held until the next turn: that turn starts, delivers the notification, and ends immediately without sending a prompt. A request ending the attempt is not retried, the run is recorded with status `needs_person` rather than `failed`, and an ordinary run [parks the issue](/reference/state-machine/#runs-that-wait-for-a-person).
 
 A session that delivered at least one declared tool server, and then meets a permission request answered by refusal, is told once per session that any tool gated the same way cannot be called: the adapter emits one `notification` and logs one `Warn` record.
 

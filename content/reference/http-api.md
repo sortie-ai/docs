@@ -174,7 +174,7 @@ The route accepts `GET` and `HEAD`. The page and its assets hold no data of the 
 
 Requires the [`viewer` role](/reference/authentication/#roles).
 
-Returns a full runtime snapshot: running sessions, retry queue, budget-exhausted and parked issues, pending pull request reactions, issues between stages, the eligible issues the latest dispatch pass held back, one entry per active issue in a stable order, the list of what needs a person, aggregate totals, rate limits, the workflow configuration in effect, which names the tracker kind and project, the health of Sortie's own checks, the Sortie version, and the time the process started.
+Returns a full runtime snapshot: running sessions, retry queue, budget-exhausted and parked issues, pending pull request reactions, held handoffs, issues between stages, the eligible issues the latest dispatch pass held back, one entry per active issue in a stable order, the list of what needs a person, aggregate totals, rate limits, the workflow configuration in effect, which names the tracker kind and project, the health of Sortie's own checks, the Sortie version, and the time the process started.
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
@@ -367,7 +367,7 @@ A hold without a context is one for an issue with no agent run, or one whose run
 | `display_identifier` | Human-facing identifier when the tracker distinguishes it from `issue_identifier`. Omitted when empty. |
 | `status_text`, `status_text_full` | The row's [status sentences](#status-sentences). Always present. |
 | `issue_title`, `issue_url` | The tracker's title and web link, as read when the park was recorded. A park recorded or restored without a read takes one at the first poll tick on which the tracker answers for the issue, and a read already held is never replaced. Each omitted when empty. Masked like the running row's. |
-| `reason` | `agent_blocked` (the agent reported itself blocked), `handoff_absence` (the consecutive handoff-absence ceiling was reached), or `turn_token_limit` (a run stopped at a [token limit of the model](/reference/state-machine/#token-limit-parks)). |
+| `reason` | `agent_blocked` (the agent reported itself blocked), `handoff_absence` (the consecutive handoff-absence ceiling was reached), `turn_token_limit` (a run stopped at a [token limit of the model](/reference/state-machine/#token-limit-parks)), `agent_refused` (the agent declined to continue), `input_required` (the agent asked for input), or `outcome_unknown` (Sortie could not read how the run ended). See [runs that wait for a person](/reference/state-machine/#runs-that-wait-for-a-person). |
 | `issue_type` | The tracker's issue type, as read for the park. Omitted when empty or unread. Masked like the running row's. |
 | `issue_labels` | The issue's labels as read for the park, lowercase and in the tracker's order, without the parking label itself. `[]` when the issue was read and carries no other label. Omitted while the park holds no read of the labels. Masked like the running row's. |
 | `state` | The tracker state observed at the park. Always equal to `parked_state`, and omitted with it. |
@@ -387,7 +387,22 @@ Sortie stores the run, the issue type, and the labels with the park and restores
 
 A park stored by an earlier release takes its run from the issue's newest agent run that started at or before the park, when Sortie upgrades its database, and has no type or labels until a poll whose candidates include its issue supplies them. That poll makes no extra tracker call. For a park that already holds a title or link, it adds the type and labels and changes nothing else.
 
-**`pending_reactions[]` entries:** Pull request [reactions](/reference/reactions/) that Sortie keeps watching after a run hands off, one row per issue and reaction kind. The list is always present, `[]` when no reaction is pending, and sorted by `issue_identifier`, then `issue_id`, then `kind`. `counts.pending_reactions` equals its length. An issue appears in every list that holds it, so an issue with a CI fix queued and a review check pending is in `retrying` and `pending_reactions` both. A `ci`, `review`, `bot-review`, or `merge-conflict` reaction [normally has no row](/reference/reactions/#fix-runs-and-the-watch) while its own fix run is queued or running. [`active`](#field-notes) lists each such issue once.
+**`handoff_holds[]` entries:** Issues whose work is done and whose [handoff is held](/reference/reactions/#handoff-hold) until the checks of the pull request finish. The list is always present, `[]` when no handoff is held, and sorted by `issue_identifier`, then `issue_id`. `counts.handoff_holds` equals its length. An issue appears in every list that holds it, so a held issue usually has a `ci` row in `pending_reactions`, and one with a CI fix queued or running is in `retrying` or `running`.
+
+| Field | Description |
+|---|---|
+| `issue_id`, `issue_identifier` | The tracker's internal issue ID and the human-readable key. Always present. |
+| `display_identifier`, `issue_title`, `issue_url` | The qualified form of the key, the tracker's title, and the tracker's web link. Each omitted when empty. Masked like the running row's. |
+| `pull_request` | The pull request whose checks the handoff waits for, with the keys of a pending reaction's [`pull_request`](#field-notes). `head_sha` equals `commit` and follows later pushes, and `url` is omitted until this process has read the pull request. |
+| `commit` | The head commit last read, or the commit of the last run while no head has been read since. Omitted when neither is known. Masked. |
+| `started_at` | When the hold began, in UTC. |
+| `limit_seconds` | The longest the handoff waits, in seconds, from the `reactions.ci_failure` settings as of the latest poll tick. |
+| `ends_at` | When the limit runs out, in UTC. `null` while the issue is parked, because the limit does not run then. |
+| `used_fixes` | CI-fix continuations counted for the issue, as `used_attempts` counts them on a `ci` row. |
+| `last_check` | Object or `null`. The latest reading of the checks, with the `ci` members of a pending reaction's `last_check`. `null` until this process has read the checks of the current head. |
+| `status_text`, `status_text_full` | The row's [status sentences](#status-sentences). Both read as `` The handoff waits for the checks of commit `abc1234` ``, the full one with a final period, or name the pull request while no commit is known. Always present. |
+
+**`pending_reactions[]` entries:** Pull request [reactions](/reference/reactions/) that Sortie keeps watching after a run hands off or while the handoff is held, one row per issue and reaction kind. The list is always present, `[]` when no reaction is pending, and sorted by `issue_identifier`, then `issue_id`, then `kind`. `counts.pending_reactions` equals its length. An issue appears in every list that holds it, so an issue with a CI fix queued and a review check pending is in `retrying` and `pending_reactions` both. A `ci`, `review`, `bot-review`, or `merge-conflict` reaction [normally has no row](/reference/reactions/#fix-runs-and-the-watch) while its own fix run is queued or running. [`active`](#field-notes) lists each such issue once.
 
 Pending reactions live in memory, except for a standing escalation, which Sortie stores. After a restart Sortie rebuilds the rows from run history and from the stored escalations, and a rebuilt row has no `wait` or `last_check`, no pull request `url` until a check reads one, and a `created_at` of the restart. A row with a standing escalation keeps its `escalated_at`, `escalation_trigger`, and `used_attempts`. It also holds the title and link only, with no `issue_type`, `issue_labels`, or `state`, because run history records none of them. Its `dispatched_at`, `rule_name`, `agent_kind`, and `configured_model` come from the run history row.
 
@@ -408,8 +423,8 @@ Pending reactions live in memory, except for a standing escalation, which Sortie
 | `used_attempts` | Integer or `null`. What the kind counts; see the table below. `null` for `label-review` and `label-fix`, which count nothing. |
 | `max_attempts` | Integer or `null`. The budget the kind's pass applies, as of the latest poll tick. `null` when the pass applies none: for `label-review` and `label-fix`, and for `merge` when `max_retries` is `0`. |
 | `escalated_at` | String or `null`. When the standing escalation of the reaction began, in UTC. Always present; `null` while none stands. Every kind that escalates stays pending while its escalation stands, and serves the time the escalation began, which a recheck does not move. The escalation survives a restart. What ends it depends on the kind; see [standing escalations](/reference/reactions/#standing-escalations). When `config.reactions[config_key].escalation` is `"label"`, the label an escalation applies is that block's `escalation_label`. |
-| `escalation_trigger` | String or absent. Present exactly while `escalated_at` is non-null. Why the escalation began: `budget_exhausted` (the kind used up its tries), `triage` (the kind's triage command asked for a person), `refused` (the forge or the tracker answered a write with an authentication or payload error; on `merge` and `merge-completion`), or `missing_merge_commit` (the forge reports the pull request merged but gives no merge commit after the grace period; on `merge-completion`). |
-| `watch_ends_at` | String or `null`. When the reaction stops watching the pull request unless its watch restarts first, in UTC: the kind's `watch_window_ms`, as the process applies it, added to the instant the kind measures the window from. Always present. `ci` measures from when it last recorded a new head commit, or from `created_at` while it has recorded none, so a new head moves the value. When later, the `ci` start is the [return of the watch](/reference/reactions/#fix-runs-and-the-watch) after a dropped fix, or the next check that a [hold](/reference/reactions/#held-fix-reactions) scheduled, and a wait for the retry slot does not move it. `review`, `bot-review`, and `merge-conflict` measure from their latest watch restart, or from `created_at` when they have had none. A wait for the retry slot restarts the watch from the time of that wait, the return of the watch after a dropped fix restarts it, and a hold restarts it from the next check the hold schedules. `merge` measures from `created_at`. `null` for `merge-completion`, `label-review`, and `label-fix`, which have no watch window, when `watch_window_ms` is `0`, while an escalation stands, because no window ages out a standing escalation, and for a `review` reaction whose latest check has `awaiting_approval`, because Sortie holds that watch past its window. The value does not show the [`workspace.retention_days` limit](/reference/reactions/#held-fix-reactions) on a held reaction. |
+| `escalation_trigger` | String or absent. Present exactly while `escalated_at` is non-null. Why the escalation began: `budget_exhausted` (the kind used up its tries), `triage` (the kind's triage command asked for a person), `handoff_hold` (a [handoff hold](/reference/reactions/#how-a-handoff-hold-ends) ended with the issue needing a person, for a reason that no other value here names; on `ci`), `pull_request_closed` (the pull request of a held handoff was closed without a merge; on `ci`), `refused` (the forge or the tracker answered a write with an authentication or payload error; on `merge` and `merge-completion`), or `missing_merge_commit` (the forge reports the pull request merged but gives no merge commit after the grace period; on `merge-completion`). |
+| `watch_ends_at` | String or `null`. When the reaction stops watching the pull request unless its watch restarts first, in UTC: the kind's `watch_window_ms`, as the process applies it, added to the instant the kind measures the window from. Always present. `ci` measures from when it last recorded a new head commit, or from `created_at` while it has recorded none, so a new head moves the value. When later, the `ci` start is the [return of the watch](/reference/reactions/#fix-runs-and-the-watch) after a dropped fix, or the next check that a [hold](/reference/reactions/#held-fix-reactions) scheduled, and a wait for the retry slot does not move it. `review`, `bot-review`, and `merge-conflict` measure from their latest watch restart, or from `created_at` when they have had none. A wait for the retry slot restarts the watch from the time of that wait, the return of the watch after a dropped fix restarts it, and a hold restarts it from the next check the hold schedules. `merge` measures from `created_at`, or from its latest watch restart. While the issue's handoff is held, each check of `review`, `bot-review`, `merge`, or `merge-conflict` restarts that watch. `null` for `merge-completion`, `label-review`, and `label-fix`, which have no watch window, when `watch_window_ms` is `0`, while an escalation stands, because no window ages out a standing escalation, for a `ci` reaction while the handoff is held, and for a `review` reaction whose latest check has `awaiting_approval`, because Sortie holds that watch past its window. The value does not show the [`workspace.retention_days` limit](/reference/reactions/#held-fix-reactions) on a held reaction. |
 | `last_check` | Object or `null`. What the latest completed check observed; keys below. Always present. `null` before the first check completes, and always `null` for `merge`, `merge-completion`, `label-review`, and `label-fix`. A new result replaces the previous one. For `ci` it is cleared when the head changes. |
 | `rule_name` | Name of the [dispatch rule](/reference/workflow-config/#dispatch) of the run the reaction follows. Omitted when no rule routed that run. |
 | `agent_kind` | The agent kind of the run the reaction follows. Omitted when empty. |
@@ -510,9 +525,9 @@ The hop is stored in the database with its type, labels, and state, so a restart
 | `stage_position` | Always present. Where `rule_name` stands on its [stage chain](/reference/workflow-config/#stage-chains), or `null` when the rule is on no chain. See [dispatch time and stage position](#dispatch-time-and-stage-position). |
 | `hold` | Always present. The [hold object](#hold-object) the latest dispatch pass gave the issue, or `null` while the pass recorded no hold for it. A hop whose stage label no read has shown yet holds the issue with the reason `stage_hop_unconfirmed`. Every other member of the row is the same with or without `hold`. |
 
-**`active[]` entries:** Every issue that `running`, `retrying`, `budget_exhausted`, `parked`, `pending_reactions`, or `between_stages` holds, once per issue. A client that shows one line per issue reads this list and merges, chooses, and orders nothing itself. The list is always present, `[]` when no issue is active. The six lists above and `counts` are unchanged, and `counts` has no `active` member: the length of `active` is the number of active issues.
+**`active[]` entries:** Every issue that `running`, `retrying`, `budget_exhausted`, `parked`, `handoff_holds`, `pending_reactions`, or `between_stages` holds, once per issue. A client that shows one line per issue reads this list and merges, chooses, and orders nothing itself. The list is always present, `[]` when no issue is active. The lists above and `counts` are unchanged, and `counts` has no `active` member: the length of `active` is the number of active issues.
 
-An entry takes its values from the one row that decides the issue's `status`, as that row serves them, so a masked string stays masked. `status` is the name of that list and follows the precedence of [`GET /api/v1/{identifier}`](#get-apiv1identifier-issue-detail): `running`, else `retrying`, else `budget_exhausted`, else `parked`, else `pending_reactions`, else `between_stages`. An entry never reads `history`. For an issue in `pending_reactions` the deciding row is the first row whose `escalated_at` is not `null`; otherwise the `review` row whose `last_check.awaiting_approval` is `true`, when every other row reports nothing outstanding; otherwise the first row. A `ci` row reports nothing outstanding when its `last_check.status` is `passing`. A `bot-review` row does when its `last_check` holds no actionable comment or has `handled`. A `merge-conflict` row does when its `last_check.mergeable` is `true`. A `merge`, `merge-completion`, `label-review`, or `label-fix` row always does. A client that needs the rest of the issue's data finds the deciding row by `issue_id` in the list `status` names, and in `pending_reactions` also by `kind` equal to `reaction_kind`.
+An entry takes its values from the one row that decides the issue's `status`, as that row serves them, so a masked string stays masked. `status` is the name of that list and follows the precedence of [`GET /api/v1/{identifier}`](#get-apiv1identifier-issue-detail): `running`, else `retrying`, else `budget_exhausted`, else `parked`, else `handoff_held`, else `pending_reactions`, else `between_stages`. `handoff_held` names the `handoff_holds` list. Such an entry takes its key, title, link, and sentences from that row, and `rule_name`, `agent_kind`, `configured_model`, `stage_position`, and `dispatched_at` from the issue's `ci` row in `pending_reactions`. While the issue has no such row, as can happen briefly after a restart, those strings are omitted and the other two are `null`. An entry never reads `history`. For an issue in `pending_reactions` the deciding row is the first row whose `escalated_at` is not `null`; otherwise the `review` row whose `last_check.awaiting_approval` is `true`, when every other row reports nothing outstanding; otherwise the first row. A `ci` row reports nothing outstanding when its `last_check.status` is `passing`. A `bot-review` row does when its `last_check` holds no actionable comment or has `handled`. A `merge-conflict` row does when its `last_check.mergeable` is `true`. A `merge`, `merge-completion`, `label-review`, or `label-fix` row always does. A client that needs the rest of the issue's data finds the deciding row by `issue_id` in the list `status` names, and in `pending_reactions` also by `kind` equal to `reaction_kind`.
 
 | Field | Description |
 |---|---|
@@ -587,6 +602,7 @@ A hold has one reason. While a spend window holds, an issue that a full capacity
 | `acknowledged_at` | When a person first acknowledged the item, in UTC. `null` while nobody has. Always present. |
 | `issue_id`, `issue_identifier` | The tracker-internal issue ID and the human-readable key, copied from the source row. Absent on an item about the process. |
 | `display_identifier`, `issue_title`, `issue_url` | Copied from the source row as that row serves them. Each omitted when empty, and absent on an item about the process. |
+| `group_text` | The heading of the item's kind, for a client that groups items. It equals `reason_text` without the pull request number, such as `CI escalated`. Always present. |
 | `reason_text` | A short phrase that says what needs a person. It ends without a period. |
 | `why_text` | One sentence that says why it needs a person. |
 | `clears_text` | One sentence that says what clears the item. |
@@ -613,7 +629,7 @@ A `reaction_escalated` item for a row rebuilt after a restart carries `open_issu
 
 | Member | Kind | Value |
 |---|---|---|
-| `reason` | `parked`, `budget_held`, `spend_ceiling_reached`, `tls_certificate` | For `tls_certificate`, `expiring` once the certificate nears its end, whether or not the files load, and `load_failed` when they do not load before that. Otherwise the row's `reason`: `agent_blocked`, `handoff_absence`, or `turn_token_limit`; `session_budget`, `token_budget`, or `money_budget`. For `spend_ceiling_reached`, `daily_spend_ceiling`, `weekly_spend_ceiling`, or `monthly_spend_ceiling`. |
+| `reason` | `parked`, `budget_held`, `spend_ceiling_reached`, `tls_certificate`, and a `reaction_escalated` item that the end of a handoff hold raised | For that `reaction_escalated` item, the [reason the hold ended](/reference/reactions/#how-a-handoff-hold-ends). For `tls_certificate`, `expiring` once the certificate nears its end, whether or not the files load, and `load_failed` when they do not load before that. Otherwise the row's `reason`: `agent_blocked`, `handoff_absence`, `turn_token_limit`, `agent_refused`, `input_required`, or `outcome_unknown`; `session_budget`, `token_budget`, or `money_budget`. For `spend_ceiling_reached`, `daily_spend_ceiling`, `weekly_spend_ceiling`, or `monthly_spend_ceiling`. |
 | `label` | `parked` | The row's `label`. |
 | `used_sessions`, `budget_sessions` | `budget_held` with `session_budget` | The row's values. |
 | `used_tokens`, `used_tokens_complete`, `budget_tokens` | `budget_held` with `token_budget` | The row's `used_tokens` (omitted when the row's is `null`) and `budget_tokens`. `used_tokens_complete` is `false` exactly when `used_tokens` is a lower bound. |
@@ -630,9 +646,9 @@ A `reaction_escalated` item for a row rebuilt after a restart carries `open_issu
 
 | `kind` | `reason_text` |
 |---|---|
-| `parked` | `Parked: the agent needs a person` for `agent_blocked`; `Parked: no evidence of work` for `handoff_absence`; `Parked: model token limit reached` for `turn_token_limit`. |
+| `parked` | `Parked: the agent needs a person` for `agent_blocked`; `Parked: no evidence of work` for `handoff_absence`; `Parked: model token limit reached` for `turn_token_limit`; `Parked: the agent declined` for `agent_refused`; `Parked: the agent asked for input` for `input_required`; `Parked: unreadable run outcome` for `outcome_unknown`. |
 | `budget_held` | `Money budget reached` for `money_budget`; `Token budget reached` for `token_budget`; `Session budget reached` for `session_budget`. |
-| `reaction_escalated` | `CI escalated on #<number>`, `Review comments escalated on #<number>`, `Bot review escalated on #<number>`, `Merge conflict escalated on #<number>`, `Auto-merge escalated on #<number>`, or `Merge completion escalated on #<number>`, by reaction kind. |
+| `reaction_escalated` | `CI escalated on #<number>`, `Review comments escalated on #<number>`, `Bot review escalated on #<number>`, `Merge conflict escalated on #<number>`, `Auto-merge escalated on #<number>`, or `Merge completion escalated on #<number>`, by reaction kind. `Handed off without passed checks` for a `ci` item that the end of a handoff hold raised. Its `why_text` says how the checks stood. |
 | `workflow_reload_failed` | `<file> failed to load`. |
 | `spend_ceiling_reached` | `Daily spend ceiling reached`, `Weekly spend ceiling reached`, or `Monthly spend ceiling reached`, by window. |
 | `preflight_failed` | `Dispatch preflight failed`. |
@@ -666,7 +682,7 @@ Sortie stores an acknowledgement, so it survives a restart for as long as the it
 
 `pr_loop` says what each configured pull request reaction recorded in one pass of an issue, so a client can show a reaction that is no longer pending, or never was. The pass is the issue's work under one `chain_id`. `pr_loop` is on each `active` entry, on `GET /api/v1/{identifier}`, and on each run of `GET /api/v1/runs`.
 
-- On an `active` entry, and on the per-issue response of an issue that is live, it is the pass of the row that `status` names. For `pending_reactions` that is the first row whose `escalated_at` is not `null`, else the first row.
+- On an `active` entry, and on the per-issue response of an issue that is live, it is the pass of the row that `status` names. For `handoff_held` that is the issue's `ci` row. For `pending_reactions` that is the first row whose `escalated_at` is not `null`, else the first row.
 - On the per-issue response of an issue that only run history knows, it is the pass of the issue's newest run.
 - On a run of `GET /api/v1/runs`, it is the pass the run's own `chain_id` names.
 
@@ -683,7 +699,7 @@ The value is an object with one member for each key of `config.reactions`, named
 
 #### Status sentences
 
-Every row of `running`, `retrying`, `budget_exhausted`, `parked`, `pending_reactions`, `between_stages`, and `held` carries a pair of sentences that say in plain English what the issue is doing, what it waits on, or how it ended. Every entry of [`active`](#field-notes) carries the pair of its deciding row. The `poll` check of [`health`](#field-notes) carries one further sentence, `summary_text`, that follows the rules below. The per-issue response of [`GET /api/v1/{identifier}`](#get-apiv1identifier-issue-detail) carries the same pair on its rows and once for the issue, and every [`issue_outcome`](#issue-outcome) carries a pair too.
+Every row of `running`, `retrying`, `budget_exhausted`, `parked`, `handoff_holds`, `pending_reactions`, `between_stages`, and `held` carries a pair of sentences that say in plain English what the issue is doing, what it waits on, or how it ended. Every entry of [`active`](#field-notes) carries the pair of its deciding row. The `poll` check of [`health`](#field-notes) carries one further sentence, `summary_text`, that follows the rules below. The per-issue response of [`GET /api/v1/{identifier}`](#get-apiv1identifier-issue-detail) carries the same pair on its rows and once for the issue, and every [`issue_outcome`](#issue-outcome) carries a pair too.
 
 | Field | Description |
 |---|---|
@@ -1021,11 +1037,12 @@ An unset value is an empty string, not `NULL`. All three columns are empty on ru
 | `state` | The tracker state the handoff wrote, or the terminal state Sortie read. Present for `"handed_off"` and `"terminal"`. Masked. |
 | `merge_path` | The [reaction](/reference/reactions/) that observed the merge: `"auto_merge"` or `"merge_completion"`. Present for `"merged"`. |
 | `pull_request` | The merged pull request: `number` and `repository` (`owner/repo`, masked). Present for `"merged"`. |
-| `status_text`, `status_text_full` | The [status sentences](#status-sentences) of how the issue ended, worded from the outcome alone. Always present. |
+| `handoff_checks` | How the checks stood when a [handoff hold](/reference/reactions/#handoff-hold) ended; see [handoff checks](#handoff-checks). Absent when no hold ended. |
+| `status_text`, `status_text_full` | The [status sentences](#status-sentences) of how the issue ended, worded from the outcome alone. Always present. When `handoff_checks` is present, `status_text_full` is its `text`. |
 
 Sortie records the outcome when it observes the ending:
 
-- A handoff transition succeeds. The kind is `"terminal"` when the target state is itself terminal.
+- A handoff transition succeeds, or a person moves an issue there while its handoff is held or, with `reactions.ci_failure.hold_handoff` on, while its run is still going and has left a pull request. The kind is `"terminal"` when the target state is itself terminal.
 - Reconciliation, a retry timer, a handoff verification read, a stage hop check, or the release of a parked issue reads the issue in a terminal state. If the issue holds a pending `auto_merge` or `merge_completion` reaction, Sortie first reads that pull request once and records `"merged"` when the read reports it merged, so a forge that closes the issue on merge does not hide the pull request. A failed read records `"terminal"`.
 - `auto_merge` merges the pull request, is told it is already merged, or finds it merged on a read. `merge_completion` reads it merged.
 
@@ -1035,9 +1052,19 @@ One outcome is kept per issue. A new observation replaces the stored outcome onl
 |---|---|
 | `"handed_off"` | Any kind. |
 | `"terminal"` | `"handed_off"` or `"merged"`. |
-| `"merged"` | `"handed_off"`. |
+| `"merged"` | `"handed_off"` without `handoff_checks`. |
 
 A poll tick that dispatches the issue again clears the outcome, so `issue_outcome` describes the latest ending only. A failed write is logged and does not affect the issue.
+
+#### Handoff checks
+
+| Member | Description |
+|---|---|
+| `reason` | Why the hold ended: `passed`, `no_checks`, `optional_not_passed`, `other_app_failed`, `other_apps_unreadable`, `merged`, `switched_off`, `moved`, `limit_reached`, `fixes_used_up`, `fix_refused`, `triage`, `merge_conflict`, `checks_unreadable`, `commit_missing`, or `pull_request_closed`. [How a handoff hold ends](/reference/reactions/#how-a-handoff-hold-ends) describes each. |
+| `text` | The same fact in one or more English sentences. Masked. |
+| `commit` | The commit that `text` is about. Omitted when `text` names none. Masked. |
+| `checks` | Names of the checks behind the reason, masked. For `optional_not_passed`, the optional checks that failed or did not finish. For `limit_reached`, `fixes_used_up`, and `fix_refused`, the required checks that failed, did not finish, or never reported. For `triage`, the failed checks. `[]` for the other reasons and when no name is known. |
+| `needs_person` | `true` when the issue was handed off and a person has to look at the checks or the pull request. |
 
 ### Status codes
 
@@ -1436,25 +1463,28 @@ When an issue has neither a running session nor a pending retry, but is held out
 
 When an issue has no running session, no pending retry, and no budget hold, but is parked, `status` is `"parked"`, `running`, `retry`, and `budget_exhausted` are all `null`, and `parked` is populated.
 
-When an issue has no running session, no pending retry, no budget hold, and is not parked, but a pull request reaction is pending for it, `status` is `"pending_reactions"`, `running`, `retry`, `budget_exhausted`, and `parked` are all `null`, and `pending_reactions` lists the issue's rows.
+When an issue has no running session, no pending retry, no budget hold, and is not parked, but its handoff is held, `status` is `"handoff_held"`, `running`, `retry`, `budget_exhausted`, and `parked` are all `null`, and `handoff_hold` is populated.
+
+When an issue has no running session, no pending retry, no budget hold, is not parked, and holds no handoff, but a pull request reaction is pending for it, `status` is `"pending_reactions"`, `running`, `retry`, `budget_exhausted`, and `parked` are all `null`, and `pending_reactions` lists the issue's rows.
 
 When an issue has no running session, no pending retry, no budget hold, is not parked, and has no pending reaction, but a stage hop moved it to its next stage and no run has been dispatched since, `status` is `"between_stages"`, `running`, `retry`, `budget_exhausted`, and `parked` are all `null`, and `between_stages` is populated.
 
-When no live entry holds the issue but run history does, `status` is `"history"`. `running`, `retry`, `budget_exhausted`, `parked`, `between_stages`, and `workspace` are `null`, `pending_reactions` is `[]`, and `attempts` holds zeros. `issue` carries the `title` and `url` of the issue's newest run, each omitted when empty. `history` holds the issue's runs.
+When no live entry holds the issue but run history does, `status` is `"history"`. `running`, `retry`, `budget_exhausted`, `parked`, `handoff_hold`, `between_stages`, and `workspace` are `null`, `pending_reactions` is `[]`, and `attempts` holds zeros. `issue` carries the `title` and `url` of the issue's newest run, each omitted when empty. `history` holds the issue's runs.
 
 | Field | Description |
 |---|---|
-| `status` | One of `"running"`, `"retrying"`, `"budget_exhausted"`, `"parked"`, `"pending_reactions"`, `"between_stages"`, or `"history"`. Derived from which set the issue appears in; `running` takes precedence over `retrying`, which takes precedence over `budget_exhausted`, which takes precedence over `parked`, which takes precedence over `pending_reactions`, which takes precedence over `between_stages`, which takes precedence over `history`, the status of an issue only run history knows. |
+| `status` | One of `"running"`, `"retrying"`, `"budget_exhausted"`, `"parked"`, `"handoff_held"`, `"pending_reactions"`, `"between_stages"`, or `"history"`. Derived from which set the issue appears in; `running` takes precedence over `retrying`, which takes precedence over `budget_exhausted`, which takes precedence over `parked`, which takes precedence over `handoff_held`, which takes precedence over `pending_reactions`, which takes precedence over `between_stages`, which takes precedence over `history`, the status of an issue only run history knows. |
 | `status_text`, `status_text_full` | The issue's [status sentences](#status-sentences). Always present. They are the pair of the entry that decides `status`. For `"pending_reactions"` they are the pair of the deciding row described under [`active` entries](#field-notes). For `"history"` they word how the issue ended from `history.issue_outcome` and the newest run's `stage_target` and `stage_result`: a handoff after a hop that was not made (`"failed"` or `"ceiling"`) names the stage it did not reach, and an issue without an outcome reads `Not active; no ending recorded`. |
 | `next_outcomes` | What Sortie does next for the issue, as condition and sentence pairs. Always present; `[]` when no pair applies. See [Next outcomes](#next-outcomes). |
-| `issue` | The tracker's view of the issue, taken from whichever entry decides `status`. Present on every `200` response. Its members use the names of the [`.issue` template variable](/reference/workflow-config/#issue): `title`, `url`, `issue_type`, `labels`, and `state`. Each is omitted when that entry holds none, so the object is `{}` when it holds none of them. `labels` is `[]` when the entry was read and the issue carries none, and omitted when the entry holds no read of the labels. Masked like the running row's `issue_title`. For `running`, `retrying`, and `budget_exhausted` the members come from the entry's `issue_title`, `issue_url`, `issue_type`, `issue_labels`, and `state`. For `parked` they come from the parked entry's `issue_title`, `issue_url`, `issue_type`, and `issue_labels`, with `state` from its `parked_state`. For `pending_reactions` they come from the same members of the issue's first row, and for `between_stages` from those of the issue's row. |
-| `workspace` | Contains `path` when the issue has an active workspace. `null` for retrying, budget-exhausted, parked, pending-reaction, and between-stages issues, or when the workspace path is unknown. |
+| `issue` | The tracker's view of the issue, taken from whichever entry decides `status`. Present on every `200` response. Its members use the names of the [`.issue` template variable](/reference/workflow-config/#issue): `title`, `url`, `issue_type`, `labels`, and `state`. Each is omitted when that entry holds none, so the object is `{}` when it holds none of them. `labels` is `[]` when the entry was read and the issue carries none, and omitted when the entry holds no read of the labels. Masked like the running row's `issue_title`. For `running`, `retrying`, and `budget_exhausted` the members come from the entry's `issue_title`, `issue_url`, `issue_type`, `issue_labels`, and `state`. For `parked` they come from the parked entry's `issue_title`, `issue_url`, `issue_type`, and `issue_labels`, with `state` from its `parked_state`. For `handoff_held`, `title` and `url` come from the hold, and the other members from the issue's `ci` row in `pending_reactions`. For `pending_reactions` they come from the same members of the issue's first row, and for `between_stages` from those of the issue's row. |
+| `workspace` | Contains `path` when the issue has an active workspace. `null` for retrying, budget-exhausted, parked, handoff-held, pending-reaction, and between-stages issues, or when the workspace path is unknown. |
 | `attempts.restart_count` | How many times this issue has been restarted (attempt minus one, floored at zero). |
-| `attempts.current_retry_attempt` | The current attempt number. `0` for running, budget-exhausted, parked, pending-reaction, and between-stages issues that have no pending retry. |
+| `attempts.current_retry_attempt` | The current attempt number. `0` for running, budget-exhausted, parked, handoff-held, pending-reaction, and between-stages issues that have no pending retry. |
 | `running` | Full running entry (same shape as entries in `/api/v1/state`), or `null`. |
 | `retry` | Full retry entry (same shape as entries in the `retrying` array on `/api/v1/state`), or `null`. |
 | `budget_exhausted` | Full budget-exhausted entry (same shape as entries in the `budget_exhausted` array on `/api/v1/state`), or `null`. |
 | `parked` | Full parked entry (same shape as entries in the `parked` array on `/api/v1/state`), or `null`. Always present. Populated whenever the issue is parked, whatever `status` reads. |
+| `handoff_hold` | Full held-handoff entry (same shape as entries in the `handoff_holds` array on `/api/v1/state`), or `null`. Always present. Populated whenever the issue's handoff is held, whatever `status` reads. |
 | `pending_reactions` | The issue's rows in the record shape and order of the `pending_reactions` array on `/api/v1/state`, `[]` when it has none. Always present, whatever `status` reads. |
 | `between_stages` | Full between-stages entry (same shape as entries in the `between_stages` array on `/api/v1/state`, `hold` included), or `null`. Always present. Populated whenever the issue is between stages, whatever `status` reads. |
 | `recent_events` | The newest 50 agent events of one run, oldest first, in the event shape of [`GET /api/v1/runs/{dispatch_id}/events`](#get-apiv1runsdispatch_idevents-run-events). The run is the one `running.dispatch_id` names while the issue runs, and otherwise the issue's newest recorded run with a non-empty `dispatch_id`, so a recorded CI result is passed over. Always present; `[]` when the issue has no such run or Sortie kept no events for it. |
@@ -1476,9 +1506,10 @@ Every `200` response carries `next_outcomes`: the branches ahead of the issue, e
 
 The list follows the workflow in effect, in this order:
 
-1. A running work session yields what follows if the run succeeds and if it fails, and, when `agent.max_tokens` or `agent.max_cost_usd` is set and the session's agent reports token usage, what follows if the issue's token use reaches the token budget or its estimated cost reaches the money budget, the money pair first. A retry queued beside the session drops the failure pair, and also the success pair when `tracker.handoff_state` is unset. A session that runs a reaction continuation or a label command yields none of these, because the issue's pending reactions say what follows it.
-2. Otherwise, a retry that is not `paused` yields what happens when it comes due, and an issue between stages yields what happens when a poll tick reads its stage label.
-3. Each pending reaction then yields what happens when a check finds its event, in the order `ci`, `review`, `bot-review`, `merge-conflict`, `merge`, `merge-completion`, `label-review`, `label-fix`.
+1. A held handoff yields what happens when the checks of the pull request pass, unless the issue is parked.
+2. A running work session yields what follows if the run succeeds and if it fails, and, when `agent.max_tokens` or `agent.max_cost_usd` is set and the session's agent reports token usage, what follows if the issue's token use reaches the token budget or its estimated cost reaches the money budget, the money pair first. A retry queued beside the session drops the failure pair, and also the success pair when `tracker.handoff_state` is unset. A session that runs a reaction continuation or a label command yields none of these, because the issue's pending reactions say what follows it. With [`reactions.ci_failure.hold_handoff`](/reference/reactions/#handoff-hold) on, the success sentence adds that the move waits for the checks of a pull request the run leaves.
+3. Otherwise, a retry that is not `paused` yields what happens when it comes due, and an issue between stages yields what happens when a poll tick reads its stage label.
+4. Each pending reaction then yields what happens when a check finds its event, in the order `ci`, `review`, `bot-review`, `merge-conflict`, `merge`, `merge-completion`, `label-review`, `label-fix`.
 
 An issue with none of these serves `[]`, as a `"history"` response always does.
 
@@ -1535,7 +1566,7 @@ Every `200` response carries `history`. It is `null` when the issue has no recor
 | Code | Meaning |
 |---|---|
 | `200 OK` | Issue found and returned. |
-| `404 Not Found` | Neither the current state nor run history holds the identifier: it is not running, retrying, budget-exhausted, parked, waiting on a pending reaction, or between stages, and no run was recorded under it. |
+| `404 Not Found` | Neither the current state nor run history holds the identifier: it is not running, retrying, budget-exhausted, parked, holding a handoff, waiting on a pending reaction, or between stages, and no run was recorded under it. |
 | `503 Service Unavailable` | Run history or the issue outcome could not be read (`history_unavailable`). A failed history read answers `503` for a live identifier too. |
 
 ---

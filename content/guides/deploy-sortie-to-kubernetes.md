@@ -548,4 +548,4 @@ The Sortie repository holds starting copies of these manifests. Before you apply
 | [`deployment.yaml`](https://github.com/sortie-ai/sortie/blob/main/examples/k8s/deployment.yaml) | Single-replica Deployment with Recreate strategy |
 | [`configmap.yaml`](https://github.com/sortie-ai/sortie/blob/main/examples/k8s/configmap.yaml) | Sample WORKFLOW.md mounted into the container |
 | [`service.yaml`](https://github.com/sortie-ai/sortie/blob/main/examples/k8s/service.yaml) | ClusterIP Service exposing port 7678 |
-| [`pvc.yaml`](https://github.com/sortie-ai/sortie/blob/main/examples/k8s/pvc.yaml) | `ReadWriteOnce` PVC for the database |
+| [`pvc.yaml`](https://github.com/sortie-ai/sortie/blob/main/examples/k8s/pvc.yaml) | `ReadWriteOnce` PVC for the database and workspaces |

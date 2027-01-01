@@ -149,7 +149,7 @@ grep "label-fix dispatched" sortie.log
 
 If none of those apply, check the logs for a repeating warning about the label-event read on that PR: an entry the forge serves with an unreadable timestamp fails the whole read, and Sortie retries it indefinitely without dispatching anything.
 
-**The label stays on the PR after a poll interval.** Another run holds the issue, such as a CI fix or the other label command, queued or running. Sortie keeps the command and starts it once that run ends, and the label disappears then. To confirm, read the wait of the command's pending reaction, `label-fix` or `label-review`. Send an [API token](/guides/create-api-tokens/#create-a-token) with the role `viewer` or higher from the file `sortie-token`, and replace `649` with your issue number. A refused call prints its error code and message:
+**The label stays on the PR after a poll interval.** Another run holds the issue, such as a CI fix or the other label command, queued or running, or the issue is out of budget. Sortie keeps the command and starts it once nothing holds it, and the label disappears then. To confirm, read the wait of the command's pending reaction, `label-fix` or `label-review`. Send an [API token](/guides/create-api-tokens/#create-a-token) with the role `viewer` or higher from the file `sortie-token`, and replace `649` with your issue number. A refused call prints its error code and message:
 
 ```bash
 printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
@@ -157,7 +157,7 @@ printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
   jq '.error // (.pending_reactions[] | select(.kind == "label-fix") | .wait)'
 ```
 
-`"retry_slot"` means the command waits for that run. Remove the label to cancel it.
+`"retry_slot"` means the command waits for that run. `"budget"` means the issue has used up its [session, token, or cost budget](/guides/control-costs/), and the command starts once you raise it. Remove the label to cancel the command in either case.
 
 **The session runs but no review or fix appears.** The agent posts and pushes through its own SCM tooling, so it needs credentials that reach the forge. A review session runs no setup hooks, so a credential that only a hook provides is missing there; see the [credentials note](/reference/label-commands/#the-label_review-continuation-key) in the reference. If you wrote your own branch, check that it asks the agent to post the review or push the fix.
 

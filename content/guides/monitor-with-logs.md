@@ -291,6 +291,8 @@ time=2026-03-26T14:35:21.500+00:00 level=INFO msg="handoff transition succeeded,
 
 Sortie transitioned the issue to the configured `handoff_state` in the tracker and released its claim. Sortie is done with the issue; the issue itself is now waiting on a person.
 
+With the [handoff hold](/guides/wait-for-ci-before-review/) on, the run logs `handoff held until the checks finish` in its place, and the move comes later as `handoff hold ended, handed off` with a `reason`.
+
 If the issue had already reached a terminal state by the time the worker exited, you get this instead and no transition happens:
 
 ```
@@ -353,10 +355,11 @@ time=2026-03-26T14:35:22.000+00:00 level=WARN msg="worker run failed, scheduling
 The WARN with `scheduling retry` means Sortie is recovering automatically. The `next_attempt` and `delay_ms` fields tell you when the retry fires.
 
 ```
-time=2026-03-26T14:35:22.500+00:00 level=ERROR msg="worker run failed, non-retryable, releasing claim" issue_id=abc123 issue_identifier=MT-649 session_id=session-abc-001 error="agent: agent_not_found: agent command \"claude\" not found: exec: \"claude\": executable file not found in $PATH"
+time=2026-03-26T14:35:22.500+00:00 level=ERROR msg="worker run failed, non-retryable, releasing claim" issue_id=abc123 issue_identifier=MT-649 session_id=session-abc-001 error="agent turn 2: agent: turn_refused: turn failed"
+time=2026-03-26T14:35:22.501+00:00 level=WARN msg="issue parked" issue_id=abc123 issue_identifier=MT-649 session_id=session-abc-001 reason=agent_refused parked_state="In Progress" label=needs-human
 ```
 
-The ERROR means Sortie gave up. This issue won't be retried. Fix the underlying problem (in this case, install the agent binary) and Sortie will pick the issue up on the next poll.
+The ERROR means Sortie schedules no retry. When `issue parked` follows, as here, the issue also waits for you to [release it](/guides/configure-retry-behavior/#park-issues-stuck-in-a-loop-of-empty-runs). A failure to start the agent, such as a missing binary, logs the WARN instead and is retried.
 
 ### Token budget exhaustion
 

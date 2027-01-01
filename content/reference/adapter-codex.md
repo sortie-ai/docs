@@ -91,7 +91,7 @@ The default keeps the app-server from asking most questions. The adapter refuses
 | What the request asks for | What the adapter does |
 |---|---|
 | Consent to act, such as running a command or changing a file | Refuses in the form that lets the agent try another route, emits a `notification`, and the turn continues. |
-| An answer only a person could give | Ends the attempt at once with [`turn_input_required`](/reference/errors/#agent-errors), which releases the claim instead of scheduling a retry. The run is recorded with status `needs_person` rather than `failed`. |
+| An answer only a person could give | Ends the attempt at once with [`turn_input_required`](/reference/errors/#agent-errors), which is not retried. An ordinary run [parks its issue](/reference/state-machine/#runs-that-wait-for-a-person). The run is recorded with status `needs_person` rather than `failed`. |
 
 No reply schema in the second class carries a value that both refuses and lets the turn continue, which is why those attempts end rather than degrade. A request that asks for something a program can supply is reported as an `other_message` event.
 
@@ -212,7 +212,7 @@ Every write to the app-server, including the `turn/start` request that opens a t
 
 The Codex app-server emits JSON-RPC notifications on stdout. The adapter reads each line, separates responses from notifications, and maps notifications onto Sortie's [normalized event vocabulary](/guides/write-custom-agent-adapter/), so what reaches the orchestrator, the logs, and the dashboard is the same set of events every adapter produces. The app-server's own notification methods and payload shapes are Codex's to define; see [external references](#external-references).
 
-Two of those mappings decide how a run ends, and both follow from the [approval policy](#approval-policy-and-sandbox). A request that asks for consent to act is refused in a form that lets the agent try another route, reported as a `notification`, and the turn continues. A request addressed to a person ends the attempt with `turn_input_required`, which releases the claim instead of scheduling a retry and records the run as `needs_person` rather than `failed`.
+Two of those mappings decide how a run ends, and both follow from the [approval policy](#approval-policy-and-sandbox). A request that asks for consent to act is refused in a form that lets the agent try another route, reported as a `notification`, and the turn continues. A request addressed to a person ends the attempt with `turn_input_required`, which is not retried, records the run as `needs_person` rather than `failed`, and [parks the issue](/reference/state-machine/#runs-that-wait-for-a-person) after an ordinary run.
 
 A server-initiated request arriving outside a turn, whether during the handshake or in the gap between the handshake finishing and the first turn starting, always gets a reply: an `mcpServer/elicitation/request` is declined, and every other method, including one a turn would otherwise recognize and answer specifically, is answered with a method-not-found error instead. Inside a turn, a request this adapter does not otherwise recognize gets that same method-not-found reply rather than being left open.
 

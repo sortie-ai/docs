@@ -57,11 +57,13 @@ When Sortie detects a recognized value in `.sortie/status`, all three signals co
 3. Where the dispatch drives issue state, parks the issue and holds it out of dispatch. See [the parked-issue release rules](/concepts/agent-communication/) for how a park lifts. Where the dispatch does not drive issue state (a session started by a [label command](/reference/label-commands/)), releases the claim instead.
 4. Does **not** schedule a continuation retry.
 
+On an issue under a [handoff hold](/reference/reactions/#handoff-hold), a `blocked` run that drives issue state also ends the hold, and no handoff is written.
+
 **`needs-human-review`:**
 
 1. Where `self_review.enabled` and the issue is still active, enters the [self-review phase](/guides/configure-self-review/) before exiting. A pending completion signal is consumed on entry; the phase reports its own outcome there and can still convert the exit to the `blocked` disposition.
 2. Exits the worker run.
-3. When `tracker.handoff_state` is configured, the issue is still active, the dispatch drives issue state, no terminal observation intervenes, and the [handoff-evidence verdict](/reference/state-machine/#handoff-evidence) permits it, performs the handoff transition, or a [stage hop](/reference/state-machine/#stage-hop) in its place when the dispatch rule carries `next`.
+3. When `tracker.handoff_state` is configured, the issue is still active, the dispatch drives issue state, no terminal observation intervenes, and the [handoff-evidence verdict](/reference/state-machine/#handoff-evidence) permits it, performs the handoff transition, or a [stage hop](/reference/state-machine/#stage-hop) in its place when the dispatch rule carries `next`. Under a [handoff hold](/reference/reactions/#handoff-hold), the transition waits for the pull request's checks.
 4. Releases the issue claim.
 5. Does **not** schedule a continuation retry.
 
@@ -71,7 +73,7 @@ If the handoff transition in step 3 fails (network error or permission denied), 
 
 1. Where `self_review.enabled` and the issue is still active, enters the [self-review phase](/guides/configure-self-review/) before exiting, on the same admission terms as `needs-human-review`. If the phase does not confirm the declaration (anything other than exactly one iteration ending on a `pass` verdict, with no failing verification result), the declaration is retracted, and the run exits as an ordinary normal exit: the [handoff-evidence policy](/reference/state-machine/#handoff-evidence) inspects the workspace for the verdict exactly as it would for a run with no declaration at all. On a deployment with self-review disabled, no such check runs and the declaration stands unverified.
 2. Exits the worker run.
-3. A declaration that stands always counts as work observed and is never withheld: when `tracker.handoff_state` is configured, the issue is still active, the dispatch drives issue state, and no terminal observation intervenes, performs the handoff transition to `tracker.no_change_state` where that field is set, or to `tracker.handoff_state` otherwise. When the dispatch rule carries `next`, a [stage hop](/reference/state-machine/#stage-hop) takes the place of that transition.
+3. A declaration that stands always counts as work observed and is never withheld: when `tracker.handoff_state` is configured, the issue is still active, the dispatch drives issue state, and no terminal observation intervenes, performs the handoff transition to `tracker.no_change_state` where that field is set, or to `tracker.handoff_state` otherwise. When the dispatch rule carries `next`, a [stage hop](/reference/state-machine/#stage-hop) takes the place of that transition. A run on an issue under a [handoff hold](/reference/reactions/#handoff-hold) does not move it to `tracker.no_change_state`.
 4. Releases the issue claim, resets the consecutive handoff-absence count, and releases a park held for consecutive absences. Where `tracker.handoff_evidence` is `off`, no verdict is computed and neither the reset nor the park release happens; resolving the transition target is the declaration's only effect there.
 5. Does **not** schedule a continuation retry.
 

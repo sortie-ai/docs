@@ -243,7 +243,7 @@ For the block's exact layout and the rules for which comments are delivered, see
 
 ## Hand the agent a person's answer after a park
 
-When an agent writes `blocked`, its runs keep showing no evidence of work, or a run stops at a model token limit, Sortie parks the issue until a person acts. The person releases it by removing the parking label or moving the issue to another state. The next run then needs to know why the agent stopped and what the person said. Sortie sets `.park` on the first turn of that run, and it is `nil` on every other run, so the block below costs nothing when no park occurred:
+When an agent writes `blocked`, its runs keep showing no evidence of work, a run stops at a model token limit, or a run ends with the agent declining, asking for input, or leaving an outcome Sortie cannot read, Sortie parks the issue until a person acts. The person releases it by removing the parking label or moving the issue to another state. The next run then needs to know why the agent stopped and what the person said. Sortie sets `.park` on the first turn of that run, and it is `nil` on every other run, so the block below costs nothing when no park occurred:
 
 ```jinja
 {{ if .park }}

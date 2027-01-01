@@ -35,9 +35,11 @@ Once activated, Sortie hooks into the worker exit path. After each normal worker
 - **Pending.** Checks are still running. Sortie re-checks on the next tick.
 - **Failing.** At least one check failed. Sortie dispatches a continuation run with failure context injected into the prompt.
 
+By default the issue moves to `tracker.handoff_state` when the run ends, while the checks may still be running. To pass it to reviewers after they finish, [wait for CI before review](/guides/wait-for-ci-before-review/). With that [handoff hold](/reference/reactions/#handoff-hold) on, a failed check starts a CI fix before the issue moves, and after the handoff only a required check starts one.
+
 Sortie pauses the watch while its CI fix is queued or running and resumes it when the run ends. If the same commit is still red, another fix follows while tries remain. If the checks are red and no fix starts, see [why no fix starts](/guides/setup-pr-reactions/#a-check-is-red-or-a-comment-is-open-and-no-fix-starts).
 
-The watch is bounded by `watch_window_ms` (default twenty-four hours), measured from the pull request's last recorded commit rather than from when the watch started (a [hold](/reference/reactions/#held-fix-reactions) or a dropped fix can move that start later). Reaching that age drops the entry with a log warning and no escalation; a value of `0` removes the bound. An entry with a standing escalation is never dropped by the window.
+The watch is bounded by `watch_window_ms` (default twenty-four hours), measured from the pull request's last recorded commit rather than from when the watch started (a [hold](/reference/reactions/#held-fix-reactions) or a dropped fix can move that start later). Reaching that age drops the entry with a log warning and no escalation, except while a handoff hold is on the issue, where `hold_timeout_ms` bounds the wait instead; a value of `0` removes the bound. An entry with a standing escalation is never dropped by the window.
 
 If you don't see CI feedback triggering, check that your `after_run` hook writes `.sortie/scm.json` with `pr_number`, `owner`, `repo`, and `branch` all present. A workspace whose metadata carries a branch but no pull request identity logs `ci watch not seeded: workspace metadata missing pull request identity` at debug level; grep your logs for it to confirm this is the cause.
 
@@ -56,7 +58,7 @@ Each CI failure that triggers a new dispatch increments the counter. If the agen
 
 Sortie keeps watching the pull request after it escalates, but applies the escalation once per commit: while the checks stay red on the same commit, a recheck repeats nothing, keeps the time the escalation began, and does not count as a session against `agent.max_sessions`. The escalation survives a restart, so a restart does not give the agent a second round of fixes or apply the label again.
 
-The escalation ends when a check of the pull request passes, a new commit lands on it, the pull request merges or closes, or you move the issue out of `tracker.handoff_state`. To give the agent more tries instead, raise `max_retries`: the CI reaction re-reads it on every tick, and a budget escalation ends at the next failing check, which dispatches the next fix. See [standing escalations](/reference/reactions/#standing-escalations) for every fact that ends one.
+The escalation ends when a check of the pull request passes (with the handoff hold on, when the required checks pass), a new commit lands on it, the pull request merges or closes, or you move the issue out of `tracker.handoff_state`. To give the agent more tries instead, raise `max_retries`: the CI reaction re-reads it on every tick, and a budget escalation ends at the next failing check, which dispatches the next fix. See [standing escalations](/reference/reactions/#standing-escalations) for every fact that ends one.
 
 A commit landing on the pull request afterward restores the attempt budget when Sortie can establish that the commit is not its own work, so an agent cannot extend its own budget by pushing; applying the configured fix label re-arms an escalated pull request by hand.
 
