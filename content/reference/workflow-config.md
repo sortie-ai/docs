@@ -554,6 +554,8 @@ For the practical walkthrough, see [how to set up workspace hooks: start a servi
 | `SORTIE_WORKSPACE`        | Absolute path to the workspace directory.     |
 | `SORTIE_ATTEMPT`          | Current attempt number (integer).             |
 | `SORTIE_SSH_HOST`         | Target SSH host for the current session. Present only when [SSH worker mode](#worker) is active. |
+| `SORTIE_RULE_NAME`        | Name of the dispatch rule the attempt runs under. Set on `after_create`, `before_run`, and `after_run` when a named rule was selected. See the [dispatch rule variables](/reference/environment/#dispatch-rule-variables). |
+| `SORTIE_STAGE`            | `stage` label of that rule. Set on the same hooks when the rule has one. |
 | `SORTIE_RUN_OUTCOME` | How the attempt ended: `"succeeded"`, `"stopped"`, `"failed"`, `"cancelled"`. Set on `after_run`. See the [`after_run` variables](/reference/environment/#after_run-hook-variables). |
 | `SORTIE_SELF_REVIEW_STATUS` | Self-review outcome: `"disabled"`, `"passed"`, `"cap_reached"`, `"error"`. Set on `after_run`. |
 | `SORTIE_SELF_REVIEW_SUMMARY_PATH` | Absolute path to `.sortie/review_summary.md`. Absent when self-review did not run. |
@@ -563,7 +565,7 @@ For the practical walkthrough, see [how to set up workspace hooks: start a servi
 Hook subprocesses do not inherit the full parent process environment. They receive:
 
 - On Linux and macOS, this allowlist: `PATH`, `HOME`, `SHELL`, `TMPDIR`, `USER`, `LOGNAME`, `TERM`, `LANG`, `LC_ALL`, `SSH_AUTH_SOCK`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`. Windows has [its own list](/reference/environment/#inherited-variables).
-- Parent environment variables prefixed with `SORTIE_`, except [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables), which Sortie removes from its environment at start.
+- Parent environment variables prefixed with `SORTIE_`, except [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables), which Sortie removes from its environment at start, and except `SORTIE_RULE_NAME` and `SORTIE_STAGE`, which reach a hook when the orchestrator injects them.
 - The orchestrator-injected variables listed above.
 
 All other parent variables are stripped. Secrets such as `JIRA_API_TOKEN` or `AWS_ACCESS_KEY_ID` are not available unless exposed under a `SORTIE_` prefix in the parent environment.
@@ -740,8 +742,8 @@ Each entry in `rules` accepts:
 
 | Field      | Type   | Default      | Description                                                                                                  |
 | ---------- | ------ | ------------ | ------------------------------------------------------------------------------------------------------------ |
-| `name`     | string | _(absent)_   | Rule identifier recorded in logs, in run history, and in the dispatch rule-match metric. Must match `^[a-z][a-z0-9_-]*$` when set, and must be unique. Required when the rule carries a settings block, `stage`, or `next`, and with a settings block must not be `default`. Unnamed rules report as `<none>`. |
-| `stage`    | string | _(absent)_   | Stage label that selects the rule. An issue that carries the label runs on this rule wherever it sits in the list. Compared case-insensitively with the issue's labels, taken literally: no glob characters, no `$VAR` resolution, and surrounding white space is part of the label. A rule with `stage` cannot carry `match` and must have a `name`. See [Stage chains](#stage-chains). |
+| `name`     | string | _(absent)_   | Rule identifier recorded in logs, in run history, and in the dispatch rule-match metric, and passed to some hooks as [`SORTIE_RULE_NAME`](/reference/environment/#dispatch-rule-variables). Must match `^[a-z][a-z0-9_-]*$` when set, and must be unique. Required when the rule carries a settings block, `stage`, or `next`, and with a settings block must not be `default`. Unnamed rules report as `<none>`. |
+| `stage`    | string | _(absent)_   | Stage label that selects the rule. An issue that carries the label runs on this rule wherever it sits in the list. Compared case-insensitively with the issue's labels, taken literally: no glob characters, no `$VAR` resolution, and surrounding white space is part of the label. A rule with `stage` cannot carry `match` and must have a `name`. Some hooks receive the label as [`SORTIE_STAGE`](/reference/environment/#dispatch-rule-variables). See [Stage chains](#stage-chains). |
 | `next`     | string | _(absent)_   | `name` of the rule a successful run advances the issue to. The named rule must exist, must not be this rule, and must carry `stage`. The rule that carries `next` must have a `name`, may be any rule, with or without `stage`, and requires `tracker.handoff_state`. See [Stage chains](#stage-chains). |
 | `match`    | map    | _(absent)_   | Predicate block. On a rule without `stage`, an absent or empty `match` matches every issue (catch-all).        |
 | `agent`    | string | _(fallback)_ | Agent kind for matching issues. Must name a registered adapter. Falls through to `default.agent`, then `agent.kind`. |
@@ -1026,7 +1028,7 @@ For the load and reload behavior of partial files, see [Freeze and reload](#free
 
 An issue keeps its agent kind, template, and rule until its claim is released. What the selection contains is read from WORKFLOW.md at the start of every attempt: the first dispatch, each retry, and each reaction continuation.
 
-That covers the settings block (the rule's block laid over the top-level block of the kind, as in [Rule settings blocks](#rule-settings-blocks)), the template text, and the `agent.*` timeouts. A change to a settings block, in a rule or at the top level, therefore applies from the next attempt without a restart, including for a claim that is already held. A running session never changes settings.
+That covers the settings block (the rule's block laid over the top-level block of the kind, as in [Rule settings blocks](#rule-settings-blocks)), the template text, the `stage` label that hooks receive as `SORTIE_STAGE`, and the `agent.*` timeouts. A change to a settings block, in a rule or at the top level, therefore applies from the next attempt without a restart, including for a claim that is already held. A running session never changes settings.
 
 A retry or continuation that resumes a session keeps the session identifier across a change of `model` or `effort` and sends the settings it resolved. A change of settings does not end the session by itself.
 

@@ -154,7 +154,7 @@ The work item has the `id` and `identifier` `gha-<run_id>-<run_attempt>`, so a r
 
 The action also overrides three settings through environment variables: `SORTIE_TRACKER_KIND`, `SORTIE_DB_PATH`, and `SORTIE_WORKSPACE_ROOT`. The database, the task file, and the agent's workspaces live in a fresh directory under `RUNNER_TEMP`, so nothing from a run reaches your checkout or a later run, and values for those settings in your workflow file are ignored. The action passes `--port 0`, which turns off the HTTP server.
 
-Hooks run with a restricted environment: `PATH`, `HOME`, and a few other platform variables, plus every variable that starts with `SORTIE_`. They do not receive `GITHUB_*` variables or secrets. To give a hook a value, set it on the action step with the `SORTIE_` prefix, as the recipes do with `SORTIE_CHECKOUT_DIR`. The [environment variables reference](/reference/environment/#hook-subprocess-environment) lists what hooks receive, and the [hooks guide](/guides/setup-workspace-hooks/) shows how to write them.
+Hooks run with a restricted environment: `PATH`, `HOME`, and a few other platform variables, plus variables that start with `SORTIE_`, apart from [the names Sortie keeps for itself](/reference/environment/#inherited-variables). They do not receive `GITHUB_*` variables or secrets. To give a hook a value, set it on the action step with the `SORTIE_` prefix, as the recipes do with `SORTIE_CHECKOUT_DIR`. The [environment variables reference](/reference/environment/#hook-subprocess-environment) lists what hooks receive, and the [hooks guide](/guides/setup-workspace-hooks/) shows how to write them.
 
 ## Recipe: fix a failing Dependabot update
 

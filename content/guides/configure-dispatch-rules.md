@@ -447,6 +447,35 @@ These settings can make the file disappear or keep the chain from moving:
 - `hooks.before_run` runs before every stage, while `hooks.after_create` runs only when the workspace is first created. A `before_run` script that deletes untracked files, such as `git clean -fdx`, deletes the specification before `implement` reads it.
 - When the workspace is a Git work tree, write the file outside `.sortie/` and outside paths the repository ignores. Under the default `tracker.handoff_evidence: observed`, Sortie ignores those paths when it checks the workspace for work, and a run that made no commit and changed no other file is not a success: the stage is retried instead of advancing. See [handoff evidence](/reference/state-machine/#handoff-evidence).
 
+### Run a hook step for one stage
+
+All stages share the same `hooks`. To change what a script does from one stage to the next, read `SORTIE_RULE_NAME`, the name of the rule the run is under. `SORTIE_STAGE` holds the rule's stage label. A rule selected by `match`, which can start a chain, has no stage label, so compare the name.
+
+This `after_run` hook commits after each run, which keeps the specification on the issue branch. It pushes and opens a pull request when an `implement` run succeeds:
+
+```yaml
+hooks:
+  after_run: |
+    set -eu
+    git add -A
+    git diff --cached --quiet || git commit -m "sortie(${SORTIE_ISSUE_IDENTIFIER}): ${SORTIE_RULE_NAME:-run}"
+
+    if [ "${SORTIE_RULE_NAME:-}" = "implement" ] && [ "$SORTIE_RUN_OUTCOME" = "succeeded" ]; then
+      branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+      git push --force-with-lease origin "$branch"
+      export GH_TOKEN="$SORTIE_GITHUB_TOKEN"   # hooks do not inherit GH_TOKEN
+      if [ -z "$(gh pr list --head "$branch" --json number --jq '.[].number')" ]; then
+        gh pr create --head "$branch" --base main --fill
+      fi
+    fi
+```
+
+Pair it with an `after_create` hook that clones the repository and the `before_run` hook that [keeps the issue branch](/guides/setup-workspace-hooks/#create-a-branch-before-each-run). A `before_run` that resets the branch to `main` drops the specification commit. A retry or reaction continuation that stays on `implement` gets the same name, so its fixes reach the pull request too. If [PR reactions](/guides/setup-pr-reactions/) should watch that pull request, the script also has to [write `.sortie/scm.json`](/guides/setup-pr-reactions/#provide-pr-metadata-in-sortiescmjson) after it opens the pull request.
+
+After a `specify` run, the issue branch has a commit in the workspace and no pull request. A successful `implement` run opens one. If a command in the hook fails, Sortie logs `after_run hook failed` with the output.
+
+Put per-stage steps in `before_run` or `after_run`. `after_create` runs once, for whichever stage creates the workspace, and `before_remove` receives neither variable. The [dispatch rule variables](/reference/environment/#dispatch-rule-variables) reference lists when each one is absent.
+
 ### Extend the chain
 
 A longer chain adds one rule per stage and links them with `next`; nothing else changes. Each stage can also carry its own agent kind or model settings, as in [Route issues to a cheaper or a stronger model](#route-issues-to-a-cheaper-or-a-stronger-model):
