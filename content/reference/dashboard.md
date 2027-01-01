@@ -69,6 +69,8 @@ Over plain HTTP from another machine, the address for the token names `localhost
 
 ### Setup, invite, and reset screens
 
+![Create the first administrator screen with the Sortie logo above a form of a Name field, a Password field with a Show button and the note "15 to 256 characters", and the Create administrator button](/img/dashboard/setup.webp)
+
 | Screen | Fields | Button |
 |---|---|---|
 | **Create the first administrator** | **Name** and **Password** | **Create administrator** |
@@ -90,6 +92,8 @@ The addresses without a token, such as `/ui/setup`, lead to **Overview**, or to 
 ### Sign-in screen
 
 The screen has the fields **Name** and **Password** and a **Sign in** button. After sign-in, the dashboard opens at the address that was asked for, filters included. A message above the fields says why the screen appeared or why a try failed.
+
+![Sign in screen with the Sortie logo above a form of a Name field, a Password field with a Show button, and the Sign in button](/img/dashboard/sign-in.webp)
 
 | Message | Means |
 |---|---|
@@ -235,7 +239,7 @@ Sortie's own sentences show text between backticks as code. A code block of more
 
 **Overview** answers: does anything need a person right now? The standfirst under the title is a headline sentence and a lede, and the panels follow.
 
-![Overview with the headline "3 items need attention." and a sentence on what else is handled, the Needs attention list with Acknowledge and Open buttons, the Usage section with a Budget card of daily and weekly spend meters and a plan limits card for each agent, and the Active list with its phase chips and the Rule menu](/img/dashboard/overview.webp)
+![Overview with the line "2 items need attention." and what else is handled, the Needs attention list grouped by kind of problem with Acknowledge, Issue, and PR buttons, the Usage section with a Budget card of daily and weekly spend meters and a plan limits card for each agent, and the Active list with its lifecycle chips and the Rule menu](/img/dashboard/overview.webp)
 
 | Headline | Shown when |
 |---|---|
@@ -321,7 +325,7 @@ The sentence the agent wrote after the status word shows beside the outcome, in 
 
 **Pipeline** answers: where does each issue stand on its way from the tracker to the end of its pull request? It shows the same active issues as **Overview**, plus the issues that ended today, each as a lane across the stations of the workflow.
 
-![Pipeline with a lane for each issue across the stations of the workflow, from Tracker and Agent through the pull request reaction stations under a PR loop bracket to End, a stage meter under the Agent station, and a legend below the lanes](/img/dashboard/pipeline.webp)
+![Pipeline with the two issues that need attention linked under the title, lifecycle chips, and a lane for each issue across the stations of the workflow, from Tracker and Agent through the pull request reaction stations under a PR loop bracket to Terminal, with the stage named under the Agent station](/img/dashboard/pipeline.webp)
 
 The standfirst names how many items need attention and links the issue of each, up to eight, followed by the number of further issues; it reads "Nothing needs attention." when none does. The **Active** panel, with its issue count, lifecycle chips, and **Rule** menu, works as on **Overview**, and the chips add **Ended today**. `L` and the rail move between the two screens.
 
@@ -357,7 +361,7 @@ A legend under the lanes explains every mark in use. With more than 24 lanes the
 
 The peek is a drawer that shows one issue over **Overview** or **Pipeline** without leaving the list. It opens from a click on a row or lane, or from `Space` on the selected row, and it has its own address, so it can be shared. While it is open the list holds still, and the live indicator reads **Holding**. `J` and `K` move the peek to the neighboring issue, and `Esc`, `Space`, the **Close** button, or the browser's Back button close it. **Open page** opens the [issue page](#issue-page).
 
-![The peek drawer open over Overview for an issue that reached done, with its title, Sortie's sentence, its lane and stage meter, the Last session and Open issue buttons, the Route, Agent, Sessions, and Spent facts, and the last runs under So far](/img/dashboard/issue-peek.webp)
+![The peek drawer open over Overview for an issue that was merged, with its title, Sortie's sentence, its lane, the Last session and Issue buttons, the Route, Agent, Sessions, Spent, and Pull request facts under Details, and the runs under What happened so far](/img/dashboard/issue-peek.webp)
 
 | Part | Contents |
 |---|---|
@@ -374,7 +378,7 @@ An issue Sortie no longer knows reads "Sortie no longer knows" followed by its k
 
 The issue page answers: what happened to this issue, what happens next, and what has it cost? It opens from the title of an issue on **Overview**, **Pipeline**, and **History**, from the peek, from the palette, and from the **Overview** tiles, and `Esc` returns to the screen it was opened from.
 
-![Issue page of a finished issue with its breadcrumb, title, and sentence, a Pipeline card with every station passed, folded stage chapters, a Pull request chapter with a run card, and the Budget and cost and Route panels in the margin](/img/dashboard/issue-page.webp)
+![Issue page of a finished issue with its breadcrumb, title, and sentence, a Pipeline panel with every station passed, folded stage chapters, a PR loop chapter with a run card, and the Budget and cost, Route, and Issue panels in the margin](/img/dashboard/issue-page.webp)
 
 The page opens with the issue's title, with Sortie's sentence about it as the standfirst, and, for a running issue whose agent has been quiet, a stall notice. At the end of the title line stand the buttons **Open live session** or **Last session**, **Issue**, and **PR**. Under the header a **Pipeline** panel draws the issue's [lane](#pipeline) with the station names and details, the stage note, and, at reaction stations, the counts. From 1280 px wide the story sits beside a margin of panels. Below that the margin follows the story.
 
@@ -404,7 +408,7 @@ A failed read of run history shows "Run history could not be read." above the st
 
 The session view answers: what is this agent doing, or what did it do? It shows one agent session of one issue, live while the session runs and from the stored events once it ends. It opens from a run card, from the **Open live session** and **Last session** buttons, from `O`, and from the palette. `Esc` returns to the issue page.
 
-![Session view of a finished session with its facts line, an Events pane with turns and folded tool calls, and the Usage, Cost per model, Skills, Session, and Sessions panels](/img/dashboard/agent-session.webp)
+![Session view of a finished session with its facts line, an Outcome panel, an Events pane with turns and folded tool calls, and the Sessions, Usage, Skills, and Details panels](/img/dashboard/agent-session.webp)
 
 The title is "Session N", a colon, and the issue title. A button that reads "Open" and the issue's identifier opens the issue page. The standfirst is a line of facts: agent kind, model, route, the reaction that started the session when a pull request fix did, the SSH host when one is used, its time span and duration, and its status, such as "Running, turn 3 of 20", "Succeeded, 4 turns", or "Action required, 4 turns", with no turn count while the run completed no turn (see [run outcome words](#run-outcome-words)). A running session whose agent has sent no event for longer than usual shows a stall notice, and a running session with no stall timeout shows a notice that stall detection is off. A finished session shows an **Outcome** panel under the header, alarmed only when the run failed. It gives the error when the run recorded one, then the sentence the agent wrote with a declared outcome in curly quotes, then, for the newest session of an issue that has nothing running, the sentence the issue page shows for what happens next. The status in the standfirst is not repeated in the panel.
 
@@ -438,7 +442,7 @@ An address that names no session reads "No such session". The [HTTP API](/refere
 
 **History** answers: what finished, how did it end, and what did it use? It lists finished runs grouped by issue, the issue with the newest ending first, 20 issues at a time. **Show more issues** loads the next 20. The [**Tokens** and **Cost** switch](#tokens-and-cost-switch) at the end of the title line chooses whether the screen shows tokens or estimated cost.
 
-![History grouped by issue, with the Issue key field and the Rule, Run status, and Hop to filters above a table of runs with their status, rule, agent and model, duration, turns, estimated cost, and finish time](/img/dashboard/history.webp)
+![History grouped by issue, with a Tokens and Cost switch, the Issue key field, and the Rule, Run status, and Hop to filters above a table of runs with their status, rule, agent and model, skills, duration, turns, estimated cost, and finish time](/img/dashboard/history.webp)
 
 The **Runs** panel holds the table, with the filters at the end of its title line, and each filter is part of the address.
 
@@ -469,7 +473,7 @@ With no run on record the screen reads "No run has finished yet." A filter that 
 
 **Analytics** answers: how do runs go over time, and where do they spend their effort? The standfirst names the range, as in "Runs finished in the last 7 days." or, for **All time**, "Every run on record.". At the end of the title line, the [**Tokens** and **Cost** switch](#tokens-and-cost-switch) chooses whether the screen shows tokens or estimated cost, and a range menu picks **Last 24 hours**, **Last 7 days** (the default), **Last 30 days**, **Last 90 days**, or **All time**, and hovering the menu gives the start of the range. A range without a run reads "No run finished in this range." (or "No run has finished yet." for **All time**). Warnings about the report, such as a database written before Sortie recorded a figure, appear above the figures.
 
-![Analytics over the last 7 days with the success rate and summary figures, the Outcomes bar, the Spend chart, a stage chain funnel table, and the By rule breakdown table](/img/dashboard/analytics.webp)
+![Analytics over the last 7 days with a Tokens and Cost switch, the success rate and summary figures, the Outcomes bar, the Spend chart split by token kind, a stage chain funnel table, and the By rule breakdown table](/img/dashboard/analytics.webp)
 
 The **Summary** panel opens with the success rate, large, and "N of M runs succeeded" beside it. The figures follow in one row.
 
@@ -840,4 +844,4 @@ Arrow keys with `Ctrl`, `Alt`, or `Cmd` held stay with the browser.
 
 **Analytics** adds commands of its own, which have no key: **Zoom in** while a selection is open and zooming would change the chart, and **Zoom out** and **Reset zoom** while the chart is zoomed. Typing narrows the commands and adds the groups below. **Issues** lists active issues whose key or title contains the text (the first 8), then finished issues from run history that match by key or title (up to 5 more), each with its [status word](#status-word-and-mark) under the name. **Sessions** lists the live sessions of matching running issues, named "key live session", and the finished sessions of the issues found, named "key session N" with the route, [outcome word](#run-outcome-words), and start time (up to 8 in all). Choosing an issue opens its page, and choosing a session opens its view. A search with no match reads "Nothing matches" and the text, and a failed history lookup reads "Run history could not be read."
 
-![Command palette listing the go-to commands for each screen, Refresh now, Pause live updates, Mark everything read, the theme commands, and Keyboard shortcuts, each with its key](/img/dashboard/command-palette.webp)
+![Command palette listing the go-to commands for each screen, Refresh now, Pause live updates, Mark everything read, the theme commands, and Keyboard shortcuts, each with its key, and Sign out](/img/dashboard/command-palette.webp)
