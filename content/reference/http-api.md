@@ -1350,7 +1350,7 @@ Sortie checks every parameter before it reads anything, so a malformed request n
 
 ### Field notes
 
-The body is compact JSON with the shape of the command's `--format json` output. [Output formats](/reference/cli/#output-formats) in the CLI reference defines every field, including `summary.issues`, `spend` (see [spend by period](/reference/cli/#spend-by-period) for how the server picks `spend.period` and which turns a bucket counts), `by_model`, `by_trigger`, `by_origin`, and `by_provenance`. `summary` also holds `failed`, `stopped`, and `cancelled`, the runs by outcome, which add up to `runs` with `succeeded`. Every `tokens` object carries `uncached`, `total` less `cache_read`, so `uncached` plus `cache_read` equals `total`.
+The body is compact JSON with the shape of the command's `--format json` output. [Output formats](/reference/cli/#output-formats-1) in the CLI reference defines every field, including `summary.issues`, `spend` (see [spend by period](/reference/cli/#spend-by-period) for how the server picks `spend.period` and which turns a bucket counts), `by_model`, `by_trigger`, `by_origin`, and `by_provenance`. `summary` also holds `failed`, `stopped`, and `cancelled`, the runs by outcome, which add up to `runs` with `succeeded`. Every `tokens` object carries `uncached`, `total` less `cache_read`, so `uncached` plus `cache_read` equals `total`.
 
 `since` and `until` echo the resolved bounds in UTC, `null` when open. `generated_at` is the instant of the request, and a duration bound counts back from it.
 

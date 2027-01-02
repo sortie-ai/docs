@@ -719,7 +719,7 @@ The value is a finite number, and may be quoted.
 
 **Stop message.** The error stored for a stopped run reads `money ceiling reached: used $12.40 of $10.00`. Sortie displays it as `Sortie stopped the run because the issue's estimated cost, $12.40, reached its limit of $10.00.`
 
-`sortie validate` reports two cases in which the limit cannot work as intended. Neither blocks dispatch, and the running service does not log them:
+`sortie validate` reports two cases in which the limit cannot work as intended. Neither blocks dispatch, and the running service does not log these checks. It logs the message under **Incomplete cost** once a finished run of an issue has no full cost:
 
 - `agent.max_cost_usd.no_usage_reporting`: sessions of the agent kind report no token usage, so they never reach the limit.
 - `agent.max_cost_usd.no_rate_source`: no price source is configured, so no rate prices a new run. Costs already recorded still count and can hold an issue.

@@ -70,7 +70,7 @@ The `--dry-run` flag suppresses server startup regardless of port or host settin
 
 `--version` (or `-V`) and `-dumpversion` take precedence over `--dry-run` when both are provided.
 
-The startup sequence through preflight validation is identical to a normal run. The dry-run branch diverges after step 9 of the [startup sequence](#startup-sequence). It takes no database lock, so it can run beside a Sortie that uses the same database.
+The startup sequence through preflight validation is identical to a normal run. The dry-run branch diverges after step 9 of the [startup sequence](#startup-sequence-1). It takes no database lock, so it can run beside a Sortie that uses the same database.
 
 #### Dry-run output
 
@@ -381,7 +381,7 @@ Checks that a workflow file is loadable, its configuration parses without type e
 sortie validate [--format text|json] [--render EVENT[:CASE]] [workflow-path]
 ```
 
-The validation pipeline runs the same checks as the main startup path through preflight validation (steps 1–5 of the [startup sequence](#startup-sequence)), then exits. No `.sortie.db` file is created.
+The validation pipeline runs the same checks as the main startup path through preflight validation (steps 1–5 of the [startup sequence](#startup-sequence-1)), then exits. No `.sortie.db` file is created.
 
 #### Validation scope
 
@@ -441,67 +441,125 @@ The pipeline does **not** check:
 
 #### Advisory warnings
 
-Beyond the error-level checks above, `validate` runs static analysis on the front matter and the prompt templates, checks the resolved configuration for likely-wrong patterns, and reports the advisories recorded while that configuration was built or loaded, emitting **warnings** in every case.
+A warning marks a setting that Sortie accepts although it has no effect, probably isn't what was meant, or is deprecated. Sortie behaves the same with or without the warning. With warnings alone, `valid` is `true` and the exit code is `0`.
 
-Warnings do not block validity: `valid` remains `true` and the exit code is `0` when only warnings are present. Runtime behavior is unchanged; warnings surface patterns that the orchestrator would silently accept, that would produce unexpected output, or that it would otherwise only report through the run log.
+**Not every warning reaches the run log, and `sortie validate` does not report every warning:**
 
-`validate` groups these warnings by what produced them: static analysis of the front matter, static analysis of the prompt templates, checks on the resolved configuration, and advisories recorded while the configuration was built or loaded, plus adapter-specific warnings when the tracker adapter declares config validation (see [adapter-specific warning check values](#adapter-specific-warning-check-values)):
+| Warnings | `sortie validate` | [`--dry-run`](#--dry-run) and the log of a running Sortie |
+|---|---|---|
+| [Recorded advisories](#recorded-advisories) | Reported | Reported |
+| Front matter, prompt template, configuration check, and tracker adapter warnings | Reported | Not reported |
+| Warnings about [`worker` settings](/reference/workflow-config/#worker), such as an `ssh_pass_env` variable that is not set | Not reported, except an unset `$VAR` | Reported |
 
-**Front matter analysis:**
+A spending limit without a price source is a configuration check. When `agent.max_cost_usd` is above `0` and no price source is configured, `sortie validate` reports `agent.max_cost_usd.no_rate_source`, and a running Sortie does not log that check. Once an issue below the limit has a finished run whose cost is missing or partial, a running Sortie logs `money budget cannot be fully evaluated, allowing dispatch`. For `agent.max_daily_cost_usd`, `agent.max_weekly_cost_usd`, and `agent.max_monthly_cost_usd`, the message is `spend ceiling cannot be fully evaluated, allowing dispatch`, and a running session can cause it too.
 
-- **Unknown top-level keys** (`unknown_key`). A top-level YAML key that is not a core section (`tracker`, `polling`, `workspace`, `hooks`, `agent`, `db_path`, `self_review`, `reactions`, `dispatch`, `notifications`), not a recognized extension (`server`, `logging`, `worker`), and not the adapter pass-through block matching the configured `tracker.kind` or `agent.kind`. Catches typos like `trackers:` instead of `tracker:`.
-- **Unknown sub-keys** (`unknown_sub_key`). A key inside a known section that does not match any defined field. For example, `tracker.typo_endpoint` or `hooks.before_launch`. Sub-objects named after the section's adapter kind are exempt (e.g., `tracker.jira` when `tracker.kind` is `jira`).
-- **Type mismatches** (`type_mismatch`). A value whose YAML type does not match the expected type for a field. For example, `hooks.timeout_ms: "not-a-number"` or `tracker.kind: 123`. Also covers semantic issues: a non-positive `hooks.timeout_ms` that falls back to the default, and non-numeric or non-positive entries in `agent.max_concurrent_agents_by_state` that are silently ignored at runtime.
-- **Ineffective token warning threshold** (`ineffective_setting`). `agent.token_warning_percent` is set above `0` while `agent.max_tokens` is `0`, so the threshold derives from a ceiling that is not in force and never fires. Raise `agent.max_tokens` above `0`, or leave `token_warning_percent` unset.
-- **Unresolved extension variable** (`unresolved_extension_var`). A `$VAR` or `${VAR}` reference inside a top-level key outside the core schema, such as an adapter pass-through block or `server`, `logging`, or `worker` (for example `github.api_key` or `worker.ssh_hosts[0]`), whose named environment variable is unset or empty at the time the workflow loads. Fires once per field, naming every unset variable the field references; a field where only some of several variables are set still warns about the ones that are not.
+[Advisory warning check values](#advisory-warning-check-values) gives the meaning of each check, without its group. The entries here add the group, the exact conditions, and what ends the warning.
 
-**Template static analysis:**
+Warnings also print beside errors. A workflow file that does not load prints its error and, at most, front matter warnings.
 
-Each template warning starts with the file and the line that hold the fault, in the form `<file> (line <n>): <message>`. The file is an absolute path. For the prompt body, the line counts from the top of `WORKFLOW.md`, front matter included. A fault inside a shared block is reported at its line in the partial, and the same fault reached from several templates is reported once.
+##### Front matter warnings
 
-Dot-context, unknown-variable, and unknown-field warnings cover the body, the default template, and every rule template, and a call that passes the root data (`{{ template "name" . }}` outside a `{{ range }}` or `{{ with }}` body) carries the check into the shared block. A call that passes anything else does not. A template that fails to load produces the load error and no template warnings.
+- **`unknown_key`**: these top-level keys are known and never draw it:
+  - `tracker`, `polling`, `workspace`, `hooks`, `agent`, `db_path`, `self_review`, `comment_feed`, `reactions`, `dispatch`, and `notifications`
+  - `server`, `logging`, `worker`, `token_rates`, `price_table`, and `access`
+  - the block named after the configured `tracker.kind`, and after each agent kind that `agent.kind`, `dispatch.default.agent`, or a `dispatch.rules[i].agent` names
+- **`unknown_sub_key`**: for example `hooks.before_launch`.
+- **`type_mismatch`**: for example `hooks.timeout_ms: "not-a-number"`, or a single string for `tracker.active_states`. In some fields a wrong type is an error instead, as with `tracker.kind: 123`. A `hooks.timeout_ms` that is not positive falls back to `60000`, and an invalid entry of `agent.max_concurrent_agents_by_state` is ignored.
+- **`ineffective_setting`** for `agent.token_warning_percent`: the token warning never fires. Setting `agent.max_tokens` above `0`, or removing `token_warning_percent`, ends it. The same check covers [handoff hold settings](#recorded-advisories).
+- **`unresolved_extension_var`**: one warning per field, such as `github.api_key` or `worker.ssh_hosts[0]`. It names every variable of the field that is unset or empty when the workflow loads, even if others in the same field are set.
 
-- **Dot-context misuse** (`dot_context`). A reference to a top-level data key (such as `.issue`, `.run`, or `.stage`) inside a `{{ range }}` or `{{ with }}` block where the dot has been redefined. Almost always a bug. Use the `$` prefix (`$.issue.title`) to reach root data from inside these blocks.
-- **Unknown template variable** (`unknown_var`). A top-level variable reference not in the template data contract. For example, `{{ .config }}` or `{{ $.settings }}`. Valid top-level variables are `.issue`, `.attempt`, `.run`, `.stage`, and the variables reactions add, such as `.ci_failure`; the message lists them all.
-- **Unknown sub-field** (`unknown_field`). A sub-field of a known top-level variable that does not exist in the domain schema. For example, `{{ .run.foo }}` or `{{ .issue.nonexistent }}`. Also flags sub-field access on scalar variables like `{{ .attempt.something }}`.
-- **Unused shared block** (`unused_partial`). A `{{ define }}` block in a file listed under [`dispatch.partials`](/reference/workflow-config/#partials) that no prompt template calls, directly or through another block. The warning names the block and its line in the partial, and reads `template "<name>" is defined but no prompt template calls it`. One warning per block, in the order the partials load. Call the block from a template with `{{ template "<name>" . }}`, or delete it, to end the warning.
+##### Prompt template warnings
 
-**Configuration checks:**
+Each message has the form `<file> (line <n>): <message>`, with an absolute path. For the prompt body, lines count from the top of `WORKFLOW.md`, front matter included. A fault in a shared block is reported once, at its line in the partial, however many templates reach it.
 
-- **Unreachable `mcp_config`** (`agent.mcp_config`). An agent kind's pass-through block sets `mcp_config` (`mock.mcp_config`, for example; the `agent:` section carries no such key) for a kind whose adapter delivers the generated MCP configuration to the agent process in no form at all, so the value cannot reach the agent. `mock` is one such built-in kind, and any custom adapter declaring the same disposition draws the warning too. `claude-code`, `codex`, and `agent-client-protocol` each deliver the generated servers on a local launch and on an SSH launch, so the check never fires for them.
-- **No tool execution channel** (`agent.kind.no_tool_channel`). The agent kind delivers no channel for Sortie's tools even on a local launch, so the session can neither call them nor be told about them. It fires for every kind whose adapter declares that it never delivers the generated MCP configuration, `mock` being one such built-in kind, and for any adapter that declares no MCP disposition at all. It does not fire for a kind that delivers a channel, whether or not the session is dispatched to an SSH host. A session that loses its channel at run time, because the worker host refuses SSH port forwarding for example, is outside what validation reads; see [when a session runs without the tools](/reference/agent-extensions/#when-a-session-runs-without-the-tools).
-- **Token ceiling on a kind that reports no usage** (`agent.kind.no_usage_reporting`). `agent.max_tokens` is set against an agent kind whose registration declares no token figure, so the per-issue token ceiling has nothing to count against. Budget those sessions by time instead, through `agent.turn_timeout_ms`.
-- **Money ceiling on a kind that reports no usage** (`agent.max_cost_usd.no_usage_reporting`). `agent.max_cost_usd` is set above `0` against an agent kind whose registration declares no token figure, so there is nothing to price and the per-issue money ceiling can never be reached for that kind. Budget those sessions by time instead, through `agent.turn_timeout_ms`.
-- **Money ceiling with no rate source** (`agent.max_cost_usd.no_rate_source`). `agent.max_cost_usd` is set above `0` while no price source is configured: `price_table.embedded` and `price_table.fetch` are off, and neither a `token_rates` entry nor a price table you supply is set. No run can be priced, so the ceiling holds no issue. The check reads configuration only, so `validate` and the running service agree. A model that the configured rates do not list draws no warning. See [`token_rates`](/reference/workflow-config/#token_rates) and [`price_table`](/reference/workflow-config/#price_table) for the sources.
-- **Instance spend ceiling on a kind that reports no usage** (`agent.max_daily_cost_usd.no_usage_reporting`, `agent.max_weekly_cost_usd.no_usage_reporting`, `agent.max_monthly_cost_usd.no_usage_reporting`). The named setting is above `0` against an agent kind whose registration declares no token figure, so the ceiling counts none of that kind's spend.
-- **Instance spend ceiling with no rate source** (`agent.max_daily_cost_usd.no_rate_source`, `agent.max_weekly_cost_usd.no_rate_source`, `agent.max_monthly_cost_usd.no_rate_source`). The named setting is above `0` while no price source is configured, on the same terms as `agent.max_cost_usd.no_rate_source`, so no run can be priced and the ceiling counts no spend.
-- **Rates priced for a kind that reports no usage** (`agent.kind.no_cost_estimate`). A [`token_rates`](/reference/workflow-config/#token_rates) entry prices an agent kind whose registration declares no token figure, so the entry never prices a run of that kind. Remove the entry or move the workload to a kind that reports usage.
+`dot_context`, `unknown_var`, and `unknown_field` follow a call into a shared block only when the call passes the root data: `{{ template "name" . }}` outside `{{ range }}` and `{{ with }}`, or `{{ template "name" $ }}` anywhere.
 
-The usage checks (`agent.kind.no_usage_reporting`, `agent.max_cost_usd.no_usage_reporting`, the instance spend ceiling variants, and `agent.kind.no_cost_estimate`) read only the agent kind's registration. They do not read [`worker.ssh_hosts`](/reference/workflow-config/#worker), the kind's pass-through block, or the runtime it launches, so a kind draws the same warnings on a local launch and on an SSH launch. Every built-in kind declares a token figure and never draws them. They fire only for a custom adapter whose registration declares amounts the agent reports and no token figure.
+- **`unknown_var`**: for example `{{ .config }}` or `{{ $.settings }}`. Known variables are `.issue`, `.attempt`, `.run`, `.stage`, `.park`, `.comment_feed`, and those that reactions add, such as `.ci_failure`. The message lists them all.
+- **`unknown_field`**: also covers a field of a variable that has none, such as `{{ .attempt.something }}`.
+- **`unused_partial`**: one warning per block, in the order the partials load. It ends when a template calls the block with `{{ template "<name>" . }}`, or when the block is deleted.
 
-Every check in this group runs for every agent kind the configuration can reach, including one named only by a [dispatch rule](/reference/workflow-config/#dispatch), and each kind reports its own warning.
+##### Configuration check warnings
 
-**Recorded advisories:**
+`agent.mcp_config`, the `.no_usage_reporting` checks, and `agent.kind.no_cost_estimate` report each agent kind the configuration can reach, and each [dispatch rule](/reference/workflow-config/#dispatch) that has its own settings block. A kind that only such rules choose is reported through the rules alone. The message for a rule opens with `dispatch rule "<name>" (dispatch.rules[<i>].<kind>): `. `agent.kind.no_tool_channel` reports once per kind, and the `.no_rate_source` checks once per setting.
 
-- **Label-commands poll interval clamped** (`reactions.label_commands.poll_interval_ms.clamped`). [`reactions.label_commands.poll_interval_ms`](/reference/workflow-config/#reactionslabel_commands) is set below its floor of `30000`; the floor is used instead.
-- **Env file missing** (`env_file.missing`). The file named by [`--env-file`](#--env-file) or `SORTIE_ENV_FILE` does not exist; no values are read from it.
-- **Env override replaced a non-mapping section** (`env_override.section_replaced`). A [`SORTIE_*` override](/reference/environment/#configuration-overrides) targets a section that is not a YAML mapping; the section is replaced with one holding only the overridden settings.
-- **Deprecated agent kind** (`agent.kind.deprecated`). A reachable agent kind is registered as deprecated: it still runs unchanged. `sortie validate` prints `agent kind "<kind>" is deprecated and will be removed in a later release; use agent kind "<replacement>" instead`. The run log carries the message `agent kind is deprecated and will be removed in a later release` with the attributes `agent_kind` and `replacement_kind`. One warning per deprecated kind, for every kind named by `agent.kind`, `dispatch.default.agent`, or a `dispatch.rules[i].agent`. Move the workflow to the replacement kind to end it.
-- **Converted agent kind** (`agent.kind.retired`). No agent kind is currently retired, so nothing raises this warning. For a [retired agent kind](/reference/workflow-config/#converted-agent-kinds), Sortie converts the configuration onto the replacement kind at load and warns once per kind. `sortie validate` prints a message that opens `agent kind "<kind>" was removed, so this configuration was converted to agent kind "<replacement>"` and says what to write in the workflow file instead. The run log carries the message `agent kind was removed and its configuration was converted to the replacement kind; the conversion will be removed in a later release` with the attributes `agent_kind`, `replacement_kind`, and `detail`, which holds the `sortie validate` text.
-- **Effort on a kind that passes none** (`agent.effort.not_forwarded`). A reachable agent kind whose adapter passes no reasoning level to its agent, such as `mock`, has a non-empty `effort`, or an `effort` of another type, in its settings block, so the setting has no effect. One warning per such kind, for every kind named by `agent.kind`, `dispatch.default.agent`, or a `dispatch.rules[i].agent`, and one more per dispatch rule of such a kind whose resolved block carries an `effort`, written in the rule or inherited, with the message opening `dispatch rule "<name>" (dispatch.rules[<i>].<kind>): `.
-- **Rule changes the model and keeps an inherited effort** (`agent.effort.inherited`). A [dispatch rule](/reference/workflow-config/#rule-settings-blocks) writes `model` in its settings block, does not write `effort`, and inherits a non-empty `effort` from the top-level block of its kind. Level names depend on the model, so the inherited level may not exist for the rule's model. The message reads `dispatch rule "<name>" (dispatch.rules[<i>].<kind>) sets model and inherits effort "<level>" from the top-level <kind> block; level names depend on the model, so write effort in the rule to choose the level for its model, or effort: null to clear it`. One warning per such rule.
-- **Deprecated tracker comment flag** (`tracker.comments.on_dispatch.deprecated`, `tracker.comments.on_completion.deprecated`, `tracker.comments.on_failure.deprecated`). The flag resolves to `true`, from the workflow file or from its `SORTIE_TRACKER_COMMENTS_*` variable. The flag keeps posting, and the message names the events to list in a `tracker_comment` entry of [`notifications`](/reference/workflow-config/#notifications). One warning per flag.
-- **Deprecated comment escalation** (`reactions.<kind>.escalation.deprecated`). A reaction with a provider sets `escalation: comment`. The message names `escalation: none` and the `escalation.<kind>` event to list in a `tracker_comment` entry. One warning per reaction.
-- **Handoff hold setting with no effect** (`ineffective_setting`). `reactions.ci_failure.hold_handoff` is `true` without a `provider`, or `hold_timeout_ms` is written while `hold_handoff` is not `true`. Name the provider, turn the hold on, or remove the key.
-- **Implicit tracker comment** (`notifications.tracker_comment.implicit_auto_merge`, `notifications.tracker_comment.implicit_budget_hold`, `notifications.tracker_comment.implicit_handoff`). A tracker is configured, no `tracker_comment` entry exists, and the workflow relies on the auto-merge success comment (the auto-merge reaction has a provider), the budget-hold comment (`agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd` is above `0`), or the comment on a handoff without passed checks (`hold_handoff` is on with a CI provider). The comment keeps posting. Adding an entry that lists `auto_merge.merged`, `budget.held`, or `escalation.ci_failure` ends the warning, and an entry that omits the event ends the comment.
-- **Template without the agent's statement** (`notifications[<i>].templates[session.stopped].agent_text`). A `session.stopped` template compiles and neither prints `agent_text` nor includes `sortie.default`, so the destination never shows the agent's statement. One warning per template. The run log carries the message `notification template omits the agent statement` with the attribute `setting`.
-- **Notification entry without `events`** (`notifications[<i>].events.missing`). An entry of kind `webhook`, `slack`, `telegram`, or `discord` omits `events` and so receives `agent.message` only. The message suggests `events: [agent.message]`. One warning per entry.
-- **Invalid token rate entry** (`token_rates`). The block or an entry has the wrong type, an entry uses an empty key or unknown key, a rate is invalid, or a kind entry lacks `input_per_mtok` or `output_per_mtok`. The warning names the rejected value or incomplete entry; the workflow remains valid.
-- **Kind entry turns off per-model pricing** (`token_rates.per_kind`). A [`token_rates`](/reference/workflow-config/#kind-entries) entry is keyed by an agent kind, so it prices every model of that kind alike. One warning per such entry. Key the entry by a model name to price that model alone.
-- **Incomplete entry for an unlisted model** (`token_rates.model_incomplete`). A [`token_rates`](/reference/workflow-config/#model-entries) entry is keyed by a model that the price table the configuration selects does not list, and it leaves one of its four rates unset. That table is your [`price_table.replace_file`](/reference/workflow-config/#price_table) when set, else the built-in table. The warning names the unset rates. The entry still prices the classes it sets, and a run that spends an unset class is recorded as partial.
-- **Session budget shorter than a stage chain** (`dispatch.next.max_sessions`). `agent.max_sessions` is above `0` and smaller than the number of runs the longest stage chain needs, one per rule on it, so an issue on that chain exhausts its session budget before the chain ends. The message reads `agent.max_sessions <n> is smaller than the <runs> runs the longest stage chain needs (<path>); an issue on it exhausts its session budget before the chain ends`, where `<path>` lists the chain's rule names, as in `specify -> implement`. One warning, for the longest chain.
+- **`agent.mcp_config`, `agent.kind.no_tool_channel`**: of the built-in kinds, only `mock` draws them.
+  - `claude-code`, `codex`, and `agent-client-protocol` never do, on a local or an SSH launch.
+  - A custom adapter draws both when it declares that it delivers no MCP configuration, and `agent.kind.no_tool_channel` also when it declares nothing about it.
+  - `mcp_config` belongs in the block of the kind, as in `mock.mcp_config`. The `agent` section has no such key.
+  - A session that loses its tools at run time draws no warning. See [when a session runs without the tools](/reference/agent-extensions/#when-a-session-runs-without-the-tools).
+- **`.no_usage_reporting` checks, `agent.kind.no_cost_estimate`**: no built-in kind draws them. They fire for a custom adapter that declares reported amounts and no token figure, and are the same for local and SSH launches.
+  - [`agent.turn_timeout_ms`](/reference/workflow-config/#agent) limits such sessions by time instead. With `agent.max_tokens` set, a running Sortie logs `token ceiling cannot bound this run` when it starts one.
+  - `agent.kind.no_cost_estimate` ends when the `token_rates` entry is removed, or the work moves to a kind that reports usage.
+- **`.no_rate_source` checks**: no price source is configured when [`price_table.embedded` and `price_table.fetch`](/reference/workflow-config/#price_table) are off, and neither a [`token_rates`](/reference/workflow-config/#token_rates) entry nor a price table of your own is set. A model that the configured rates do not list draws no warning.
 
-Each of these is recomputed fresh every time the configuration is built. `sortie validate` and `sortie` [`--dry-run`](#--dry-run) report every currently-applicable advisory on every invocation, with no memory of an earlier run. The long-running process is the exception: its run log records an advisory once, on the load that first produces it, and logs it again only when the set of advisories changes so that it is new again, after the condition cleared and returned or with different attributes. The record of what was logged lives in memory for the life of the process, so a restart logs it again immediately if the condition still holds. A deprecated kind therefore warns once per running process until the workflow stops reaching it. None of them affect `valid` or the exit code.
+##### Tracker adapter warnings
+
+| Check | Tracker | Condition |
+|---|---|---|
+| `tracker.states.overlap` | GitHub, GitLab, Gitea, Jira, Linear | A state is in both `active_states` and `terminal_states`, regardless of case. |
+| `tracker.active_states.untrimmed_element`, `tracker.terminal_states.untrimmed_element` | GitHub, GitLab, Gitea, Jira | An entry has leading or trailing white space. On Linear this is an error. |
+| `tracker.endpoint.insecure` | GitLab, Gitea | `tracker.endpoint` uses `http`, so the token travels unencrypted. |
+| `tracker.endpoint.api_suffix` | GitLab, Gitea | `tracker.endpoint` already ends in the API path, which the adapter adds itself. On Jira this is an error. |
+| `tracker.api_key.sortie_gitea_token_hint`, `tracker.api_key.sortie_linear_api_key_hint` | Gitea, Linear | `tracker.api_key` is empty, and `SORTIE_GITEA_TOKEN` or `SORTIE_LINEAR_API_KEY` is set. |
+| `tracker.api_key.sortie_gitea_token_missing`, `tracker.api_key.sortie_linear_api_key_missing` | Gitea, Linear | `tracker.api_key` is empty, and that variable is not set. |
+| `tracker.api_key.gitea_whitespace`, `tracker.api_key.linear_whitespace` | Gitea, Linear | The key has leading or trailing white space, so authentication fails. |
+| `tracker.api_key.linear_prefix` | Linear | The key does not start with `lin_api_`. |
+| `tracker.project.format` | Linear | `tracker.project` contains a slash. |
+
+The API key checks of the other adapters are listed for [GitHub](#adapter-specific-warning-check-values) and [GitLab](/reference/adapter-gitlab/#offline-validation).
+
+These errors are not listed on the page of their adapter:
+
+- `tracker.issue_types.invalid` (GitLab): `tracker.issue_types` holds a value other than `issue`, `incident`, `test_case`, or `task`.
+- `tracker.endpoint.missing`, `tracker.endpoint.invalid`, `tracker.query_filter.invalid` (Gitea): `tracker.endpoint` is empty or not an absolute `http` or `https` URL, or `tracker.query_filter` is refused.
+- `codex.<key>.wrong_type`, `claude-code.<key>.wrong_type`: a string key of the block holds a value of another type.
+
+##### Recorded advisories
+
+`sortie validate` and `--dry-run` report every recorded advisory that applies, each time they run. A running Sortie logs one at the first poll tick after the load that produced it. It logs the advisory again only after the condition cleared and came back, after its details changed, or after a restart. A log that has gone silent therefore does not mean that the setting is fixed.
+
+Each advisory covers one item: one agent kind, rule, flag, reaction, entry, or template.
+
+`env_file.missing`, `env_override.section_replaced`, `reactions.label_commands.poll_interval_ms.clamped`, and `notifications[<i>].templates[session.stopped].agent_text` are recorded advisories too. The [check table](#advisory-warning-check-values) has their conditions.
+
+**Agent kinds and effort:**
+
+- **`agent.kind.deprecated`**: reads `agent kind "<kind>" is deprecated and will be removed in a later release; use agent kind "<replacement>" instead`. It covers every kind that `agent.kind`, `dispatch.default.agent`, or a `dispatch.rules[i].agent` names, and ends when none of them names the kind.
+- **`agent.kind.retired`**: opens with `agent kind "<kind>" was removed, so this configuration was converted to agent kind "<replacement>"` and says what to write instead.
+- **`agent.effort.not_forwarded`**: of the built-in kinds, only `mock` draws it. An `effort` counts as set when it is a non-empty string or a value of another type. A dispatch rule with its own settings block for such a kind draws its own warning, whether it writes `effort` or inherits it, and the message opens with `dispatch rule "<name>" (dispatch.rules[<i>].<kind>): `.
+- **`agent.effort.inherited`**: level names depend on the model, so the inherited level may not exist for the model of the rule. Writing `effort` in the rule ends the warning, as a level for that model or as `null` to send no level.
+
+**Notifications and comments:**
+
+- **`tracker.comments.<flag>.deprecated`**: the flag can come from the workflow file or from its `SORTIE_TRACKER_COMMENTS_*` variable.
+- **`reactions.<kind>.escalation.deprecated`**: applies to a reaction that has a provider. The replacement is `escalation: none` with the event `escalation.<kind>` in a `tracker_comment` entry of [`notifications`](/reference/workflow-config/#notifications).
+- **`notifications.tracker_comment.implicit_*`**: a tracker is configured, and the workflow relies on a comment that still posts without a `tracker_comment` entry. Adding such an entry ends the warning. The comment then posts only if the entry lists its event:
+
+  | Check ends in | Drawn when | Event |
+  |---|---|---|
+  | `implicit_auto_merge` | The auto-merge reaction has a provider. | `auto_merge.merged` |
+  | `implicit_budget_hold` | `agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd` is above `0`. | `budget.held` |
+  | `implicit_handoff` | `reactions.ci_failure` has a provider and `hold_handoff: true`. | `escalation.ci_failure` |
+
+- **`notifications[<i>].events.missing`**: the entry receives `agent.message` only. Writing `events: [agent.message]` keeps that and ends the warning.
+- **`ineffective_setting`** for a handoff hold: `reactions.ci_failure.hold_handoff` is `true` without a `provider`, or `hold_timeout_ms` is written while `hold_handoff` is not `true`. It ends when the provider is named, the hold is turned on, or the key is removed.
+
+**Rates and stage chains:**
+
+- **`token_rates`**: names the rejected value or the incomplete entry. An entry for an agent kind is incomplete without `input_per_mtok` or `output_per_mtok`.
+- **`token_rates.per_kind`**: ends when the entry is keyed by a model name, which prices that model alone.
+- **`token_rates.model_incomplete`**: names the missing rates. See [model entries](/reference/workflow-config/#model-entries).
+- **`dispatch.next.max_sessions`**: a chain needs one run per rule on it. Only the longest chain is reported, by its rule names, as in `specify -> implement`.
+
+The run log and `--dry-run` word an advisory differently from `validate`, leave out the check name, and carry the details as attributes. For example:
+
+| Check | Message in the log | Attributes |
+|---|---|---|
+| `agent.kind.deprecated` | `agent kind is deprecated and will be removed in a later release` | `agent_kind`, `replacement_kind` |
+| `agent.kind.retired` | `agent kind was removed and its configuration was converted to the replacement kind; the conversion will be removed in a later release` | `agent_kind`, `replacement_kind`, `detail` (the `validate` text) |
+| `tracker.comments.<flag>.deprecated`, `reactions.<kind>.escalation.deprecated`, `notifications.tracker_comment.implicit_*`, `notifications[<i>].events.missing` | `deprecated configuration in use` | `setting`, `replacement` |
+| `ineffective_setting` for a handoff hold | `setting has no effect` | `field`, `reason` |
+| `notifications[<i>].templates[session.stopped].agent_text` | `notification template omits the agent statement` | `setting` |
 
 #### Arguments
 
@@ -566,7 +624,7 @@ Warning-only output (exit `0`):
 ```
 warning: unknown_key: trackers: unknown top-level key "trackers"
 warning: dot_context: /srv/sortie/WORKFLOW.md (line 24): did you mean "$.issue.identifier" instead of ".issue.identifier"? Inside a {{ range }}/{{ with }} block (including arguments to nested range/with), dot refers to the current element, not root data
-warning: unknown_var: /srv/sortie/partials/shared.md (line 1): unknown template variable ".config"; valid top-level variables are: .issue, .attempt, .run, .stage, .ci_failure, .review_comments, .bot_review_comments, .merge_conflict, .label_review, .label_fix
+warning: unknown_var: /srv/sortie/partials/shared.md (line 1): unknown template variable ".config"; valid top-level variables are: .issue, .attempt, .run, .stage, .park, .comment_feed, .ci_failure, .review_comments, .bot_review_comments, .merge_conflict, .label_review, .label_fix
 warning: unknown_field: /srv/sortie/rules/bug.md (line 1): unknown field ".run.foo"; known fields: is_continuation, max_turns, turn_number
 warning: unused_partial: /srv/sortie/partials/shared.md (line 2): template "footer" is defined but no prompt template calls it
 ```
@@ -687,7 +745,7 @@ Warning diagnostics use a separate set of check values. They appear only in the 
 | `ineffective_setting` | `agent.token_warning_percent` is set above `0` while `agent.max_tokens` is `0`, so the token warning threshold derives from a ceiling that is not in force. Or a [handoff hold setting](/reference/workflow-config/#reactionsci_failure) has no effect. |
 | `unresolved_extension_var` | A `$VAR` or `${VAR}` reference inside an extension field (an adapter pass-through block, a dispatch rule's settings block, or `server`, `logging`, `worker`) whose named environment variable is unset or empty. |
 | `dot_context` | Reference to a top-level data key (such as `.issue`, `.run`, or `.stage`) inside a `{{ range }}` or `{{ with }}` block where dot is the current element, not root data. Use `$` prefix to fix. |
-| `unknown_var` | Top-level template variable not in the data contract. Valid variables: `.issue`, `.attempt`, `.run`, `.stage`, and the variables reactions add. |
+| `unknown_var` | Top-level template variable not in the data contract. Valid variables: `.issue`, `.attempt`, `.run`, `.stage`, `.park`, `.comment_feed`, and the variables reactions add. |
 | `unknown_field` | Sub-field of a known top-level variable that does not exist in the domain schema (e.g., `.issue.nonexistent`, `.run.foo`). |
 | `unused_partial` | A `define` block in a [`dispatch.partials`](/reference/workflow-config/#partials) file that no prompt template calls. |
 | `agent.mcp_config` | An agent kind's pass-through block sets `mcp_config` for a kind whose adapter delivers the generated MCP configuration to the agent process in no form at all, so the value cannot reach the agent. |
@@ -729,6 +787,7 @@ The GitHub adapter (`tracker.kind: github`) produces these warning checks:
 | `tracker.api_key.github_token_hint` | `tracker.api_key` is empty but the `GITHUB_TOKEN` environment variable is set. Consider using `api_key: $GITHUB_TOKEN`. |
 | `tracker.api_key.github_token_missing` | `tracker.api_key` is empty and `GITHUB_TOKEN` is not set. |
 | `tracker.states.overlap` | A label appears in both `active_states` and `terminal_states` (case-insensitive). |
+| `tracker.active_states.untrimmed_element`, `tracker.terminal_states.untrimmed_element` | An entry has leading or trailing white space. |
 
 State collisions involving `handoff_state` or `in_progress_state` are not warnings. The generic configuration layer rejects them for every `tracker.kind` before adapter validation runs, and they are reported under the `config.tracker.handoff_state` and `config.tracker.in_progress_state` check values with exit code `1`.
 
@@ -736,23 +795,30 @@ For details on each check, see [GitHub adapter validate-time checks](/reference/
 
 ### `stats`
 
-Reports how past runs went and what they cost. Sortie appends one row to `run_history` each time an agent session finishes; `stats` reads that history back over a time range and aggregates it into run counts, the number of issues those runs belong to, success rate, duration percentiles, turns, token sums, and the estimated cost recorded with each run, that spend per time period in JSON, broken down by outcome, by coding agent, by dispatch rule, by prompt template, by model, by usage provenance, by stage chain, by retry trigger, and by run origin, plus a funnel for each stage chain. The database is opened read-only, so the command is safe to run while the orchestrator is working, and it makes no network call. A running Sortie serves the same report over HTTP at [`GET /api/v1/stats`](/reference/http-api/#get-apiv1stats-run-statistics).
+Reports how past runs went and what they cost, over a range of time. Sortie adds one run to its history each time an agent session finishes, and `stats` summarizes that history. [Output formats](#output-formats-1) defines every figure and breakdown.
 
 ```
 sortie stats [--format text|json] [--since value] [--until value] [workflow-path]
 ```
 
-The workflow file supplies two things: `db_path`, which locates the database, and the [`dispatch`](/reference/workflow-config/#dispatch) section, whose stage chains define the [stage funnels](#stage-funnels). The command reads those, opens the database read-only, writes the report, and exits. It does not start the orchestrator, apply migrations, spawn agents, or write anything. It prices nothing either: it reads the cost Sortie recorded with each run when the run finished, so the [`token_rates`](/reference/workflow-config/#token_rates) the file holds now plays no part in the report.
+The command opens the database read-only and makes no network call, so it is safe to run beside a working Sortie. A running Sortie serves the same report at [`GET /api/v1/stats`](/reference/http-api/#get-apiv1stats-run-statistics).
 
-The command loads the `dispatch` section on every run, whether or not it defines a stage chain. A section that does not load, such as a rule whose prompt template file is missing, stops the command with the error on stderr, in the form `sortie validate` prints it, and exit code `1`. No report is written.
+Two parts of the workflow file shape the report: [`db_path`](/reference/workflow-config/#db_path) locates the database, and the stage chains of the [`dispatch`](/reference/workflow-config/#dispatch) section define the [stage funnels](#stage-funnels). The [`token_rates`](/reference/workflow-config/#token_rates) in the file play no part, because cost is recorded with each run.
 
-The command does not use sign-in or a role. It reads the database file, so file permissions decide who can run it. On Linux and macOS, Sortie creates a new database file that only its own account can read. It does not change the permissions of an existing file (see [files beside the database](/reference/authentication/#files-beside-the-database)). An account that may not read the file gets this error and exit code `1`:
+The whole file has to load all the same. An error in it, such as a dispatch rule whose template file is missing, stops the command with exit code `1` and no report. The error goes to stderr in the text form that `sortie validate` prints, even with `--format json`.
+
+No sign-in or role applies. Whoever can read the [database files](/reference/authentication/#files-beside-the-database) can run the command. Any other account gets this error and exit code `1`:
 
 ```
 sortie stats: no permission to read /srv/sortie/.sortie.db. Run this command as the account that runs Sortie, or as root.
 ```
 
-Another account needs read access to the `-wal` and `-shm` files beside the database as well. While no process has the database open, those files are absent, and the account also needs write access to the directory. Without it, the error ends with `attempt to write a readonly database (1544)`.
+An account other than the one that runs Sortie needs:
+
+- read access to the database and to the `-wal` and `-shm` files beside it
+- write access to the directory while no process has the database open, because those files are then absent. Without it, the error ends with `attempt to write a readonly database (1544)`.
+
+The [errors reference](/reference/errors/#sortie-admin-and-sortie-stats) lists the other messages.
 
 #### Arguments
 
@@ -805,63 +871,60 @@ Both messages exit `1`.
 
 #### Schema tiers
 
-Which figures a report can carry depends on the database it reads, not on the version of the binary reading it. The command inspects the live `run_history` column set and reports the result as `schema_tier`. There are exactly two values.
+What a report can hold depends on the database, not on the version of `sortie` that reads it. A database last used by an older release lacks newer columns. The report then leaves out the figures that need them and prints a warning, and the exit code is still `0`.
 
-**`full`**: the table carries all five optional column groups:
+The next start of Sortie with the same workflow, with or without `--once`, adds the missing columns. Only runs recorded from then on fill them, so reports that reach further back keep gaps. The exception is cost: the start that adds the cost columns prices the earlier runs, once, under the rates in force at that start. `stats` cannot add columns, because it opens the database read-only.
 
-| Group | Columns | Figures it supplies |
+`schema_tier` in the JSON report is `full` when the database has every column group in this table, and `base` when it lacks at least one:
+
+| Group | Columns | Figures |
 |---|---|---|
-| Turns | `turns_completed` | Mean turns, in the summary and in every breakdown row |
+| Turns | `turns_completed` | Mean turns |
 | Self-review | `review_metadata` | The self-review section |
-| Dispatch-rule routing | `rule_name`, `template_id` | The dispatch-rule and prompt-template breakdowns |
-| Tokens | `input_tokens`, `output_tokens`, `total_tokens`, `cache_read_tokens` | Token sums and every derived cost figure. `cache_write_tokens`, when present, adds the cache-write sum without changing the tier. |
-| Token measurement | `tokens_measured` | Which runs the coding agent could measure, and so which ones the token and cost figures cover |
+| Dispatch-rule routing | `rule_name`, `template_id` | The breakdowns by dispatch rule and prompt template |
+| Tokens | `input_tokens`, `output_tokens`, `total_tokens`, `cache_read_tokens` | Token sums |
+| Token measurement | `tokens_measured` | Which runs the token and cost figures cover |
 
-Further column groups sit outside the tier, and each supplies only the part of the report named here, so a database without one is still `full`. `configured_model`, `configured_effort`, and `reported_model` supply the [model breakdown](#model-breakdown). `chain_id`, `stage_target`, and `stage_result` supply the [stage chain breakdown](#stage-chain-breakdown). `trigger` and `reaction_kind` supply the [retry trigger breakdown](#retry-trigger-breakdown). The [run origin breakdown](#run-origin-breakdown) needs those and `first_after_hop`. The [stage funnels](#stage-funnels) need every column named so far and `agent_blocked`. Cost needs every column named so far and the recorded cost columns. The [skill calls](#skill-calls) need every column named so far and `skills`. The [usage provenance breakdown](#usage-provenance-breakdown) needs the columns cost needs, `usage_completeness`, `usage_provenance`, and the `run_reported_amounts` table, but not `skills`.
+##### Base reports
 
-**`base`**: at least one group is missing. The report falls back to run counts, the outcome breakdown, the coding-agent breakdown, and durations. Turns, tokens, cost, the dispatch-rule breakdown, the prompt-template breakdown, the configured-model breakdown, the usage provenance breakdown, the stage chain breakdown, the retry trigger breakdown, the run origin breakdown, the stage funnels, the skill calls, and the self-review section are all left out.
-
-The tier is all-or-nothing by design. A database carrying four of the five groups still reports `base`, and the report then drops the groups it does carry along with the ones it never recorded. The warning names both lists so the two are not confused:
+A `base` report has run and issue counts, the success rate, durations, the breakdowns by outcome and by coding agent, and the run and turn counts of `spend`. It leaves out the rest, including the groups that the database does have. The warning names what was never recorded and, if the database has any of the other parts, those that the report drops:
 
 ```
 warning: this database was written before sortie recorded dispatch-rule routing, tokens and cost, which runs the coding agent could measure, the model each run was configured with, stage chains, what started each run, the first run after each stage hop, which runs required action, the skill calls of each run. The report falls back to run counts and durations, so it also leaves out turns, self-review results, which this database does carry. Run sortie once with this workflow to get the full report.
 ```
 
-A degraded report is still a report: the warning goes to stderr in text mode and into `warnings` in JSON, and the exit code is `0`. In JSON, `by_rule`, `by_template`, `by_model`, `by_chain`, `chain_funnels`, `by_trigger`, `by_origin`, and `by_provenance` are empty arrays, `skill_calls` and `self_review` are `null`, and every figure the tier cannot supply is `null` rather than `0`. A null means the database never recorded that figure, not that the figure measured zero.
+In JSON, every breakdown that is left out is `[]`. `skill_calls`, `self_review`, and every amount are `null`. Here `null` means that the figure is not available, not that it is zero. The counters of runs with a missing or partial figure read `0`, the lower-bound flags `false`, and `unmeasured_units` is `[]`.
 
-The remedy is to run the orchestrator once with this workflow. Startup applies the pending migrations, and runs recorded from then on carry the full set. `stats` cannot do this itself; its read-only connection cannot apply a migration.
+##### Columns outside the tier
 
-A full-tier database that predates `cache_write_tokens` remains full. The command reports `cache_write` as `0` for those runs, whose input tokens were priced at `input_per_mtok`, matching how they were recorded before the cache-write counter existed.
+A `full` database can lack columns that Sortie added later:
 
-On a `full` database that lacks a column recorded after the tier, the report carries one warning. It names every column the database lacks and every part of the report left out, and the exit code is `0`:
+| Recorded | Columns | Part left out |
+|---|---|---|
+| The model of each run | `configured_model`, `configured_effort`, `reported_model` | The breakdown by model |
+| Stage chains | `chain_id`, `stage_target`, `stage_result` | The breakdown by stage chain |
+| What started each run | `trigger`, `reaction_kind` | The breakdown by retry trigger |
+| The first run after each stage hop | `first_after_hop` | The breakdown by run origin |
+| Which runs required action | `agent_blocked` | The stage funnels, named only when the workflow defines a stage chain |
+| The cost of each run | `estimated_cost_usd`, `cost_status` | Cost |
+| The skill calls of each run | `skills` | The breakdown by skill |
 
-```
-warning: this database was written before sortie recorded <columns>, so the report leaves out <parts>. Run sortie once with this workflow to add <it or them>.
-```
-
-Both lists run oldest first, in the form "A", "A and B", or "A, B, and C".
-
-| Recorded | Part left out |
-|---|---|
-| The model of each run | The breakdown by model |
-| Stage chains | The breakdown by stage chain |
-| What started each run | The breakdown by retry trigger |
-| The first run after each stage hop | The breakdown by run origin |
-| Which runs required action | The funnel of each stage chain, named only when the workflow defines a stage chain |
-| The cost of each run | Cost |
-| The skill calls of each run | The breakdown by skill |
-
-The parts are cumulative. A missing column takes its own part and every part below it in the table, whether or not the database carries the later column, so the warning can name a part whose column the database has. A database that lacks only the skill calls reads:
+A missing column takes its own part and every part in the rows after it, even when the database has the later column. One warning names all missing columns and all parts left out, in the order of the table:
 
 ```
 warning: this database was written before sortie recorded the skill calls of each run, so the report leaves out the breakdown by skill. Run sortie once with this workflow to add it.
 ```
 
-The warning matches the JSON. A part named in it is `[]` for the breakdowns, `null` for `skill_calls`, and `null` (`-` in text) for every cost figure, with `cost_unpriced_runs` at `0`. The text report omits the tables of the breakdowns.
+In JSON, a breakdown left out is `[]`, `skill_calls` is `null`, and with cost left out every cost figure is `null` and `cost_unpriced_runs` and `cost_partial_runs` are `0`. The text report omits the tables and prints `-` for cost.
 
-The start that adds the cost columns also prices the runs recorded before them, once, under the rates in force at that start.
+No warning names these parts:
 
-When `run_history` is absent altogether, or missing any of `status`, `agent_adapter`, `started_at`, or `completed_at`, the file is not a Sortie database and the command exits `1`:
+- The [usage provenance breakdown](#usage-provenance-breakdown) needs every column of the table except `skills`, and also `usage_completeness`, `usage_provenance`, and the table `run_reported_amounts`. Without one of them it is `[]`.
+- `cache_write` is `0` for runs recorded before Sortie had the column `cache_write_tokens`. Their cache-write tokens were counted and priced as input.
+
+##### Not a Sortie database
+
+The command exits with `1` when the table `run_history` is absent, or lacks `status`, `agent_adapter`, `started_at`, or `completed_at`:
 
 ```
 sortie stats: run_history table not found or missing base columns
@@ -871,13 +934,21 @@ sortie stats: run_history table not found or missing base columns
 
 The `by model` table (`by_model` in JSON) groups runs by the model they spent tokens on.
 
-- A run that spent tokens on more than one model counts once in the group of every model it spent tokens on. The group carries that model's tokens and recorded cost, and the run's outcome, turns, and duration, so a group's success rate, mean turns, duration, and cost per succeeded run cover the runs that used the model. The `runs` of the groups can add up to more than `summary.runs`, and their `share` values to more than `1`. No run-level token or cost total reaches a group, and a group takes each model's recorded cost as it is, without reconciling it with the run's cost.
-- A run that recorded no spend by model counts once, under the model the runtime reported running, else the `model` its resolved settings carried (the value a [dispatch rule](/reference/workflow-config/#dispatch) can set per issue), else `<none>`. This covers a run whose agent reported its spend only as a total, a run recorded before Sortie stored spend by model, and every `ci_failed` run. On a database that records no cost, every run counts this way. [How the reported and the configured model differ](/reference/http-api/#configured-and-reported-model) is explained with the running session fields.
-- Each model's cost is the one recorded when the run finished, as in every other breakdown. Sortie prices a run per model, so two models of one agent kind are priced at their own rates, unless a [`token_rates` kind entry](/reference/workflow-config/#kind-entries) prices that kind alike.
-- `tokens_unmeasured_runs`, `cost_unpriced_runs`, and `cost_partial_runs` count a model's share of a run rather than the whole run. A share counts as partial when its recorded cost status is `partial`, or when it is `estimated` and the run recorded turns no token figure covered, because the spend those turns leave out belongs to no model. Such a run counts as partial in every group that carries a recorded cost for it.
-- The table follows the prompt-template table in text output.
+- **A run that used several models** counts once in the group of each. Tokens and cost are those of the model. Outcome, turns, and duration are those of the whole run. The `runs` of the groups can therefore add up to more than `summary.runs`, and their `share` values to more than `1`.
+- **A run without recorded spend by model** counts once, under the model the runtime reported, else the [configured](/reference/http-api/#configured-and-reported-model) `model`, else `<none>`. Such runs include:
+  - a run whose agent reported its spend only as a total
+  - a run recorded before Sortie stored spend by model, or before it stored a model at all. The latter is always under `<none>`.
+  - a run that recorded no token usage, and every `ci_failed` run
+  - every run of a database that records no cost
+- **Cost** is the recorded cost of each model. Under a [`token_rates` kind entry](/reference/workflow-config/#kind-entries), the models of a run need not add up to the cost of the run.
 
-On a `full` database written before Sortie recorded the model of each run, `by_model` is `[]`, never `null`, and the text report omits the table. The [schema tiers](#schema-tiers) warning names it. Running the orchestrator once applies the migration. Runs recorded before it stay under `<none>`. On a `base` database `by_model` is `[]` as well.
+Some [group fields](#group-fields) describe the model's part of a run here, and others the whole run:
+
+| Fields | In `by_model` |
+|---|---|
+| `cost_unpriced_runs`, `cost_partial_runs`, `agent_priced_usd` | The model's part. It counts as partial when its recorded cost is partial, or is complete while some turns of the run were not fully counted. |
+| `tokens_unmeasured_runs`, `tokens_lower_bound_runs`, `unmeasured_cause`, `unmeasured_units` | The whole run, in the group of every model it used. |
+| `tokens.total` | For runs with recorded spend by model, `input` plus `output` of the model, so the groups can add up to less than the summary. |
 
 #### Usage provenance breakdown
 
@@ -1080,56 +1151,104 @@ Every run in the range counts, whatever its status, including a `ci_failed` run,
 
 #### Spend by period
 
-The `spend` member of the JSON report sums the tokens and the recorded cost per UTC period. It counts each agent turn in the period the turn ended in, so a run that works across several hours spreads over them. The dashboard draws it as the chart in [Analytics](/reference/dashboard/#analytics): the cost in its **Cost** view and the tokens in its **Tokens** view. The text report has no such table. `spend` is present on every report. On the `base` tier every bucket has `tokens` and `cost_usd` `null`, and on a database that records no cost every bucket has `cost_usd` `null`.
+`spend` sums tokens and recorded cost per UTC period. It is in the JSON report only. An agent turn counts in the period it ended in, so a long run spreads over several periods. The dashboard draws the series as the chart in [Analytics](/reference/dashboard/#analytics).
 
 | Field | Type | Description |
 |---|---|---|
-| `period` | string | The size of every bucket: `five_minutes`, `quarter_hour`, `hour`, `day`, or `month`. The command picks the finest of `five_minutes`, `quarter_hour`, `hour`, and `day` that keeps the range to at most 168 buckets, counting the range from `since` to `until`, or else to `generated_at`: up to 14 hours gets `five_minutes`, up to 42 hours `quarter_hour`, up to 168 hours `hour`, and up to 4032 hours `day`. A longer range and an open `since` get `month`. |
-| `buckets` | array of object | One element per period, ascending by `start`. Never `null`. |
+| `period` | string | The size of every bucket: `five_minutes`, `quarter_hour`, `hour`, `day`, or `month`. |
+| `buckets` | array of object | One element per period, ascending by `start`. |
 
-A period under a day starts at a multiple of its length counted from 00:00 UTC. A day is a UTC day and a month a UTC calendar month. The [HTTP API](/reference/http-api/#get-apiv1stats-run-statistics) also takes a `period` parameter that sets the size; the command has no such flag.
+##### Period size
 
-A bounded range lists every period from the one that holds the start of the range through the one that holds its end, which is never later than `generated_at`. A period without activity appears with `runs`, `turns`, and every other count at `0`, `tokens` with every member at `0`, and `cost_usd` at `0` when the database records cost. An open range starts at the period of the earliest activity and gives `[]` when there is none. A `--since` given as a duration, such as `24h`, starts the series at the first period boundary at or after that instant, so `24h` always lists 96 buckets of 15 minutes. A `--since` given as a timestamp or a date keeps the bucket that holds it, and that bucket counts only the activity at or after `--since`.
+The command picks the finest size of which 168 periods cover the range. A range without `--until` counts to `generated_at`.
 
-A turn counts in the bucket that holds the instant it ended, and only when that instant lies inside the range. The `summary` and the breakdowns count the runs that completed in the range, so the sums of the buckets need not equal the `summary` figures. A run recorded before Sortie kept turn records has no turn to place, and counts whole at the time it completed. A `ci_failed` run and a run that ended before its first turn count in no bucket. `sortie stats` reads only the database, so a session that is still running counts once it finishes; the [HTTP API](/reference/http-api/#get-apiv1stats-run-statistics) also counts the turns a running session has ended.
+| Length of the range | `period` |
+|---|---|
+| Up to 14 hours | `five_minutes` |
+| Up to 42 hours | `quarter_hour` |
+| Up to 168 hours (7 days) | `hour` |
+| Up to 4032 hours (168 days) | `day` |
+| Longer, or without `--since` | `month` |
 
-Each element of `buckets`:
+Periods shorter than a day are counted from 00:00 UTC. A day is a UTC day, and a month a UTC calendar month. The command has no flag for the size. The [HTTP API](/reference/http-api/#get-apiv1stats-run-statistics) takes it as `period`.
+
+##### Periods listed
+
+- **With a timestamp or date as `--since`**, the series starts with the period that holds it. That bucket counts only the activity from `--since` on.
+- **With a duration as `--since`**, it starts at the first period boundary at or after that instant. `--since 24h` without `--until` always lists 96 buckets of 15 minutes.
+- **Without `--since`**, it starts with the period of the earliest activity, and is `[]` when there is none.
+
+The series ends with the period that holds the last instant before the end of the range, and never runs past `generated_at`. A period without activity is listed with every count and token sum at `0`, and with `cost_usd` at `0` when the database records cost.
+
+##### Turns and runs counted
+
+The buckets need not add up to `summary`. A bucket counts the turns that ended in the range, and `summary` counts the runs that finished in it, each one whole. A run that worked from June 30 into July 1 is whole in the `summary` of a July report, while the buckets hold only its July turns.
+
+- A run recorded before Sortie kept turn records counts whole at the time it finished.
+- A `ci_failed` run counts in no bucket, and neither does a run that ended before its first turn, unless it is older than turn records.
+- A running session is not counted until it finishes. Only the HTTP API counts its turns before that.
+
+A bucket does not compare directly with `agent.max_daily_cost_usd` or `agent.max_monthly_cost_usd`. The ceiling counts a run that crosses midnight whole on the new day, and day buckets split it. There is no weekly bucket.
+
+##### Bucket fields
 
 | Field | Type | Description |
 |---|---|---|
 | `start` | string | The first instant of the period, RFC 3339 in UTC. |
-| `runs` | integer | The distinct runs with a turn that ended in the period, plus the runs recorded without turn records that completed in it. A run that worked across several periods counts in each. |
-| `turns` | integer | The turns that ended in the period. A run recorded without turn records adds none. |
-| `tool_calls` | integer | The tool calls those turns recorded. |
-| `errors` | integer | The errors those turns recorded. |
-| `turns_unrecorded_runs` | integer | The runs recorded without turn records that completed in the period. |
-| `tokens` | object or null | The token sums of the period's measured turns and runs, with the same members as the `tokens` object of the summary. A turn's `total` is its `input` plus its `output`. `null` when the period has activity and none of it is measured, and on the `base` tier. |
-| `cost_usd` | number or null | The sum of the recorded costs of the period's priced turns and runs, rounded to nine decimals. `null` when the period has activity and none of it is priced, and when the database records no cost. It is the whole spend only while `cost_lower_bound` is `false`. |
-| `cost_by_kind` | object or null | `cost_usd` split into `fresh_input_usd`, `output_usd`, `cache_write_usd`, and `cache_read_usd`, rounded to nine decimals. `null` whenever `cost_usd` is `null`, and when a priced run recorded without turn records counts in the period, because no split was stored for it. |
-| `tokens_unmeasured_runs` | integer | The period's runs counted as in `summary.tokens_unmeasured_runs`, once per run. |
-| `cost_unpriced_runs` | integer | The period's runs counted as in `summary.cost_unpriced_runs`, once per run. |
-| `cost_partial_runs` | integer | The period's runs counted as in `summary.cost_partial_runs`, once per run. |
-| `tokens_lower_bound_runs` | integer | The period's measured runs counted as in `summary.tokens_lower_bound_runs`, once per run. |
-| `tokens_lower_bound` | boolean | `true` when `tokens` is not `null` and either `tokens_unmeasured_runs` or `tokens_lower_bound_runs` is above `0`. |
-| `cost_lower_bound` | boolean | `true` when `cost_usd` is not `null` and any of `cost_unpriced_runs`, `cost_partial_runs`, and `tokens_unmeasured_runs` is above `0`. |
-| `agent_priced_usd` | number or null | The part of `cost_usd` priced from US dollar amounts the coding agent reported, as in `summary.agent_priced_usd`. A turn's share is its cost times the part of its run's cost that was priced that way. `null` when no turn or run of the period was priced that way. |
+| `runs` | integer | Runs with a turn that ended in the period, plus runs without turn records that finished in it. A run over several periods counts in each. |
+| `turns` | integer | Turns that ended in the period. A run without turn records adds none. |
+| `tool_calls` | integer | Tool calls of those turns. |
+| `errors` | integer | Errors of those turns. |
+| `turns_unrecorded_runs` | integer | Runs without turn records that finished in the period. |
+| `tokens` | object or null | Sums over the measured turns and runs, with the [token fields](#duration-and-token-fields) of `summary`. The `total` of a turn is its `input` plus its `output`. |
+| `cost_usd` | number or null | Recorded cost of the priced turns and runs. It is the whole spend only while `cost_lower_bound` is `false`. |
+| `cost_by_kind` | object or null | `cost_usd` split into `fresh_input_usd`, `output_usd`, `cache_write_usd`, and `cache_read_usd`. |
+| `tokens_unmeasured_runs` | integer | Runs with a turn in the period that ended before the agent had reported any token usage, and unmeasured runs without turn records. |
+| `cost_unpriced_runs` | integer | Runs with a turn in the period that spent tokens and has no recorded cost, and such runs without turn records. |
+| `cost_partial_runs` | integer | Runs measured in the period whose recorded cost is partial. |
+| `tokens_lower_bound_runs` | integer | Runs measured in the period that have turns not fully counted. |
+| `tokens_lower_bound` | boolean | As in [`summary`](#summary-fields), from the counters of the bucket. |
+| `cost_lower_bound` | boolean | As in `summary`, from the counters of the bucket. |
+| `agent_priced_usd` | number or null | The part of `cost_usd` priced from US dollar amounts the agent reported. A turn carries the same proportion as its run. |
 | `in_progress` | boolean | `true` for the period that has not ended at `generated_at`. |
 
-A bucket does not compare directly with `agent.max_daily_cost_usd` or `agent.max_monthly_cost_usd`. A ceiling counts a finished run whole in the window it ended in, so a run that crosses midnight counts toward the new day, while a day bucket splits that run between two days. `stats` has no weekly bucket either.
+Each counter counts a run once per bucket. It looks at the turns in the period, so `tokens_unmeasured_runs` and `cost_unpriced_runs` can be above `0` here for a run that `summary` counts as measured and priced.
+
+The amounts are `null` in these cases, and costs are rounded to nine decimals:
+
+| Field | `null` when |
+|---|---|
+| `tokens` | The period has activity and none of it is measured, or the tier is `base`. |
+| `cost_usd` | The period has activity and none of it is priced, the database records no cost, or the tier is `base`. |
+| `cost_by_kind` | `cost_usd` is `null`, or a priced run without turn records counts in the period. |
+| `agent_priced_usd` | Nothing in the period was priced that way. |
 
 #### Output formats
 
-Both formats carry the same figures. Breakdown rows are sorted by descending run count, with ties broken by ascending name. A run that recorded no dispatch rule, prompt template, or model appears under the sentinel name `<none>`, which also covers an empty agent adapter. Rounding is fixed so repeated runs over the same data produce identical output: rates and shares to four decimals, mean turns to two, mean duration to one, and costs to cents in text and to nine decimals in JSON.
+The text report is for reading. The JSON report is for scripts, and holds more: [spend by period](#spend-by-period), [skill calls](#skill-calls), every stage chain, and several fields that the text leaves out.
 
-The summary's duration and mean-turn figures cover **succeeded runs only**, so they describe the work that landed rather than the volume attempted. Token sums and cost figures cover **measured runs only**: a run whose coding agent reported no token usage records that fact and is left out of those figures instead of counting as a run that spent nothing. A figure that leaves out such a run, or counts only part of a run's spend, is marked as a lower bound: `tokens_lower_bound` and `cost_lower_bound` in JSON, `(lower bound)` and the `LOWER BOUND` column in text. [Spend measurement](/concepts/spend-measurement/) explains how to read a lower bound.
+##### What the figures count
 
-The report adds no amount the agent reported in its own unit, such as credits or premium requests, to a token or cost figure. A run that reported only such amounts has no token figure, and counts in `tokens_unmeasured_runs`. In JSON, `unmeasured_cause` reads `amounts_only` and `unmeasured_units` names the units when every unmeasured run of a figure reported only amounts in the same units.
+- **Tokens and cost** cover measured runs only. A run whose agent reported no token usage is left out, not counted as zero. The same applies to a run that reported only amounts in a unit of its own, such as credits.
+- **Cost** is the estimate recorded when a run finished, under the rates in force then. Later rates do not change it. Only a run from before Sortie recorded cost is priced later, [once](#schema-tiers). A run that spent no tokens adds to no cost figure.
+- **A lower bound** means at least this much: the figure leaves out an unmeasured or unpriced run, or counts only part of a run. Both formats mark it. [Spend measurement](/concepts/spend-measurement/) explains how to read one.
+- **A failed CI result** is a run of its own, with the status `ci_failed` and no agent. It counts in `runs` and as failed, and is under `<none>` in the breakdown by coding agent.
+- **`<none>`** is the group of runs without a dispatch rule, prompt template, model, or agent. The breakdowns by [usage provenance](#usage-provenance-breakdown), [retry trigger](#retry-trigger-breakdown), and [run origin](#run-origin-breakdown) define it for themselves.
 
-A run counts as succeeded when its status is exactly `succeeded`. Cost is the estimate Sortie recorded when each run finished, under the rates in force then, and is never priced again; a run that spent no tokens adds to no cost figure. See [control agent costs](/guides/control-costs/#monitor-spending) for where this fits among the other cost surfaces.
+Each breakdown lists the group with the most runs first, and equal groups by name.
 
-**Text** (default): the report is written to stdout. Warnings are written to stderr, after a blank line, one per line, each prefixed `warning: `. The two streams can be redirected independently.
+| Figure | Text | JSON |
+|---|---|---|
+| Rates and shares | Percent, one decimal | Fraction, four decimals |
+| Mean turns | One decimal | Two decimals |
+| Durations | As `2m 49s` | Seconds, the mean to one decimal |
+| Cost | Cents | Nine decimals |
 
-The report opens with four header lines (`workflow:`, `database:`, `covering:`, `generated:`), then the summary block, then one table per breakdown, then any footnotes. Column headers are upper-cased, rows are indented two spaces, and a nullable figure with no value renders as `-`.
+[Control agent costs](/guides/control-costs/#monitor-spending) compares this report with the other places that show cost.
+
+##### Text report
+
+The report goes to stdout. Warnings go to stderr after a blank line, each prefixed `warning: `. A figure without a value is printed as `-`.
 
 ```
 workflow:  /srv/sortie/WORKFLOW.md
@@ -1175,198 +1294,206 @@ by usage provenance
   PROVENANCE   RUNS  SUCCEEDED  SUCCESS RATE  P50     P95     MEAN    TURNS  TOTAL TOKENS  COST   LOWER BOUND
   output:live  9     7          77.8%         3m 20s  9m 40s  4m 31s  3.8    598,900       $6.49  -
 
+by retry trigger
+  TRIGGER  RUNS  SUCCEEDED  SUCCESS RATE  P50     P95     MEAN    TURNS  TOTAL TOKENS  COST   LOWER BOUND
+  <none>   8     6          75.0%         2m 49s  9m 40s  4m 11s  3.6    513,300       $4.99  -
+  error    1     1          100.0%        7m 12s  7m 12s  7m 12s  5.0    85,600        $1.50  -
+
+by run origin
+  ORIGIN     RUNS  SUCCEEDED  SUCCESS RATE  P50     P95     MEAN    TURNS  TOTAL TOKENS  COST   LOWER BOUND
+  poll_tick  8     6          75.0%         2m 49s  9m 40s  4m 11s  3.6    513,300       $4.99  -
+  error      1     1          100.0%        7m 12s  7m 12s  7m 12s  5.0    85,600        $1.50  -
+
 self review
   runs reviewed 6   iterate 1   pass 5   hit iteration cap 1   mean iterations 1.50
 ```
 
-The outcome table shows `SHARE`, a group's runs over total runs. Every other breakdown shows `SUCCEEDED` and `SUCCESS RATE`, a group's succeeded runs over its own. On the `base` tier the `TURNS`, `TOTAL TOKENS`, `COST`, and `LOWER BOUND` columns are absent entirely, the `turns`, `tokens`, and `cost` summary lines do not appear, and neither do the dispatch-rule, prompt-template, model, usage-provenance, stage-chain, retry-trigger, run-origin, and self-review sections.
+For a workflow with stage chains, the [`by stage chain`](#stage-chain-breakdown) table and the [stage funnels](#stage-funnels) follow `by usage provenance`. Notes come last.
 
-The `covering:` line is prose rather than a sentinel. It reads `every run on record` when neither bound was given, `<since> onward` with only `--since`, `the start of the record until <until>` with only `--until`, and `<since> until <until>` with both.
+- **`per succeeded run`** is the cost of all priced runs, failed ones included, divided by the succeeded runs that were measured. Those can be fewer than the `succeeded` count.
+- **`SHARE`** is the runs of the group over all runs.
+- **`SUCCESS RATE`** is the succeeded runs of the group over its own runs.
+- **`LOWER BOUND`** names the figures of the row that are lower bounds: `tokens`, `cost`, or `tokens, cost`. `-` means that neither is one, or that the row has no measured run and so no figure to mark.
 
-When a summary figure is a lower bound, its label reads `tokens (lower bound)` or `cost (lower bound)`, and a lower-bound cost, the cost per succeeded run on that line included, is cut down to the cent rather than rounded, so it never reads above the spend it bounds. The `LOWER BOUND` column of every table names the figures of the row that are lower bounds, `tokens`, `cost`, or `tokens, cost`, and reads `-` when neither is, and a cost in such a row is cut down the same way:
+On the `base` tier, the report has no `TURNS`, `TOTAL TOKENS`, `COST`, or `LOWER BOUND` column, and no `turns`, `tokens`, or `cost` line.
+
+The `covering:` line depends on the bounds:
+
+| Bounds | `covering:` |
+|---|---|
+| None | `every run on record` |
+| `--since` | `<since> onward` |
+| `--until` | `the start of the record until <until>` |
+| Both | `<since> until <until>` |
+
+In the summary, the label of such a figure says `(lower bound)`. A lower-bound cost, there or in a table, is cut to the cent, and so is the cost per succeeded run beside it. Rounding therefore never raises it above the recorded amount:
 
 ```
 tokens (lower bound)    input 4,900,000   output 940,000   total 5,840,000   cache read 50,000   cache write 10,000
 cost (lower bound)      $21.93   per succeeded run $4.38
-
-by coding agent
-  AGENT        RUNS  SUCCEEDED  SUCCESS RATE  P50     P95     MEAN    TURNS  TOTAL TOKENS  COST    LOWER BOUND
-  claude-code  5     3          60.0%         10m 0s  30m 0s  12m 0s  2.4    4,540,000     $21.53  tokens, cost
-  codex        2     1          50.0%         2m 0s   5m 0s   3m 30s  1.0    -             -       -
 ```
 
-A row with no measured run reads `-` in `TOTAL TOKENS`, `COST`, and `LOWER BOUND`, because it has no figure to bound.
+Token counts print even when no run could be priced. The cost line then reads `cost                    -   per succeeded run -`.
 
-When no run in the range that spent tokens was priced, token counts are still reported and the cost line reads:
+##### Notes under the text report
 
-```
-cost                    -   per succeeded run -
-```
+A note appears when its [summary field](#summary-fields) is above `0`, or for `agent_priced_usd` when it is not `null`. The notes keep this order, and the one about [stage chains](#stage-chain-breakdown) comes after them:
 
-Each disclosure counter adds a footnote below the tables when it is not zero, in this order:
+- `zero_duration_runs`: `note: 1 of these runs took no measurable time. A run that a CI result closed out carries the same start and finish time.`
+- `duration_excluded_runs`: `note: the duration figures skip 1 of these runs, whose recorded start and finish times were unusable.`
+- `tokens_unmeasured_runs`: `note: the token and cost figures skip 3 of these runs, because the coding agent behind them reported no token usage.`
+- `cost_unpriced_runs`: `note: the cost figures skip 1 of these runs, because Sortie had no price for the models they used when they were recorded.`
+- `tokens_lower_bound_runs`: `note: the token figures count only part of 1 of these runs, because some of their turns were not fully counted.`
+- `cost_partial_runs`: `note: the cost figures count only part of 1 of these runs, because part of their spend was not counted or had no price.`
+- `agent_priced_usd`: `note: the cost figures include $0.40 that the coding agent reported for models Sortie had no price for when the runs were recorded.`
 
-```
-note: 1 of these runs took no measurable time. A run that a CI result closed out carries the same start and finish time.
-note: the duration figures skip 1 of these runs, whose recorded start and finish times were unusable.
-note: the token and cost figures skip 3 of these runs, because the coding agent behind them reported no token usage.
-note: the cost figures skip 1 of these runs, because Sortie had no price for the models they used when they were recorded.
-note: the token figures count only part of 1 of these runs, because some of their turns were not fully counted.
-note: the cost figures count only part of 1 of these runs, because part of their spend was not counted or had no price.
-note: the cost figures include $0.40 that the coding agent reported for models Sortie had no price for when the runs were recorded.
-```
+##### Reports without runs
 
-The lines come from `zero_duration_runs`, `duration_excluded_runs`, `tokens_unmeasured_runs`, `cost_unpriced_runs`, `tokens_lower_bound_runs`, `cost_partial_runs`, and `agent_priced_usd` of `summary`, in that order. The last one appears whenever `agent_priced_usd` is not `null`, and its amount is rounded to the cent. The stage chain footnote follows them.
+A range without runs is not an error. The exit code is `0`, and the text report prints its header and one line:
 
-A range that matches no runs is a success, not a failure. The header still prints, one of two lines follows, and the exit code is `0`:
+| Line | Printed |
+|---|---|
+| `No runs on record yet. sortie adds one each time an agent session finishes.` | Without `--since` and `--until` |
+| `No runs finished in this range.` | With at least one of them |
 
-```
-No runs on record yet. sortie adds one each time an agent session finishes.
-```
+##### JSON report
 
-```
-No runs finished in this range.
-```
+`--format json` writes one document to stdout, on one line that ends in a newline. Arrays are never `null`. For collecting reports from several installations, see [aggregate metrics across instances](/guides/aggregate-metrics-across-instances/).
 
-The first appears when neither bound was given, the second when at least one was.
-
-**JSON** (`--format json`): a single document is written to stdout, compact and on one line, terminated by a newline. Every array field is always present and never `null`. Every scalar figure the report cannot supply is `null`. For piping the document into your own metrics store, see [aggregate metrics across instances](/guides/aggregate-metrics-across-instances/).
-
-Envelope:
+[Schema tiers](#schema-tiers) tells when a breakdown is empty because the database lacks its columns.
 
 | Field | Type | Description |
 |---|---|---|
-| `generated_at` | string | RFC3339 UTC timestamp of when the report was produced. |
-| `workflow_path` | string | Absolute path to the workflow file that was read. |
-| `db_path` | string | Absolute path to the database the figures came from. |
-| `since` | string or null | The `--since` bound, RFC3339 UTC. `null` when the flag was omitted, meaning the range is open at the start. |
-| `until` | string or null | The `--until` bound, RFC3339 UTC. `null` when the flag was omitted, meaning the range is open at the end. |
-| `schema_tier` | string | `"full"` or `"base"`. See [schema tiers](#schema-tiers). |
-| `warnings` | array of string | Advisory messages: a degraded schema, or one warning that names every breakdown and figure a `full` database leaves out. At most one entry. `token_rates` advisories are not listed; `sortie validate` reports them. Empty when there is nothing to report, never `null`. The `warning: ` prefix belongs to text rendering and is not part of these strings. |
-| `summary` | object | Report-wide figures. Always present. |
-| `spend` | object | The tokens and recorded cost per UTC period, each turn counted in the period it ended in. Always present. See [spend by period](#spend-by-period). |
+| `generated_at` | string | When the report was made, RFC 3339 in UTC. |
+| `workflow_path` | string | Absolute path of the workflow file. |
+| `db_path` | string | Absolute path of the database. |
+| `since` | string or null | The `--since` bound as an RFC 3339 time in UTC. `null` without the flag. |
+| `until` | string or null | The `--until` bound as an RFC 3339 time in UTC. `null` without the flag. |
+| `schema_tier` | string | `full` or `base`. |
+| `warnings` | array of string | The [schema warning](#schema-tiers), without the prefix `warning: `, or `[]`. `token_rates` warnings are not here. [`sortie validate`](#recorded-advisories) reports them. |
+| `summary` | object | Figures over all runs. See [summary fields](#summary-fields). |
+| `spend` | object | Tokens and cost over time. See [spend by period](#spend-by-period). |
 | `by_status` | array of object | Breakdown by outcome. |
-| `by_adapter` | array of object | Breakdown by coding agent. |
-| `by_rule` | array of object | Breakdown by dispatch rule. Empty array on the `base` tier. |
-| `by_template` | array of object | Breakdown by prompt template. Empty array on the `base` tier. |
-| `by_model` | array of object | Breakdown by model. Empty array on the `base` tier and on a `full` database that predates the configured-model columns. See [model breakdown](#model-breakdown). |
-| `by_chain` | array of object | Breakdown by stage chain, listing only chains where a hop was due or made. Empty array on the `base` tier and on a `full` database that predates the configured-model or stage-chain columns. See [stage chain breakdown](#stage-chain-breakdown). |
-| `chain_funnels` | array of object | One funnel per stage chain definition of the workflow. Empty array when the workflow defines no stage chain, on the `base` tier, and on a `full` database that predates the configured-model, stage-chain, trigger, `first_after_hop`, or `agent_blocked` columns. See [stage funnels](#stage-funnels). |
-| `by_trigger` | array of object | Breakdown by retry trigger. Empty array on the `base` tier and on a `full` database that predates the configured-model, stage-chain, or trigger columns. See [retry trigger breakdown](#retry-trigger-breakdown). |
-| `by_origin` | array of object | Breakdown by run origin. Empty array on the `base` tier and on a `full` database that predates the configured-model, stage-chain, trigger, or `first_after_hop` columns. See [run origin breakdown](#run-origin-breakdown). |
-| `by_provenance` | array of object | Breakdown by usage provenance. Empty array on the `base` tier and on a `full` database that lacks the cost or provenance columns. See [usage provenance breakdown](#usage-provenance-breakdown). |
-| `skill_calls` | object or null | The skill calls of the runs in the range. `null` on the `base` tier and on a `full` database that predates the skill calls or a column recorded before them. See [skill calls](#skill-calls). |
-| `self_review` | object or null | Self-review aggregation. `null` on the `base` tier, meaning the results were not read, not that no review ran. |
+| `by_adapter` | array of object | Breakdown by coding agent. A run keeps the agent kind it was recorded under, even after that kind was replaced. |
+| `by_rule` | array of object | Breakdown by dispatch rule. |
+| `by_template` | array of object | Breakdown by prompt template. |
+| `by_model` | array of object | [Model breakdown](#model-breakdown). |
+| `by_chain` | array of object | [Stage chain breakdown](#stage-chain-breakdown). |
+| `chain_funnels` | array of object | [Stage funnels](#stage-funnels). |
+| `by_trigger` | array of object | [Retry trigger breakdown](#retry-trigger-breakdown). |
+| `by_origin` | array of object | [Run origin breakdown](#run-origin-breakdown). |
+| `by_provenance` | array of object | [Usage provenance breakdown](#usage-provenance-breakdown). |
+| `skill_calls` | object or null | [Skill calls](#skill-calls). |
+| `self_review` | object or null | See [self-review fields](#self-review-fields). |
 
-`summary`:
+##### Summary fields
 
 | Field | Type | Description |
 |---|---|---|
 | `runs` | integer | Runs that finished in the range. |
-| `issues` | integer | Distinct issues, by tracker issue ID, that those runs belong to. `0` when `runs` is `0`. A recorded CI result counts its issue like any other run. Present on every tier. |
-| `succeeded` | integer | Runs whose status is exactly `succeeded`. |
-| `failed` | integer | Runs that ended in any status no other outcome count names, an unrecognized status included. |
-| `stopped` | integer | Runs whose status is `needs_person`, `budget_stopped`, or `usage_limited`. |
-| `cancelled` | integer | Runs whose status is `cancelled`. |
-| `success_rate` | number | `succeeded` over `runs`, between 0 and 1. `0` when `runs` is `0`. |
-| `duration_seconds` | object | Duration figures over succeeded runs only. |
-| `mean_turns_succeeded` | number or null | Mean turns completed over succeeded runs. `null` on the `base` tier and when no run succeeded, never `0` in either case. |
-| `tokens` | object or null | Token sums over the measured runs in the range. `null` on the `base` tier and when no run in the range was measured. |
-| `cost_usd` | number or null | Estimated cost over every priced run in the range, not rounded to cents, so a total under one cent never reads as zero. A run recorded `partial` counts at its lower bound, so the figure is the whole spend only while `cost_lower_bound` is `false`. `null` on the `base` tier, on a database that records no cost, and when no run that spent tokens was priced, never `0` in those cases. |
-| `cost_per_succeeded_run_usd` | number or null | `cost_usd` divided by the succeeded runs that were measured, not rounded to cents. `null` whenever `cost_usd` is `null`, and when no measured run succeeded. |
-| `zero_duration_runs` | integer | Runs that took no measurable time. A run that a CI result closed out carries the same start and finish time. |
-| `duration_excluded_runs` | integer | Runs left out of every duration figure because their stored timestamps could not be parsed or ran backwards. |
-| `cost_unpriced_runs` | integer | Measured runs that spent tokens and were recorded without a cost, left out of the cost figures: Sortie had no price for the models they used when they finished, they reported their spend only as a total, or they were recorded before Sortie stored costs and no start has priced them yet. It counts these runs whatever the workflow sets now. `0` on a database that records no cost. A `ci_failed` run records a CI verdict and no coding agent, so it is never counted here. |
-| `cost_partial_runs` | integer | Measured runs recorded `partial`, whose recorded cost is a lower bound that `cost_usd` includes: a token class the run spent had no rate, or the run has unaccounted turns. A run counts in at most one of `cost_unpriced_runs` and `cost_partial_runs`. `0` on the `base` tier and on a database that records no cost. A `ci_failed` run is never counted. |
-| `tokens_unmeasured_runs` | integer | Runs left out of the token and cost figures because the coding agent behind them reported no token usage. `0` on the `base` tier, where the distinction was never recorded. |
-| `tokens_lower_bound_runs` | integer | Measured runs that recorded unaccounted turns, so `tokens` counts only part of their spend. `0` on the `base` tier. |
-| `tokens_lower_bound` | boolean | `true` when `tokens` is not `null` and `tokens_unmeasured_runs` or `tokens_lower_bound_runs` is above `0`, so the token sums are lower bounds. `false` on the `base` tier. |
-| `cost_lower_bound` | boolean | `true` when `cost_usd` is not `null` and any of `cost_unpriced_runs`, `cost_partial_runs`, and `tokens_unmeasured_runs` is above `0`, so `cost_usd` is a lower bound. `false` on the `base` tier. |
-| `agent_priced_usd` | number or null | The part of `cost_usd` that Sortie priced from US dollar amounts the coding agent reported, for models it had no price for when the runs were recorded. Rounded to nine decimals and never above `cost_usd`. `null` when no run was priced that way, and on the `base` tier. |
-| `unmeasured_cause` | string or null | Why the runs counted in `tokens_unmeasured_runs` have no token figure, below. `null` when no run is unmeasured, and on the `base` tier. |
-| `unmeasured_units` | array of string | The units the unmeasured runs reported, ascending, when `unmeasured_cause` is `amounts_only`. `[]` otherwise, never `null`. |
+| `issues` | integer | Distinct issues of those runs, by tracker issue ID. |
+| `succeeded` | integer | Runs with the status `succeeded`. |
+| `failed` | integer | Runs with any status that the other counts do not name, such as `ci_failed`. |
+| `stopped` | integer | Runs with the status `needs_person`, `budget_stopped`, or `usage_limited`. |
+| `cancelled` | integer | Runs with the status `cancelled`. |
+| `success_rate` | number | `succeeded` over `runs`, or `0` without runs. |
+| `duration_seconds` | object | [Durations](#duration-and-token-fields) of succeeded runs only. |
+| `mean_turns_succeeded` | number or null | Mean turns of succeeded runs. `null` when none succeeded. |
+| `tokens` | object or null | [Token sums](#duration-and-token-fields) over the measured runs. `null` when there are none. |
+| `cost_usd` | number or null | Cost of all priced runs, failed ones included. `null` when no run that spent tokens was priced. |
+| `cost_per_succeeded_run_usd` | number or null | `cost_usd` divided by the succeeded runs that were measured. `null` when there are none, or `cost_usd` is `null`. |
+| `zero_duration_runs` | integer | Runs that took no measurable time, such as a failed CI result. |
+| `duration_excluded_runs` | integer | Runs left out of the durations, because their stored times are unreadable or run backward. |
+| `cost_unpriced_runs` | integer | Measured runs that spent tokens and have no recorded cost. `cost_usd` leaves them out. |
+| `cost_partial_runs` | integer | Measured runs whose recorded cost is partial. `cost_usd` includes what is recorded. |
+| `tokens_unmeasured_runs` | integer | Runs whose agent reported no token usage. Tokens and cost leave them out. |
+| `tokens_lower_bound_runs` | integer | Measured runs with turns that were not fully counted. |
+| `tokens_lower_bound` | boolean | `true` when `tokens` has a value, and `tokens_unmeasured_runs` or `tokens_lower_bound_runs` is above `0`. |
+| `cost_lower_bound` | boolean | `true` when `cost_usd` has a value, and `cost_unpriced_runs`, `cost_partial_runs`, or `tokens_unmeasured_runs` is above `0`. |
+| `agent_priced_usd` | number or null | The part of `cost_usd` priced from US dollar amounts the agent reported, for models without a price in Sortie. `null` when there is none. |
+| `unmeasured_cause` | string or null | Why the runs in `tokens_unmeasured_runs` have no token figure. `null` when there are none. |
+| `unmeasured_units` | array of string | The units those runs reported, when the cause is `amounts_only`. |
+
+On the `base` tier, mean turns, `tokens`, and the cost amounts are `null`, and the counters of unmeasured, unpriced, partial, and lower-bound runs are `0`. On a `full` database that records no cost, the same holds for cost alone.
+
+A measured run that spent tokens can lack a recorded cost for these reasons. What the workflow sets now does not matter:
+
+- Sortie had no price for its models when it finished, and the agent reported no US dollar amount for them.
+- Its agent reported the spend only as a total, and no [`token_rates` kind entry](/reference/workflow-config/#kind-entries) priced it.
+- It finished before Sortie recorded cost, and no start has priced it since.
+
+A cost is partial when part of the spend had no rate or price, or when turns of the run were not fully counted. A run counts as unpriced or as partial, never both, and a `ci_failed` run as neither.
 
 | `unmeasured_cause` | The unmeasured runs |
 |---|---|
 | `amounts_only` | Reported amounts, in US dollars or a unit of the agent's own, and no token figure. |
 | `ended_early` | Did not succeed and reported no usage. |
 | `no_usage` | Succeeded, and the agent sent no usage. |
-| `unknown` | Were recorded before Sortie kept where a token figure came from, so the other causes cannot be told apart. |
-| `mixed` | Differ in cause, or reported amounts in different units. |
+| `unknown` | Were recorded before Sortie kept the source of a token figure. |
+| `mixed` | Differ in cause, or in the units they reported. |
 
-Each element of `by_status`, `by_adapter`, `by_rule`, `by_template`, `by_model`, `by_chain`, `by_trigger`, `by_origin`, and `by_provenance`:
+##### Group fields
 
-| Field | Type | Description |
-|---|---|---|
-| `name` | string | The group: an outcome, an agent adapter kind, a dispatch rule name, a template identifier, a model, a chain identifier, a retry trigger, a run origin, or a usage provenance. A run that recorded none carries the sentinel `<none>`, except in `by_chain`, which leaves such a run out. In `by_trigger`, `<none>` is an empty recorded trigger and `<unknown>` a trigger never recorded. In `by_origin`, `<none>` is a recorded CI result and `<unknown>` a run whose trigger was never recorded. In `by_provenance`, `<none>` is a run that recorded no source and `<unknown>` a run recorded before Sortie kept provenance. Runs keep the agent kind they were recorded under, so a removed kind stays a group of its own next to the kind that replaced it. |
-| `runs` | integer | Runs in this group. |
-| `succeeded` | integer | Succeeded runs in this group. In `by_status` this is structural rather than informative: the `succeeded` row necessarily reports it equal to `runs`. |
-| `success_rate` | number | `succeeded` over this group's `runs`. |
-| `share` | number | This group's `runs` over the report's total `runs`. |
-| `duration_seconds` | object | Duration figures over all of this group's runs, not only the succeeded ones. |
-| `mean_turns` | number or null | Mean turns completed over this group's runs. `null` on the `base` tier. |
-| `tokens` | object or null | Token sums over this group's measured runs. `null` on the `base` tier and when the group holds no measured run. |
-| `cost_usd` | number or null | Estimated cost over this group's priced runs, not rounded to cents and counting a `partial` run at its lower bound. `null` on the `base` tier and when the group holds no priced run. |
-| `cost_per_succeeded_run_usd` | number or null | `cost_usd` divided by this group's succeeded runs that were measured, not rounded to cents. `null` whenever `cost_usd` is `null`, and when the group has no measured succeeded run. |
-| `tokens_unmeasured_runs` | integer | This group's runs left out of the token and cost figures because the coding agent behind them reported no token usage. `0` on the `base` tier. |
-| `cost_unpriced_runs` | integer | This group's runs counted as in `summary.cost_unpriced_runs`. `0` on the `base` tier and on a database that records no cost. A `ci_failed` run is never counted. |
-| `cost_partial_runs` | integer | This group's runs counted as in `summary.cost_partial_runs`. `0` on the `base` tier and on a database that records no cost. A `ci_failed` run is never counted. |
-| `tokens_lower_bound_runs`, `tokens_lower_bound`, `cost_lower_bound`, `agent_priced_usd`, `unmeasured_cause`, `unmeasured_units` | as in `summary` | As in `summary`, over this group's runs. In `by_model` they cover the model's share of each run, so `agent_priced_usd` holds only the shares of that model priced from an agent-reported amount. |
-
-Each element of `by_chain` adds three fields after these:
+Every element of the top-level `by_` arrays has these fields:
 
 | Field | Type | Description |
 |---|---|---|
-| `issue` | string | The issue's display identifier, or its tracker identifier when it has none. |
-| `stages` | array of string | The rules the chain's runs in the range followed, in order, with consecutive runs of one rule counted once. |
-| `last_hop` | string | The latest hop decision among the chain's runs in the range: `advanced`, `partial`, `failed`, or `ceiling`. Empty when none was reached. |
+| `name` | string | The outcome, agent kind, rule, template, model, chain, trigger, origin, or provenance of the group. |
+| `runs` | integer | Runs in the group. |
+| `succeeded` | integer | Succeeded runs in the group. |
+| `success_rate` | number | `succeeded` over the `runs` of the group. |
+| `share` | number | `runs` of the group over `summary.runs`. |
+| `duration_seconds` | object | [Durations](#duration-and-token-fields) of all runs in the group, not only the succeeded ones. |
+| `mean_turns` | number or null | Mean turns of all runs in the group. |
 
-The fields of a `chain_funnels` element are listed under [stage funnels](#stage-funnels).
+These fields follow, with the meaning they have in [`summary`](#summary-fields), over the runs of the group: `tokens`, `cost_usd`, `cost_per_succeeded_run_usd`, `tokens_unmeasured_runs`, `cost_unpriced_runs`, `cost_partial_runs`, `tokens_lower_bound_runs`, `tokens_lower_bound`, `cost_lower_bound`, `agent_priced_usd`, `unmeasured_cause`, and `unmeasured_units`. In `by_model`, some of them cover only [the model's part of a run](#model-breakdown).
 
-`duration_seconds`, in both `summary` and every breakdown element:
+An element of `by_chain` also has `issue` (string), `stages` (array of string), and `last_hop` (string). They are described under [stage chain breakdown](#stage-chain-breakdown).
 
-| Field | Type | Description |
-|---|---|---|
-| `p50` | number or null | Median duration in seconds, nearest rank with no interpolation. `null` when `samples` is `0`. |
-| `p95` | number or null | 95th percentile in seconds, nearest rank with no interpolation. `null` when `samples` is `0`. |
-| `mean` | number or null | Arithmetic mean duration in seconds. `null` when `samples` is `0`. |
-| `samples` | integer | Runs contributing to the three figures above. |
+##### Duration and token fields
 
-Durations are seconds here. Text mode renders the same values as `2m 49s`.
-
-`tokens`, in both `summary` and every breakdown element:
+`duration_seconds`, in `summary` and in every group:
 
 | Field | Type | Description |
 |---|---|---|
-| `input` | integer | Sum of recorded input tokens over the measured runs. |
-| `output` | integer | Sum of recorded output tokens over the measured runs. |
-| `total` | integer | Sum of the recorded totals, taken as stored rather than recomputed from `input` and `output`. |
-| `cache_read` | integer | Sum of recorded cache-read tokens over the measured runs. |
-| `cache_write` | integer | Sum of recorded cache-write tokens over the measured runs. |
-| `uncached` | integer | `total` less `cache_read`, derived by the report rather than stored, so `uncached` plus `cache_read` equals `total`. Cache-write tokens stay in it. |
-| `fresh_input` | integer | `input` less `cache_read` and `cache_write`, derived by the report rather than stored, and never below `0`. `input` counts both cache figures, so `fresh_input` plus `output` plus `cache_write` equals `uncached` while `cache_read` plus `cache_write` does not exceed `input`. |
+| `p50` | number or null | Median in seconds, nearest rank without interpolation. |
+| `p95` | number or null | 95th percentile in seconds, nearest rank without interpolation. |
+| `mean` | number or null | Arithmetic mean in seconds. |
+| `samples` | integer | Runs behind these figures. When it is `0`, they are `null`. |
 
-`self_review`:
+`tokens`, in `summary` and in every group:
 
 | Field | Type | Description |
 |---|---|---|
-| `runs_with_metadata` | integer | Runs whose recorded review metadata was present and parsed. |
-| `by_final_verdict` | array of object | One entry per distinct final verdict, sorted by verdict name. |
-| `cap_reached_runs` | integer | Runs that reached the review iteration cap. |
-| `mean_iterations` | number or null | Mean review iterations over `runs_with_metadata`. `null` when `runs_with_metadata` is `0`. |
-| `unparsed_runs` | integer | Runs whose recorded review metadata failed to parse. They count here and contribute to nothing else in this object. |
+| `input` | integer | Input tokens, cache reads and cache writes included. |
+| `output` | integer | Output tokens. |
+| `total` | integer | The totals as recorded with each run. In `by_model`, `input` plus `output` for runs with recorded spend by model. |
+| `cache_read` | integer | Cache-read tokens. |
+| `cache_write` | integer | Cache-write tokens. |
+| `uncached` | integer | `total` less `cache_read`. Cache writes stay in it. |
+| `fresh_input` | integer | `input` less `cache_read` and `cache_write`, never below `0`. |
 
-Each element of `by_final_verdict`:
+When `total` is `input` plus `output`, and the cache figures do not exceed `input`, then `fresh_input` plus `output` plus `cache_write` equals `uncached`.
+
+##### Self-review fields
+
+`self_review` is `null` on the `base` tier. That means the results were not read, not that no review ran.
 
 | Field | Type | Description |
 |---|---|---|
-| `verdict` | string | The final verdict. A run whose recorded verdict is empty is grouped under the literal `none`, which is distinct from the `<none>` group sentinel. |
-| `runs` | integer | Runs carrying this verdict. |
+| `runs_with_metadata` | integer | Runs with a readable review result. |
+| `by_final_verdict` | array of object | One `{"verdict", "runs"}` pair per final verdict, sorted by `verdict`. An empty verdict is listed as `none`. |
+| `cap_reached_runs` | integer | Runs that reached the limit of review iterations. |
+| `mean_iterations` | number or null | Mean review iterations over `runs_with_metadata`. `null` when that is `0`. |
+| `unparsed_runs` | integer | Runs whose review result could not be read. No other field here counts them. |
 
-A worked example, expanded for readability and trimmed to one element per breakdown and one spend bucket. The command emits it as a single compact line:
+##### JSON example
+
+The report of the text example, expanded for reading and cut to the first bucket of `spend` and the first group of each breakdown:
 
 ```json
 {
-  "generated_at": "2026-08-09T07:51:57Z",
+  "generated_at": "2026-08-09T07:51:43Z",
   "workflow_path": "/srv/sortie/WORKFLOW.md",
   "db_path": "/srv/sortie/.sortie.db",
   "since": "2026-07-01T00:00:00Z",
@@ -1374,184 +1501,112 @@ A worked example, expanded for readability and trimmed to one element per breakd
   "schema_tier": "full",
   "warnings": [],
   "summary": {
-    "runs": 9,
-    "issues": 8,
-    "succeeded": 7,
-    "failed": 2,
-    "stopped": 0,
-    "cancelled": 0,
-    "success_rate": 0.7778,
-    "duration_seconds": {"p50": 169, "p95": 432, "mean": 214.6, "samples": 7},
-    "mean_turns_succeeded": 3.29,
+    "runs": 9, "issues": 8, "succeeded": 7, "failed": 2, "stopped": 0, "cancelled": 0, "success_rate": 0.7778,
+    "duration_seconds": {"p50": 169, "p95": 432, "mean": 214.6, "samples": 7}, "mean_turns_succeeded": 3.29,
     "tokens": {"input": 502900, "output": 96000, "total": 598900, "cache_read": 126380, "cache_write": 18200, "uncached": 472520, "fresh_input": 358320},
-    "cost_usd": 6.49,
-    "cost_per_succeeded_run_usd": 0.927142857,
-    "zero_duration_runs": 0,
-    "duration_excluded_runs": 0,
-    "cost_unpriced_runs": 0,
-    "cost_partial_runs": 0,
-    "tokens_unmeasured_runs": 0,
-    "tokens_lower_bound_runs": 0,
-    "tokens_lower_bound": false,
-    "cost_lower_bound": false,
-    "agent_priced_usd": null,
-    "unmeasured_cause": null,
-    "unmeasured_units": []
+    "cost_usd": 6.49, "cost_per_succeeded_run_usd": 0.927142857,
+    "zero_duration_runs": 0, "duration_excluded_runs": 0, "cost_unpriced_runs": 0, "cost_partial_runs": 0,
+    "tokens_unmeasured_runs": 0, "tokens_lower_bound_runs": 0,
+    "tokens_lower_bound": false, "cost_lower_bound": false, "agent_priced_usd": null, "unmeasured_cause": null, "unmeasured_units": []
   },
   "spend": {
     "period": "day",
     "buckets": [
-      {"start": "2026-07-01T00:00:00Z", "runs": 2, "turns": 9, "tool_calls": 31, "errors": 2, "turns_unrecorded_runs": 0, "tokens": {"input": 120000, "output": 24000, "total": 144000, "cache_read": 30000, "cache_write": 4000, "uncached": 114000, "fresh_input": 86000}, "cost_usd": 1.62, "cost_by_kind": {"fresh_input_usd": 0.86, "output_usd": 0.6, "cache_write_usd": 0.1, "cache_read_usd": 0.06}, "tokens_unmeasured_runs": 0, "cost_unpriced_runs": 0, "cost_partial_runs": 0, "tokens_lower_bound_runs": 0, "tokens_lower_bound": false, "cost_lower_bound": false, "agent_priced_usd": null, "in_progress": false}
+      {
+        "start": "2026-07-01T00:00:00Z", "runs": 2, "turns": 7, "tool_calls": 31, "errors": 1, "turns_unrecorded_runs": 0,
+        "tokens": {"input": 140000, "output": 26900, "total": 166900, "cache_read": 48000, "cache_write": 7900, "uncached": 118900, "fresh_input": 84100},
+        "cost_usd": 2.22,
+        "cost_by_kind": {"fresh_input_usd": 1.11, "output_usd": 0.777, "cache_write_usd": 0.222, "cache_read_usd": 0.111},
+        "tokens_unmeasured_runs": 0, "cost_unpriced_runs": 0, "cost_partial_runs": 0, "tokens_lower_bound_runs": 0,
+        "tokens_lower_bound": false, "cost_lower_bound": false, "agent_priced_usd": null, "in_progress": false
+      }
     ]
   },
   "by_status": [
     {
-      "name": "succeeded",
-      "runs": 7,
-      "succeeded": 7,
-      "success_rate": 1,
-      "share": 0.7778,
-      "duration_seconds": {"p50": 169, "p95": 432, "mean": 214.6, "samples": 7},
-      "mean_turns": 3.29,
+      "name": "succeeded", "runs": 7, "succeeded": 7, "success_rate": 1, "share": 0.7778,
+      "duration_seconds": {"p50": 169, "p95": 432, "mean": 214.6, "samples": 7}, "mean_turns": 3.29,
       "tokens": {"input": 341900, "output": 67000, "total": 408900, "cache_read": 90380, "cache_write": 12100, "uncached": 318520, "fresh_input": 239420},
-      "cost_usd": 4.59,
-      "cost_per_succeeded_run_usd": 0.655714286,
-      "tokens_unmeasured_runs": 0,
-      "cost_unpriced_runs": 0,
-      "cost_partial_runs": 0,
-      "tokens_lower_bound_runs": 0,
-      "tokens_lower_bound": false,
-      "cost_lower_bound": false,
-      "agent_priced_usd": null,
-      "unmeasured_cause": null,
-      "unmeasured_units": []
+      "cost_usd": 4.59, "cost_per_succeeded_run_usd": 0.655714286,
+      "tokens_unmeasured_runs": 0, "cost_unpriced_runs": 0, "cost_partial_runs": 0, "tokens_lower_bound_runs": 0,
+      "tokens_lower_bound": false, "cost_lower_bound": false, "agent_priced_usd": null, "unmeasured_cause": null, "unmeasured_units": []
     }
   ],
   "by_adapter": [
     {
-      "name": "claude-code",
-      "runs": 6,
-      "succeeded": 5,
-      "success_rate": 0.8333,
-      "share": 0.6667,
-      "duration_seconds": {"p50": 161, "p95": 580, "mean": 272, "samples": 6},
-      "mean_turns": 3.33,
+      "name": "claude-code", "runs": 6, "succeeded": 5, "success_rate": 0.8333, "share": 0.6667,
+      "duration_seconds": {"p50": 161, "p95": 580, "mean": 272, "samples": 6}, "mean_turns": 3.33,
       "tokens": {"input": 324500, "output": 63900, "total": 388400, "cache_read": 126380, "cache_write": 18200, "uncached": 262020, "fresh_input": 179920},
-      "cost_usd": 5.72,
-      "cost_per_succeeded_run_usd": 1.144,
-      "tokens_unmeasured_runs": 0,
-      "cost_unpriced_runs": 0,
-      "cost_partial_runs": 0,
-      "tokens_lower_bound_runs": 0,
-      "tokens_lower_bound": false,
-      "cost_lower_bound": false,
-      "agent_priced_usd": null,
-      "unmeasured_cause": null,
-      "unmeasured_units": []
+      "cost_usd": 5.72, "cost_per_succeeded_run_usd": 1.144,
+      "tokens_unmeasured_runs": 0, "cost_unpriced_runs": 0, "cost_partial_runs": 0, "tokens_lower_bound_runs": 0,
+      "tokens_lower_bound": false, "cost_lower_bound": false, "agent_priced_usd": null, "unmeasured_cause": null, "unmeasured_units": []
     }
   ],
   "by_rule": [
     {
-      "name": "bugfix",
-      "runs": 4,
-      "succeeded": 4,
-      "success_rate": 1,
-      "share": 0.4444,
-      "duration_seconds": {"p50": 150, "p95": 169, "mean": 155, "samples": 4},
-      "mean_turns": 2.5,
+      "name": "bugfix", "runs": 4, "succeeded": 4, "success_rate": 1, "share": 0.4444,
+      "duration_seconds": {"p50": 150, "p95": 169, "mean": 155, "samples": 4}, "mean_turns": 2.5,
       "tokens": {"input": 145100, "output": 27700, "total": 172800, "cache_read": 56360, "cache_write": 8100, "uncached": 116440, "fresh_input": 80640},
-      "cost_usd": 2.54,
-      "cost_per_succeeded_run_usd": 0.635,
-      "tokens_unmeasured_runs": 0,
-      "cost_unpriced_runs": 0,
-      "cost_partial_runs": 0,
-      "tokens_lower_bound_runs": 0,
-      "tokens_lower_bound": false,
-      "cost_lower_bound": false,
-      "agent_priced_usd": null,
-      "unmeasured_cause": null,
-      "unmeasured_units": []
+      "cost_usd": 2.54, "cost_per_succeeded_run_usd": 0.635,
+      "tokens_unmeasured_runs": 0, "cost_unpriced_runs": 0, "cost_partial_runs": 0, "tokens_lower_bound_runs": 0,
+      "tokens_lower_bound": false, "cost_lower_bound": false, "agent_priced_usd": null, "unmeasured_cause": null, "unmeasured_units": []
     }
   ],
   "by_template": [
     {
-      "name": "prompts/bugfix.md",
-      "runs": 4,
-      "succeeded": 4,
-      "success_rate": 1,
-      "share": 0.4444,
-      "duration_seconds": {"p50": 150, "p95": 169, "mean": 155, "samples": 4},
-      "mean_turns": 2.5,
-      "tokens": {"input": 145100, "output": 27700, "total": 172800, "cache_read": 56360, "cache_write": 8100, "uncached": 116440, "fresh_input": 80640},
-      "cost_usd": 2.54,
-      "cost_per_succeeded_run_usd": 0.635,
-      "tokens_unmeasured_runs": 0,
-      "cost_unpriced_runs": 0,
-      "cost_partial_runs": 0,
-      "tokens_lower_bound_runs": 0,
-      "tokens_lower_bound": false,
-      "cost_lower_bound": false,
-      "agent_priced_usd": null,
-      "unmeasured_cause": null,
-      "unmeasured_units": []
+      "name": "<none>", "runs": 5, "succeeded": 3, "success_rate": 0.6, "share": 0.5556,
+      "duration_seconds": {"p50": 360, "p95": 580, "mean": 364.4, "samples": 5}, "mean_turns": 4.8,
+      "tokens": {"input": 357800, "output": 68300, "total": 426100, "cache_read": 70020, "cache_write": 10100, "uncached": 356080, "fresh_input": 277680},
+      "cost_usd": 3.95, "cost_per_succeeded_run_usd": 1.316666667,
+      "tokens_unmeasured_runs": 0, "cost_unpriced_runs": 0, "cost_partial_runs": 0, "tokens_lower_bound_runs": 0,
+      "tokens_lower_bound": false, "cost_lower_bound": false, "agent_priced_usd": null, "unmeasured_cause": null, "unmeasured_units": []
     }
   ],
   "by_model": [
     {
-      "name": "claude-sonnet-4-5",
-      "runs": 4,
-      "succeeded": 4,
-      "success_rate": 1,
-      "share": 0.4444,
-      "duration_seconds": {"p50": 150, "p95": 169, "mean": 155, "samples": 4},
-      "mean_turns": 2.5,
+      "name": "claude-sonnet-4-5", "runs": 4, "succeeded": 4, "success_rate": 1, "share": 0.4444,
+      "duration_seconds": {"p50": 150, "p95": 169, "mean": 155, "samples": 4}, "mean_turns": 2.5,
       "tokens": {"input": 145100, "output": 27700, "total": 172800, "cache_read": 56360, "cache_write": 8100, "uncached": 116440, "fresh_input": 80640},
-      "cost_usd": 2.54,
-      "cost_per_succeeded_run_usd": 0.635,
-      "tokens_unmeasured_runs": 0,
-      "cost_unpriced_runs": 0,
-      "cost_partial_runs": 0,
-      "tokens_lower_bound_runs": 0,
-      "tokens_lower_bound": false,
-      "cost_lower_bound": false,
-      "agent_priced_usd": null,
-      "unmeasured_cause": null,
-      "unmeasured_units": []
+      "cost_usd": 2.54, "cost_per_succeeded_run_usd": 0.635,
+      "tokens_unmeasured_runs": 0, "cost_unpriced_runs": 0, "cost_partial_runs": 0, "tokens_lower_bound_runs": 0,
+      "tokens_lower_bound": false, "cost_lower_bound": false, "agent_priced_usd": null, "unmeasured_cause": null, "unmeasured_units": []
     }
   ],
   "by_chain": [],
   "chain_funnels": [],
-  "by_trigger": [],
-  "by_origin": [],
+  "by_trigger": [
+    {
+      "name": "<none>", "runs": 8, "succeeded": 6, "success_rate": 0.75, "share": 0.8889,
+      "duration_seconds": {"p50": 169, "p95": 580, "mean": 251.3, "samples": 8}, "mean_turns": 3.63,
+      "tokens": {"input": 432500, "output": 80800, "total": 513300, "cache_read": 92360, "cache_write": 14200, "uncached": 420940, "fresh_input": 325940},
+      "cost_usd": 4.99, "cost_per_succeeded_run_usd": 0.831666667,
+      "tokens_unmeasured_runs": 0, "cost_unpriced_runs": 0, "cost_partial_runs": 0, "tokens_lower_bound_runs": 0,
+      "tokens_lower_bound": false, "cost_lower_bound": false, "agent_priced_usd": null, "unmeasured_cause": null, "unmeasured_units": []
+    }
+  ],
+  "by_origin": [
+    {
+      "name": "poll_tick", "runs": 8, "succeeded": 6, "success_rate": 0.75, "share": 0.8889,
+      "duration_seconds": {"p50": 169, "p95": 580, "mean": 251.3, "samples": 8}, "mean_turns": 3.63,
+      "tokens": {"input": 432500, "output": 80800, "total": 513300, "cache_read": 92360, "cache_write": 14200, "uncached": 420940, "fresh_input": 325940},
+      "cost_usd": 4.99, "cost_per_succeeded_run_usd": 0.831666667,
+      "tokens_unmeasured_runs": 0, "cost_unpriced_runs": 0, "cost_partial_runs": 0, "tokens_lower_bound_runs": 0,
+      "tokens_lower_bound": false, "cost_lower_bound": false, "agent_priced_usd": null, "unmeasured_cause": null, "unmeasured_units": []
+    }
+  ],
   "by_provenance": [
     {
-      "name": "output:live",
-      "runs": 9,
-      "succeeded": 7,
-      "success_rate": 0.7778,
-      "share": 1,
-      "duration_seconds": {"p50": 200, "p95": 580, "mean": 271.3, "samples": 9},
-      "mean_turns": 3.78,
+      "name": "output:live", "runs": 9, "succeeded": 7, "success_rate": 0.7778, "share": 1,
+      "duration_seconds": {"p50": 200, "p95": 580, "mean": 271.3, "samples": 9}, "mean_turns": 3.78,
       "tokens": {"input": 502900, "output": 96000, "total": 598900, "cache_read": 126380, "cache_write": 18200, "uncached": 472520, "fresh_input": 358320},
-      "cost_usd": 6.49,
-      "cost_per_succeeded_run_usd": 0.927142857,
-      "tokens_unmeasured_runs": 0,
-      "cost_unpriced_runs": 0,
-      "cost_partial_runs": 0,
-      "tokens_lower_bound_runs": 0,
-      "tokens_lower_bound": false,
-      "cost_lower_bound": false,
-      "agent_priced_usd": null,
-      "unmeasured_cause": null,
-      "unmeasured_units": []
+      "cost_usd": 6.49, "cost_per_succeeded_run_usd": 0.927142857,
+      "tokens_unmeasured_runs": 0, "cost_unpriced_runs": 0, "cost_partial_runs": 0, "tokens_lower_bound_runs": 0,
+      "tokens_lower_bound": false, "cost_lower_bound": false, "agent_priced_usd": null, "unmeasured_cause": null, "unmeasured_units": []
     }
   ],
   "skill_calls": {
-    "unrecorded_runs": 1,
-    "by_skill": [
-      {"skill": "ce-work", "runs": 5, "calls": 7, "failed_calls": 1},
-      {"skill": "ce-plan", "runs": 3, "calls": 3, "failed_calls": 0}
-    ]
+    "unrecorded_runs": 0,
+    "by_skill": [{"skill": "ce-work", "runs": 5, "calls": 7, "failed_calls": 1}, {"skill": "ce-plan", "runs": 3, "calls": 3, "failed_calls": 0}]
   },
   "self_review": {
     "runs_with_metadata": 6,
@@ -1813,36 +1868,32 @@ The server answers each request on its own and keeps no session between requests
 
 ## Startup sequence
 
-When no version or help flag is present, Sortie executes these steps in order:
+Without a help or version flag, Sortie starts in this order. A failure prints a diagnostic to stderr and exits with code `1`, unless the step says that startup continues.
 
-1. **Intercept short flags and parse.** Short aliases (`-h`, `-V`) are intercepted before subcommand dispatch and before flag parsing. If `-h` (or `-help`) is found, help is printed to stdout and the process exits `0`. If `-V` is found, the version banner is printed to stdout and the process exits `0`. Subcommand tokens (`validate`, `stats`, `admin`, `mcp-server`) and the POSIX `--` terminator stop the scan: `-h` after a subcommand is handled by the subcommand itself. After interception, remaining flags are parsed normally. Unknown flags exit with code `1` and print a one-line error to stderr (the full help text is not printed on errors). `--env-file` path (when provided) is resolved to absolute and exported as `SORTIE_ENV_FILE`.
-2. **Resolve workflow path.** Relative paths resolve to absolute against the working directory.
-3. **Initialize logging.** Structured output to stderr. Uses `--log-level` and `--log-format` flags when set; otherwise defaults to `INFO` level with `text` format for the duration of startup.
-4. **Load and watch workflow file.** Start a filesystem watcher for dynamic config reload. During config parsing, [`SORTIE_*` overrides](/reference/environment/#configuration-overrides) are applied, including `.env` file loading when enabled. A wrong value of a [`server`](/reference/workflow-config/#server) key for access or HTTPS exits with code `1` here.
-5. **Preflight validation.** Verify `tracker.kind` is registered, `agent.kind` is registered, required API keys are present, active/terminal state lists are non-empty, adapter-specific config validation passes (when declared), and the workspace root is writable. Failure exits with code `1`. No database file is created on disk.
-6. **Resolve log level and format.** When `--log-level` was not set, check `logging.level` from the workflow config. When `--log-format` was not set, check `logging.format` from the workflow config. If either differs from the startup default, re-initialize the logger before emitting the startup message.
-7. **Resolve server port and host.** The `--port` and `--host` flags override `server.port` and `server.host` from config. An invalid value exits `1`. No socket is bound yet.
-8. **Build tracker adapter.** Resolve and build the tracker adapter for `tracker.kind`, gathering its configuration, with `user_agent` set to `sortie/<version>`.
-9. **Read the setup token.** Take [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables) from the process environment and remove it there, so that hooks and agents do not inherit it. Then log `sortie starting`, or `sortie dry-run starting` with `--dry-run`.
-10. **Lock the database.** Path from the [`db_path`](/reference/workflow-config/#db_path) config field, or `.sortie.db` adjacent to the workflow file. Relative paths resolve against the workflow file's directory, not the working directory. A missing file is created, on Linux and macOS readable and writable by its owner only. When [another process holds the lock](/reference/state-machine/#one-sortie-per-database), Sortie waits up to 5 seconds, then says who holds it and exits with code `1`. A lock file that cannot be locked exits with code `1` too.
-11. **Open SQLite database.** The setup file of an earlier start is removed first.
-12. **Run schema migrations.** Applied automatically on every startup. Sortie then logs a warning when every local account may read the database files, applies the [`access` block](/reference/workflow-config/#access), and removes the variables that the block names from its environment. A secret that cannot be used exits with code `1`.
-13. **Open the host socket.** On Linux and macOS, listen on the socket that [`sortie admin`](#admin) uses. Commands that connect from here on wait until step 21. A failure is logged as a warning and startup continues without the socket. Windows has no such socket.
-14. **Restore persisted state.** Record the cost of earlier runs that have none, under the rates in force. Load pending retry entries and rebuild their timers from the stored `due_at`, load the cumulative token and runtime totals, load the park records that hold issues out of dispatch, and load each issue's stage hop record, which carries its count of consecutive hops (see [stage chains](/reference/workflow-config/#stage-chains)). Usage limit holds, budget hold notices, and attention acknowledgements are loaded too. A failure to read the retry entries exits with code `1`. Any other failure in this step is logged and startup continues without that state.
-15. **Build agent adapters.** Build the adapter for the default `agent.kind`, then eagerly build every other registered kind so dispatch-rule routing resolves without building one per issue. A non-default kind that fails to build is logged at warn level and skipped.
-16. **Clean terminal workspaces.** Query tracker for states of existing workspace directories; remove those in terminal states. Only directories whose state comes back known and terminal are removed, and if the directory listing or the tracker read fails, Sortie logs a warning and cleans nothing on this pass. No age-based removal runs here: the [`workspace.retention_days`](/reference/workflow-config/#workspace) bound belongs to the periodic sweep, whose first pass falls 60 poll ticks after step 22. Sortie then logs `sortie started`.
-17. **Build the CI and code review adapters.** Built when the workflow configures CI feedback, a pull request reaction, or a label command. An adapter that cannot be built, an invalid reaction setting, or active reactions that name different providers exit with code `1`.
-18. **Recover pending reactions.** Rebuild the pending reaction set from recent run history so a restart does not lose a watch that was in flight. A failure here is logged as a warning and startup continues. Then restore the escalations that stood when the process stopped onto the rebuilt entries, logging `reaction escalation restore completed` with the counts `applied`, `rebuilt`, and `ended`. A failure here is logged as `reaction escalation restore failed` at error level and startup continues.
-19. **Bind the HTTP listener.** Binds to the host and port resolved in step 7 when the server is enabled. A conflict on an implicitly defaulted port degrades to running without the server; a conflict on an explicitly requested port exits `1`. With [`server.tls`](/reference/workflow-config/#server), Sortie then loads the certificate. A certificate that does not load is logged as an error and startup continues.
-20. **Prepare sign-in.** Read the sign-in state from the database. With the HTTP server enabled, log a warning when [callers without a credential](/reference/authentication/#callers-without-a-credential) are served beyond loopback. On a new installation without an administrator, also create a setup token and write the setup file. A database that cannot be read, or a `SORTIE_SETUP_TOKEN` that breaks its format while a setup token is needed, exits with code `1`.
-21. **Serve requests.** Start to answer on the HTTP port and on the host socket. When step 20 created a setup token and stderr is a terminal, print the setup link to stderr. The link is not a log record, and `--log-format` does not change it.
-22. **Enter poll-dispatch-reconcile loop.** First poll tick fires immediately. Blocks until signal, or under `--once` until the work of that first poll is finished.
+1. **Parse the command line.** An unknown flag prints a one-line error, without the help text. [`--once`](#--once) with `--dry-run`, and [`--once-result`](#--once-result) without `--once`, are refused here too.
+2. **Resolve the workflow path.**
+3. **Start logging.** Without `--log-level` and `--log-format`, Sortie logs at `INFO` in `text` format until step 6.
+4. **Load and watch the workflow file.** Later changes to the file reload the configuration. Overrides from [`SORTIE_*` variables](/reference/environment/#configuration-overrides) apply. A wrong [`server`](/reference/workflow-config/#server) key for access or HTTPS, a wrong `access` block, or a wrong `notifications` entry stops the start here.
+5. **Run the preflight checks**, the offline checks that [`sortie validate`](#validation-scope) also makes. A failed check leaves no new database file behind.
+6. **Apply `logging.level` and `logging.format`** from the workflow file, where no flag sets them.
+7. **Resolve the server port and host** from the flags, else the workflow file.
+8. **Build the tracker adapter.** It identifies itself to the tracker as `sortie/<version>`.
+9. **Take the setup token.** [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables) is removed from the environment, so hooks and agents do not inherit it. Sortie then logs `sortie starting`, or `sortie dry-run starting` with `--dry-run`.
+10. **Lock the database** at [`db_path`](/reference/workflow-config/#db_path). A missing file is created, on Linux and macOS readable and writable by its owner only. While [another process holds the lock](/reference/state-machine/#one-sortie-per-database), Sortie waits up to 5 seconds, then names the holder and exits. A signal during the wait ends the start with code `1` and no diagnostic.
+11. **Open the database**, after removing the setup file of an earlier start. If the file cannot be removed, Sortie logs a warning and continues.
+12. **Update the database schema and apply the [`access` block](/reference/workflow-config/#access).** The variables that the block names are removed from the environment. A secret that cannot be used stops the start. Database files that every local account may read draw a warning.
+13. **Open the host socket** for [`sortie admin`](#admin), on Linux and macOS. A command that connects now waits until step 21. A failure is logged as a warning, and startup continues without the socket.
+14. **Restore the stored state**, such as [retries, holds, and totals](/reference/state-machine/#recovery-at-startup). Earlier runs without a recorded cost are priced under the rates in force. Only a failure to read the retries stops the start. Any other is logged.
+15. **Build the agent adapters.** The one for `agent.kind` has to build. Any other kind that fails is logged as a warning and skipped.
+16. **Remove the workspaces of finished issues**, those in a [terminal state](/reference/state-machine/#recovery-at-startup). Removal by age ([`workspace.retention_days`](/reference/workflow-config/#workspace)) waits for the periodic sweep, which first runs at the 60th poll tick. If the directories or the tracker cannot be read, Sortie logs a warning and removes nothing. It then logs `sortie started`.
+17. **Build the CI and code review adapters**, when CI feedback, a pull request reaction, or a label command is configured. An invalid reaction setting stops the start, and so do active reactions that name different providers.
+18. **[Recover pending reactions](/reference/state-machine/#recovery-at-startup)** and their escalations. A failure is logged, and startup continues.
+19. **Listen on the HTTP port**, when the server is enabled. A [port that cannot be opened](#--port) stops the start only if it was requested explicitly. A [`server.tls`](/reference/workflow-config/#server) certificate that does not load is logged as an error, and startup continues.
+20. **Prepare sign-in.** With the HTTP server on, a new installation without an administrator gets a setup token and a setup file. A `SORTIE_SETUP_TOKEN` in the wrong format stops the start if that token is needed.
+21. **Answer requests** on the HTTP port and the host socket. The [setup link](#logging), if there is one, is printed now.
+22. **Start polling.** The first poll runs at once. Sortie then works until a signal ends it, or with [`--once`](#--once) until the work of that poll is finished.
 
-When `--dry-run` is set, execution diverges after step 9. Steps 10–22 are skipped entirely. Instead, Sortie fetches candidate issues from the tracker, evaluates dispatch eligibility, logs the results, and exits. No database file is created, no agent adapter is built, and no HTTP server starts.
-
-`--once` does not diverge before step 22. It is rejected together with `--dry-run` during flag parsing, in step 1. `--once-result` without `--once` is rejected there too. A valid `--once-result` writes its file after step 22 returns.
-
-A failure that stops the start prints a diagnostic to stderr and exits with code `1`. A signal that arrives while Sortie waits for the database lock ends the start with code `1` and no further diagnostic.
+[`--dry-run`](#--dry-run) leaves this sequence after step 9 and runs none of the later steps. `--once` runs all of them.
 
 ---
 
@@ -1850,11 +1901,24 @@ A failure that stops the start prints a diagnostic to stderr and exits with code
 
 | Code | Meaning |
 |---|---|
-| `0` | Clean shutdown (signal received), a `--once` run that finished with every issue's latest outcome `succeeded` or no issue ready, help output (`-h`, `--help`), version output (`-V`, `--version`, `-dumpversion`), successful `validate`, successful `--dry-run`, a `stats` report (including one whose range matched no runs), an `admin` command that is done or had nothing to change, or clean `mcp-server` shutdown. |
-| `1` | Startup failure: unknown flag, `--once-result` without `--once`, too many arguments, missing or unreadable workflow file, invalid configuration, preflight validation failure, a database that another Sortie or a `sortie admin` command holds, a database lock, open, or migration error, an explicitly requested port that is in use, or an invalid `SORTIE_SETUP_TOKEN` on an installation that waits for setup. The [errors reference](/reference/errors/#startup-and-configuration-errors) lists the messages. Also used by `validate` for any validation failure, by `--dry-run` when the tracker fetch fails, by `stats` for usage and load errors, by [`admin`](#admin) for a command that is refused, fails, or is interrupted, and by `mcp-server` for startup or runtime errors. A `--once` run also returns `1` when its single poll fails. |
-| `2` | Only under `--once`: a signal interrupted the run, or at least one issue's latest outcome is not `succeeded`. See [`--once` exit codes](#once-exit-codes). |
+| `0` | The command did its work, or Sortie stopped on a signal. Also help and version output. |
+| `1` | The start failed, or the command failed. |
+| `2` | Only with `--once`: a signal interrupted the run, or the latest outcome of at least one issue is not `succeeded`. |
 
-Outside `--once`, Sortie does not define exit codes above `1`. Agent subprocess failures, tracker errors, and runtime exceptions are handled internally through the retry and reconciliation mechanisms. In a run without `--once` they do not affect the process exit code.
+The codes of each command are listed for [`--dry-run`](#exit-codes), [`--once`](#once-exit-codes), [`validate`](#exit-codes-1), [`stats`](#exit-codes-2), [`admin`](#exit-codes-3), and [`mcp-server`](#exit-codes-4).
+
+A start fails with `1` on:
+
+- an unknown flag, an invalid flag value or combination, or too many arguments
+- a workflow file that is missing, unreadable, or invalid, or that fails the preflight checks
+- a tracker, CI, or code review adapter, or the default agent adapter, that cannot be built
+- a database that another Sortie or a `sortie admin` command holds, or that cannot be locked, opened, or updated
+- an explicitly requested port that is in use
+- a secret of the [`access` block](/reference/workflow-config/#access) that cannot be used, or an invalid `SORTIE_SETUP_TOKEN` on an installation that waits for setup
+
+The [errors reference](/reference/errors/#startup-and-configuration-errors) lists the messages.
+
+When Sortie runs as a service, failed agent sessions and tracker errors do not change its exit code. With `--once`, they can.
 
 ---
 
