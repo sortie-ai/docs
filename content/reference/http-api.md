@@ -212,7 +212,7 @@ printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
 | `workspace_path` | Absolute filesystem path to the issue's workspace directory. |
 | `model_name` | LLM model the runtime reported running. Omitted when unknown, and when `usage_arrival` is `"none"`. It can differ from `configured_model`; see [configured and reported model](#configured-and-reported-model). |
 | `rule_name` | Name of the [dispatch rule](/reference/workflow-config/#dispatch) that routed this session. Omitted when no rule routed it. |
-| `dispatched_at` | When Sortie dispatched the first run of the issue's current pass, in UTC. Always present and never `null` on a running row. A retry, a reaction continuation, the next stage of a hop, and a restart continue the pass, so the value stays fixed across them. See [dispatch time and stage position](#dispatch-time-and-stage-position). |
+| `dispatched_at` | When Sortie dispatched the first run of the issue's current pass, in UTC. Always present and never `null` on a running row. It stays fixed while a retry, a reaction continuation, or the next stage of a hop continues the pass. For the exceptions and a restart, see [dispatch time and stage position](#dispatch-time-and-stage-position). |
 | `dispatch_id` | The ID Sortie gave this run when it dispatched it. Each run gets its own, never reused, across restarts too. Pass it to [`GET /api/v1/runs/{dispatch_id}/events`](#get-apiv1runsdispatch_idevents-run-events) to read the run's agent events, or in the `run` parameter of [`GET /api/v1/events`](#get-apiv1events-change-signals-and-agent-events) to receive them as the agent works. Always present, never empty. |
 | `last_event` | The type of the session's latest agent event. |
 | `last_message` | The message of the latest agent event that carried one, masked, `""` before any did. Events with no message leave it unchanged, so it holds the last thing the agent said, never a protocol marker. |
@@ -232,7 +232,7 @@ printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
 | `api_time_percent` | Percentage of elapsed wall-clock time spent waiting on API calls. `null` when not yet computed. |
 | `usage_arrival` | When this session's token figures arrive, derived at dispatch from the usage sources the session's agent kind attaches and frozen for the session. It follows the kind, not the launch, so a session on an SSH worker has the value the same kind has locally. `"incremental"` (one figure per LLM API request, while the turn is still running), `"turn_end"` (at most one figure per turn, after the turn's work is over), `"none"` (no figure is ever produced), or `""` when the kind is not registered. |
 | `usage_attribution` | What this session's token figures attribute to, derived and frozen alongside `usage_arrival`. `"per_model"` (a figure names the model that produced it), `"session_total"` (figures are session-level totals, not split by model), `"none"` (there is no figure to attribute), or `""` when the kind is not registered. Sessions of the `agent-client-protocol` kind report `"session_total"`, and their figures can still name a model. |
-| `tokens_awaited` | `true` only when the session has recorded no token figure and the moment its `usage_arrival` names for one has not passed. A session whose `usage_arrival` reports figures and whose `tokens_awaited` is `false` has recorded nothing and will record nothing. |
+| `tokens_awaited` | `true` only when the session has recorded no token figure and the moment its `usage_arrival` names for one has not passed. `false` does not rule a figure out: unless `usage_arrival` is `"none"` or `""`, one can still arrive, and `tokens_measured` is `true` from then on. |
 | `tokens_pending` | `true` only when `usage_arrival` is `"turn_end"`, `tokens_measured` is `true`, and the turn whose figure is still to settle has not ended. The counts in `tokens` then exclude the turn in progress rather than being final. |
 | `api_requests_measured` | `true` exactly when `api_request_count` is non-null. It requires `usage_arrival` to be `"incremental"`, and then either a figure already counted or no turn yet begun. A `"turn_end"` session is never measured, because its counter settles at most once per turn rather than once per request; an `"incremental"` session with nothing counted is not measured either once its first turn has begun, whatever its agent kind declares. |
 | `used_sessions` | Integer or `null`. The issue's completed sessions: the run-history count that [`agent.max_sessions`](/reference/workflow-config/#agent) is compared with, which leaves out runs recorded `usage_limited`. The running session is not counted, and a recorded CI result counts as a session, except that rechecking a head that already escalated records none. `null` when no read of the issue's run history has succeeded for this run. |
@@ -321,7 +321,7 @@ The dashboard shows both values. Completed runs keep all three; see [model and e
 
 A `usage_limit` retry follows a run that the agent provider refused because its usage limit is reached. Its `due_at` is the reset, or the end of the ordinary backoff when that is later.
 
-When a retry comes due and cannot start, Sortie puts it back with `trigger` set to `timer` and `error` set to the reason from the table below. The error of the run before it is not kept on the row; it stays in the logs and in that run's run history.
+When a retry comes due and cannot start, Sortie ends it or puts it back with `trigger` set to `timer`. A retry that a spend ceiling or a usage limit holds keeps its `error` and its attempt number, also when it then finds no free slot or SSH host. Otherwise `error` is set to the reason from the table below, and the error of the run before it stays in the logs and in that run's run history.
 
 A retry that has not yet come due still carries the error of the run that scheduled it. That error, and `last_error` on the per-issue response, read as the plain sentence a run row's [`error`](#get-apiv1runs-run-history) carries for the same failure, not the text Sortie stored. The reschedule reasons below are served as written.
 
@@ -336,6 +336,8 @@ A retry that has not yet come due still carries the error of the run that schedu
 | `no available SSH hosts` | Every SSH host is at its session limit. | Unchanged |
 | `retry agent kind unavailable` | The adapter for the retry's agent kind failed to start. | Advances |
 | `retry agent settings refused` | The agent settings in force for the retry fail an error-severity check. | Advances |
+
+The table holds for a retry that fires at its own time. One that a [request](#what-happens-to-the-retry) made due keeps its attempt number in every row, and does not wait out a new backoff.
 
 A retry that is rescheduled this way and advances its attempt waits the backoff delay of the new attempt number, per the [backoff formula](/reference/state-machine/#backoff-formula). A retry rescheduled for want of a slot or SSH host waits one `polling.interval_ms` instead, with no backoff step, and a worker exit that frees capacity makes it due at once; see [RetryQueued → Running](/reference/state-machine/#transition-details). A reaction retry that stays paused is eventually dropped; see the retry timer row of the [transition triggers](/reference/state-machine/#transition-triggers).
 
@@ -819,162 +821,296 @@ Every row of `running`, `retrying`, `budget_exhausted`, `parked`, `handoff_holds
 
 #### Dispatch time and stage position
 
-`dispatched_at` is on every kind of entry, and always present. It is when Sortie dispatched the first run of the issue's current pass.
+`dispatched_at` is when Sortie dispatched the first run of the issue's current pass. `stage_position` is where the entry's rule stands on its [stage chain](/reference/workflow-config/#stage-chains). Entries of `running`, `retrying`, `budget_exhausted`, `parked`, `pending_reactions`, `between_stages`, and `active` always carry both keys, `null` when there is no value. Entries of `handoff_holds` and `held` carry neither. An issue with a held handoff has them on its `active` entry.
 
-A pass is the runs of one issue that share a stage chain identifier: a dispatch that no stage hop reached starts one, and a retry, a reaction continuation, the next stage of a hop, and a restart continue it. The value therefore stays fixed across those events, where a running row's `started_at` is the start of the session in flight.
+A pass is the runs of one issue that share a `chain_id`, in a workflow without stage chains too. `dispatched_at` keeps its value for the whole pass, while the `started_at` of a running row is the start of the session in flight.
 
-It is `null` where Sortie cannot date the pass: a retry or hop stored without a stage chain identifier, a pass with no agent run in run history, a park that follows no run, and a budget-exhausted entry with no dispatch context. Rows dispatched in one poll tick can share a value, so `issue_identifier`, then `issue_id`, order them further. The `active` list is ordered by the issue's place, not by this value alone; see [`active[]` entries](#field-notes).
+| Event | Pass |
+|---|---|
+| A poll tick dispatches the issue | A new pass, unless the rule is the target of the issue's latest [stage hop](/reference/state-machine/#stage-hop). That run continues the pass of the hop. |
+| A retry or a reaction continuation, such as a CI fix, starts | The same pass. A retry that is [routed again](/reference/workflow-config/#freeze-and-reload) to another rule follows the row for a poll tick. |
+| Sortie restarts | Stored retries, hops, and parks keep their pass. A session that was running gets no retry, so the next dispatch of its issue follows the row for a poll tick. |
 
-`stage_position` is on every kind of entry, and always present. It is `null` exactly when the entry's rule is on no stage chain, or the entry has no rule, as a park that follows no run has none. Every entry of a workflow without stage chains serves `null`. Otherwise it is an object:
+`dispatched_at` is `null` when Sortie cannot date the pass: for a park that follows no run, for a budget-exhausted entry without a [dispatch context](#dispatch-context-of-a-hold), and for some entries whose pass began under an earlier release.
+
+`stage_position` is `null` when the entry has no rule or its rule is on no stage chain, so on every entry of a workflow without stage chains. Otherwise it is an object:
 
 | Field | Description |
 |---|---|
-| `chain` | The chain's rule names in `next` order, equal to a member of `config.dispatch.chains`. When several chains hold the rule, the first one that lists `stage_lineage.previous` immediately before it, and otherwise the first that holds the rule. Parked and pending-reaction entries carry no `stage_lineage` and use the previous rule of the run they follow; a between-stages entry uses its `source_rule`. |
-| `current` | The entry's `rule_name`. A chain's first rule is included, so an issue on a chain's first stage serves a `stage_position` object beside a `null` `stage_lineage`. |
+| `chain` | The rule names of the chain in `next` order, as in `config.dispatch.chains`. |
+| `current` | The entry's `rule_name`. On the first rule of a chain, `stage_position` is an object although `stage_lineage` is `null`. |
 | `hop_count` | The issue's consecutive automatic hops. `0` when the issue has no hop record. |
-| `hop_ceiling` | The limit on consecutive hops, as `config.dispatch.hop_ceiling` reports it. |
+| `hop_ceiling` | The limit on consecutive hops, as in `config.dispatch.hop_ceiling`. |
 
-`chain` and `hop_ceiling` follow the configuration as of the latest poll tick, as a running row's `budget_tokens` does, while `rule_name` and `stage_lineage` stay as they were when the dispatch was selected. After a reload removes the rule from every chain, the entry serves `null` and keeps its `rule_name`.
+When several chains hold the rule, `chain` is the first one that lists the previous rule directly before it, or else the first one that holds the rule. The previous rule is `stage_lineage.previous`. Parked and pending-reaction entries carry no `stage_lineage` and take it from the run they follow, and a between-stages entry from its `source_rule`.
 
-**`agent_totals`:** Cumulative across all sessions since Sortie's database was created, carried over when Sortie restarts; a session whose coding agent has reported no token usage, running or completed, adds nothing to its five token counts. `seconds_running` includes elapsed time from currently active sessions, not only completed ones. Three further fields disclose, by reason, how many sessions those counts leave out:
+`chain` and `hop_ceiling` follow the configuration as of the latest poll tick, so they can differ from `config` until the first tick after a reload. `rule_name` and `stage_lineage` stay as they were when the dispatch was selected, also when a reload takes the rule off every chain and `stage_position` becomes `null`.
+
+#### `agent_totals`
+
+Totals over all sessions since Sortie's database was created. A restart keeps them. `seconds_running` includes the elapsed time of running sessions. The five token counts leave out each session whose agent has reported no token usage. These fields count those sessions:
 
 | Field | Description |
 |---|---|
-| `unmeasured_sessions` | Ended sessions whose token usage was never recorded. Persisted, so it survives a restart. An upgrade backfills it from existing run history, but only as far back as Sortie has distinguished a measured run from an unmeasured one; an older run reads as measured and is not counted, even one that actually reported nothing. |
-| `running_unreported` | Currently running sessions whose agent kind reports usage, which have reported no figure yet and can still report one. |
-| `running_non_reporting` | Currently running sessions that will contribute no figure: `usage_arrival` is `"none"`, or it reports figures and the moment one could have arrived has passed with nothing counted. The two counts partition the running sessions the token totals exclude, so a session moves from `running_unreported` to this one rather than staying in limbo. |
+| `unmeasured_sessions` | Ended sessions whose token usage was never recorded. |
+| `running_unreported` | Running sessions that wait for their first token figure. |
+| `running_non_reporting` | Running sessions without a figure that Sortie no longer waits for. |
 
-**`active_estimated_cost_usd`:** Estimated total cost across currently running sessions, computed from the rates in force: [`token_rates`](/reference/workflow-config/#token_rates) entries over the [price table](/reference/workflow-config/#price_table). Sessions whose `tokens_measured` is `false` are excluded. Omitted when no rate source is available, and when no running, measured session is priced. It equals the sum of `estimated_cost_usd` over the `running[]` entries whose `cost_status` is `"estimated"` or `"partial"`. This is a presentation-layer estimate, not provider billing data.
+A running session without a figure is in one of the last two counts. It is in `running_non_reporting` when its `usage_arrival` is `"none"` or `""`, and otherwise once its first turn has started (`"incremental"`) or ended (`"turn_end"`). A figure that arrives takes it out of both.
 
-**`cost_unpriced_running`:** Count of running, measured sessions that `active_estimated_cost_usd` leaves out because no rate prices them. Present, zero included, whenever a rate source is available: a price table is in force, which is the default, or `token_rates` holds an entry. Omitted when no price table is in force and `token_rates` holds no entry (see [`price_table`](/reference/workflow-config/#price_table)); every measured `running[]` entry then reads `"unpriced"` while this key is absent. When present, it equals the number of `running[]` entries whose `cost_status` is `"unpriced"`. The dashboard shows cost exactly when this key is present.
+An upgrade fills `unmeasured_sessions` from run history. Runs recorded before Sortie told measured and unmeasured runs apart are not in it, even when they reported nothing.
 
-**`spend_ceiling`:** The instance's spend against `agent.max_daily_cost_usd`, `agent.max_weekly_cost_usd`, and `agent.max_monthly_cost_usd`, as of the latest poll tick or retry check. Omitted while none of the three settings is above `0`. Otherwise an object with a `daily`, a `weekly`, and a `monthly` member, all three always present, each `null` while its own setting is `0` and an object with these members while it is set:
+#### Cost of running sessions
 
-| Member | Value |
+| Field | Description |
+|---|---|
+| `active_estimated_cost_usd` | The estimated cost of the running sessions so far, in US dollars. Omitted when no rate source is available and when no running session is priced. |
+| `cost_unpriced_running` | The number of `running` entries whose `cost_status` is `"unpriced"`, which the estimate leaves out. `0` when there are none. Omitted when no rate source is available. |
+
+The estimate is the sum of `estimated_cost_usd` over the `running` entries whose `cost_status` is `"estimated"` or `"partial"`, so a session with no token figure yet is not in it. It uses the rates in force, [`token_rates`](/reference/workflow-config/#token_rates) entries over the [price table](/reference/workflow-config/#price_table), and for a model that no rate prices the US-dollar amount the agent reported. It is not the provider's billing data.
+
+A rate source is available while a price table is in force, which is the default, or while `token_rates` holds an entry. Without one, a `running` entry can still have a cost from an amount its agent reported.
+
+#### `spend_ceiling`
+
+The spend of the whole instance against its ceilings, as of the latest poll tick or retry check. The key is omitted while none of the settings below is above `0`, and after a start, or a reload that sets the first ceiling, until the next of these checks. A member is `null` while its own setting is `0`.
+
+| Member | Setting | Window, in UTC |
+|---|---|---|
+| `daily` | `agent.max_daily_cost_usd` | The current calendar day |
+| `weekly` | `agent.max_weekly_cost_usd` | The current week, from Monday 00:00 |
+| `monthly` | `agent.max_monthly_cost_usd` | The current calendar month |
+
+Each member that is not `null` holds:
+
+| Field | Description |
 |---|---|
 | `budget_usd` | The ceiling, in US dollars. |
-| `used_usd` | The window's estimated cost in US dollars: the cost recorded with every run that ended in the window plus the live estimate of the sessions running now. |
-| `used_usd_complete` | `false` exactly when `used_usd` is a lower bound, because a run was not fully priced or its usage was not fully reported. |
-| `holds_dispatch` | `true` while the window's spend has reached `budget_usd`, so Sortie starts no new agent session. Dispatch stays held until every window with `holds_dispatch` `true` clears. |
-| `resets_at` | The end of the window, in RFC 3339 UTC: the next 00:00 UTC for `daily`, the next Monday 00:00 UTC for `weekly`, and 00:00 UTC on the 1st of the next month for `monthly`. |
+| `used_usd` | The cost recorded with every run that ended in the window, plus the estimated cost so far of the sessions running now. |
+| `used_usd_complete` | `false` when `used_usd` leaves spend out: a run was not fully priced or measured, or Sortie could not read the spend of a new window, which then shows `0`. |
+| `holds_dispatch` | `true` while the spend has reached `budget_usd`. Sortie then starts no new agent session, and due retries wait. |
+| `resets_at` | The end of the window: the next 00:00 UTC, the next Monday 00:00 UTC, or 00:00 UTC on the 1st of the next month. |
 
-The windows are the current UTC calendar day, the current UTC week, which starts on Monday at 00:00 UTC, and the current UTC calendar month, not the browser's local day. See [how to control agent costs](/guides/control-costs/#cap-what-the-whole-instance-spends).
+A running session that has not reported usage yet is not in `used_usd` and does not by itself make `used_usd_complete` `false`. Dispatch stays held until every window with `holds_dispatch` `true` has cleared. See [how to control agent costs](/guides/control-costs/#cap-what-the-whole-instance-spends).
 
-**`rate_limits`:** The usage limits that agents report for the plan or account they run on, as an object keyed by agent kind. A kind has a member once it has reported a limit since Sortie started, and the object is empty until then. Sortie holds the limits in memory only, so a restart empties it. A kind that reports no limits never appears; see the agent's reference page for what it reports. Each member has these members:
+#### `rate_limits`
 
-| Member | Value |
-|---|---|
-| `reported_at` | The newest report among every limit Sortie holds for the kind, reset or not, in RFC 3339 UTC. |
-| `windows` | Array of the kind's limits that have not reset, ordered by length with unstated lengths last, then by `label`. Empty when every limit the kind reported has reset. |
-
-Each element of `windows` has these members. A figure the agent did not report is `null`, never zero.
-
-| Member | Value |
-|---|---|
-| `label` | Display name written by Sortie, such as `5-hour limit`, `Weekly Opus limit`, or `Monthly premium request limit`. |
-| `used_percent` | Number or `null`. The share of the limit used, as a percentage. It can exceed 100 when the agent reports a use above the limit. Derived from `amount` when the agent reports an amount and no share. |
-| `status` | String or `null`. `"allowed"` under the limit, `"warning"` near it, `"exhausted"` used up until it resets. `null` when the agent reports none. |
-| `resets_at` | String or `null`. When the limit resets, in RFC 3339 UTC. A limit whose `resets_at` has passed is left out of `windows`. |
-| `reported_at` | When the agent reported this limit, in RFC 3339 UTC. |
-| `amount` | Object or `null`. The use in the vendor's own unit, never converted: `used` and `limit` as numbers and `unit`, the plural name of the unit, such as `credits`. `null` when the agent reports no amount. |
-
-The agent reference pages say which kinds report limits and how: [Claude Code](/reference/adapter-claude-code/#usage-limits), [Codex](/reference/adapter-codex/#usage-limits), and the [Agent Client Protocol](/reference/adapter-agent-client-protocol/#usage-limits) kind, which covers [Copilot CLI](/reference/agent-client-protocol-copilot/#usage-limits), Gemini CLI, Kiro CLI, and OpenCode. The dashboard shows these limits in the **Usage** section of [Overview](/reference/dashboard/#overview).
-
-**`config`:** The workflow configuration in effect, so a client can tell which stages, dispatch rules, and pull request reactions the workflow has without reading `WORKFLOW.md`. Present on this endpoint only; `GET /api/v1/{identifier}` carries no `config`. It holds no credential: no tracker endpoint, API key, or query filter, no agent command, hook, workspace path, or database path, no notification destination, and no agent settings block. The strings it does carry (state names, labels, SSH host names, bot usernames) are served as written.
-
-A member reports the `WORKFLOW.md` key of the same name. The derived members are `selected_by`, `agent_kind`, `usage_arrival`, `chains`, `hop_ceiling`, and `complete`. A setting that imposes no ceiling reads `null`, never `0`. An optional string is omitted when unset, and a list is `[]` when empty.
-
-Most members follow the last successful load of `WORKFLOW.md`; a reload that fails validation leaves the previous values in place. Some members report what the running process applies instead. Sortie captures every reaction except `ci_failure` at startup, so until the next restart `config` omits a reaction a reload added and keeps listing one a reload removed; see [reactions](/reference/reactions/). The tracker adapter reads `tracker.kind` and `tracker.project` once at startup, so `config` keeps their startup values until the next restart. `token_rates` serves the rates in force, which a reload replaces from the next poll tick, keeping the previous rates of an entry the reload gives an invalid value; see the [`token_rates` reload behavior](/reference/workflow-config/#token_rates).
+The usage limits that agents report for the plan or account they run on, keyed by agent kind. A kind appears once it has reported a limit since Sortie started. Sortie keeps the limits in memory, so the object is `{}` after a restart. Each member holds:
 
 | Field | Description |
 |---|---|
-| `tracker.kind` | The tracker adapter kind the process started with. |
-| `tracker.project` | The `tracker.project` the tracker adapter was built with, after environment resolution and unmasked: a Jira project key, a GitHub or Gitea `owner/repo`, a GitLab namespace path or numeric project ID, or a Linear team key. Omitted when unset. |
-| `tracker.project_url` | The address of the project's page in the tracker, served for the `github`, `gitea`, `gitlab`, `linear`, and `jira` trackers. Omitted when the tracker has no web page, as the `file` tracker has none, or when the address is not an absolute http(s) URL. Credentials, query, and fragment are never part of it. Like `tracker.project`, it keeps its startup value until the next restart. |
-| `tracker.active_states`, `tracker.terminal_states` | The [`tracker`](/reference/workflow-config/#tracker) lists as written. |
-| `tracker.in_progress_state`, `tracker.handoff_state`, `tracker.no_change_state` | The state Sortie writes at dispatch, after a successful run, and after a successful run whose agent declared that nothing needed changing. Each omitted when unset. |
-| `polling.interval_ms` | The poll interval in milliseconds. |
-| `agent.kind` | The workflow-wide agent kind. It serves every issue that no dispatch rule and no `dispatch.default` selects. |
-| `agent.usage_arrival` | When sessions on the workflow-wide agent report token usage: `"incremental"`, `"turn_end"`, or `"none"`. Derived from the usage sources the kind attaches, as a session derives it at start, so SSH hosts do not change it. `"none"` when sessions of the kind can carry no token figure, a kind that is not registered included; see [usage reporting by agent kind](/reference/workflow-config/#usage-reporting-by-agent-kind). |
-| `agent.max_turns` | The most turns a session runs: `agent.max_turns`, or `1` when it is below `1`. |
-| `agent.stall_timeout_ms` | Integer, or `null` when stall detection is off. |
-| `agent.max_retry_backoff_ms` | The cap on retry backoff in milliseconds. |
-| `agent.max_sessions`, `agent.max_tokens` | Integer, or `null` when the key is `0` or negative, which means no session budget or no token ceiling. A running row's `budget_sessions` and `budget_tokens` are the values as of the latest poll tick, so for up to one poll interval after a reload these members can differ from them. |
-| `agent.max_cost_usd` | Number, or `null` when the key is `0`, which means no money ceiling. A running row's `budget_usd` is the value as of the latest poll tick, so for up to one poll interval after a reload this member can differ from it. |
+| `reported_at` | When the kind last reported any limit, in UTC. A limit that has since reset counts too. |
+| `windows` | The limits that have not reset, shortest first, those without a stated length last, then by `label`. `[]` when every reported limit has reset. |
+
+Each element of `windows` holds the members below. A figure the agent did not report is `null`, never `0`.
+
+| Field | Description |
+|---|---|
+| `label` | A display name that Sortie writes, such as `5-hour limit`, `Weekly Opus limit`, or `Monthly premium request limit`. |
+| `used_percent` | The share of the limit used. It can exceed `100`. When the agent reports an amount and no share, Sortie derives it from `amount`. |
+| `status` | `"allowed"` under the limit, `"warning"` near it, `"exhausted"` once it is used up until it resets. `null` when the agent reports none. |
+| `resets_at` | When the limit resets, in UTC. `null` when the agent reports no time. |
+| `reported_at` | When the agent reported this limit, in UTC. |
+| `amount` | The use in the vendor's own unit, never converted: `used`, `limit`, and `unit`, a plural such as `credits`. `null` when the agent reports no amount. |
+
+What an agent reports is on its reference page: [Claude Code](/reference/adapter-claude-code/#usage-limits), [Codex](/reference/adapter-codex/#usage-limits), or the [Agent Client Protocol](/reference/adapter-agent-client-protocol/#usage-limits) kind with the agents it runs.
+
+#### `config`
+
+The workflow configuration in effect: its stages, dispatch rules, and reactions, among others. Only this route serves it.
+
+A member reports the `WORKFLOW.md` key of the same name, unless its description says that Sortie derives it. A setting that imposes no ceiling is `null`, never `0`. An optional string is omitted when unset. A list is `[]` when empty, except under `match`, where an empty key is omitted.
+
+`config` holds no credential and none of these: the tracker endpoint and query filter, agent commands and settings blocks, hooks, workspace and database paths, and notification destinations. The strings it does hold, such as state names, labels, SSH host names, and bot usernames, are not masked.
+
+Most members follow the last successful load of `WORKFLOW.md`. A reload that fails leaves them as they were. These members follow other rules:
+
+| Member | Changes |
+|---|---|
+| `tracker.kind`, `tracker.project`, `tracker.project_url` | At a restart. |
+| `reactions` | At a restart, which adds and removes members too. In `ci_failure`, `max_retries` and the escalation members follow a reload. |
+| `token_rates` | At the first poll tick after a reload. An entry that the reload gives an invalid value keeps all its previous rates. |
+
+#### `config`: tracker and polling
+
+| Field | Description |
+|---|---|
+| `tracker.kind` | The tracker kind. |
+| `tracker.project` | The project after environment resolution, in the [form of the tracker](/reference/workflow-config/#tracker): a Jira project key, `owner/repo`, a GitLab path or numeric ID, or a Linear team key. |
+| `tracker.project_url` | The web page of the project, derived for the `github`, `gitea`, `gitlab`, `linear`, and `jira` trackers. It never holds credentials, a query, or a fragment. |
+| `tracker.active_states`, `tracker.terminal_states` | The lists as written. |
+| `tracker.in_progress_state` | The state Sortie writes at dispatch. |
+| `tracker.handoff_state` | The state Sortie writes after a successful run. |
+| `tracker.no_change_state` | The state Sortie writes after a successful run whose agent declared that nothing needed changing. |
+| `polling.interval_ms` | The poll interval, in milliseconds. |
+
+`tracker.project_url` is omitted when the tracker has no web page, as the `file` tracker, and when Sortie has no absolute `http` or `https` address for it.
+
+#### `config`: agent and worker
+
+| Field | Description |
+|---|---|
+| `agent.kind` | The workflow-wide agent kind, for issues that no dispatch rule and no `dispatch.default` selects. |
+| `agent.usage_arrival` | When sessions of `agent.kind` report token usage: `"incremental"`, `"turn_end"`, or `"none"`. Derived from the kind; SSH hosts do not change it. |
+| `agent.max_turns` | The most turns a session runs. `1` when the setting is negative, and the default, `20`, when it is `0` or absent. |
+| `agent.stall_timeout_ms` | The stall timeout, in milliseconds. `null` when stall detection is off. |
+| `agent.max_retry_backoff_ms` | The cap on retry backoff, in milliseconds. |
+| `agent.max_sessions`, `agent.max_tokens`, `agent.max_cost_usd` | The per-issue budgets. `null` when the key is `0`, which means no limit. |
 | `agent.max_concurrent_agents` | The global concurrency cap. |
-| `agent.max_concurrent_agents_by_state` | Per-state caps, keyed by lowercase state name, positive values only. `{}` when none. |
-| `worker.ssh_hosts` | The configured SSH hosts, each listed once, in the order written. `[]` when sessions run on the machine running Sortie. |
-| `worker.max_concurrent_agents_per_host` | The per-host cap when SSH hosts are configured and the cap is positive. `null` otherwise. |
-| `dispatch.rules` | The [dispatch rules](/reference/workflow-config/#dispatch) in configuration order, which is the order match rules are tried. A rule selected by its stage label is chosen ahead of them. `[]` when there are none. |
-| `dispatch.rules[].name` | The rule's name. Omitted when it has none. |
-| `dispatch.rules[].selected_by` | `"stage"` for a rule that carries a `stage` label, `"catch_all"` for a rule without a `match` block, and `"match"` otherwise. |
-| `dispatch.rules[].stage` | The stage label as written. Present only when `selected_by` is `"stage"`. |
-| `dispatch.rules[].match` | Present only when `selected_by` is `"match"`. Holds each non-empty key of the rule's `match` block: `labels`, `issue_type`, `title`, `identifier`, and `assignee` as lists in the order written, and `priority` as `{"op": "<op>", "value": n}` for `eq`, `lt`, `lte`, `gt`, and `gte`, or `{"op": "in", "values": [...]}` for `in`. A `priority` that writes names is served as `priority_names`, the names as written, and `priority` is then absent. |
-| `dispatch.rules[].next` | The rule that follows this one in a [stage chain](/reference/workflow-config/#stage-chains). Omitted when the rule has none. |
-| `dispatch.rules[].agent_kind` | The agent kind dispatch resolves for the rule. |
-| `dispatch.rules[].usage_arrival` | The rule's usage-reporting arrival, derived like `agent.usage_arrival` from the rule's agent kind. The rule's settings block does not change it, so rules that run the same kind report the same value. |
-| `dispatch.default` | `{"agent_kind", "usage_arrival"}` of the `dispatch.default` block when it names an agent or a template, otherwise `null`. A running or retry row whose `rule_name` is `default` ran on this selection. A row with no `rule_name` ran on the workflow-wide agent. A catch-all rule takes every issue that no stage rule and no earlier match rule takes, so while one is configured neither `dispatch.default` nor the workflow-wide agent selects an issue. |
-| `dispatch.chains` | Each stage chain the `next` links form, as rule names in `next` order, in the order of the rules that start them. A chain starts at a rule that carries `next` and that no `next` names, and ends at a rule without `next`. Chains that share a tail list it in each. `[]` when no rule carries `next`. |
-| `dispatch.max_consecutive_hops` | The value `dispatch.max_consecutive_hops` is written with, or `null` when the key is absent. |
-| `dispatch.hop_ceiling` | The limit on consecutive automatic hops per issue in force: the written `dispatch.max_consecutive_hops`, or the larger of `10` and the hops in the longest chain. Always an integer, `10` in a workflow without chains. |
-| `reactions` | A member per reaction kind the process applies, keyed as under [`reactions`](/reference/reactions/) in `WORKFLOW.md`. A kind is present only while the process applies it, and `{}` means it applies none. |
-| `reactions.ci_failure` | Present while the CI check runs, which needs both a CI provider and a source control adapter. Holds `max_retries`, `triage`, and the escalation members. |
-| `reactions.review_comments` | Holds `max_continuation_turns`, `debounce_ms`, `poll_interval_ms`, `triage`, and the escalation members. |
-| `reactions.bot_review` | Holds `max_continuation_turns`, `poll_interval_ms`, `bot_usernames` (`[]` when empty), `triage`, and the escalation members. |
-| `reactions.merge_conflicts` | Holds `max_retries`, `poll_interval_ms`, `triage`, and the escalation members. A `max_retries` of `0` escalates on the first detection. |
-| `reactions.auto_merge` | Holds `strategy`, `require_ci`, `delete_branch`, `poll_interval_ms`, `max_retries`, and the escalation members. `max_retries` is `null` when configured as `0`, which turns count-based escalation off. |
-| `reactions.merge_completion` | Holds `target_state`, `max_retries`, `poll_interval_ms`, and the escalation members. |
-| `reactions.label_commands` | Present when the review command or the fix command is configured. Holds `review_label` while the review command is configured, `fix_label` while the fix command is, and the `poll_interval_ms` both share. It has no escalation members. |
-| `escalation` | A member of every reaction that escalates: `"label"`, `"comment"`, or `"none"`. A reaction configured without a mode reads `"none"`. |
-| `escalation_label` | Present only when `escalation` is `"label"`: the configured label, or `needs-human` when the block names none. |
-| `triage` | A member of `ci_failure`, `review_comments`, `bot_review`, and `merge_conflicts`. `true` when the kind runs a [triage command](/reference/reactions/#triage-command) before it dispatches a fix. It reports the block the process started with, for `ci_failure` too. |
-| `token_rates` | A member per entry, keyed as written in [`token_rates`](/reference/workflow-config/#token_rates) by agent kind or model name, or `null` when `token_rates` is absent or empty. `null` does not mean nothing is priced: the price table can still price runs. |
-| `token_rates.<key>.input_per_mtok`, `output_per_mtok`, `cache_read_per_mtok`, `cache_write_per_mtok` | Number, or `null` when the rate is not set or was rejected as invalid. An unset cache rate of a kind entry prices that token class at the input rate, and an unset rate of a model entry comes from the price table that lists the model; `config` serves the configured `null`, not the substituted rate. |
-| `token_rates.<key>.complete` | `true` exactly when the entry prices on its own: `input_per_mtok` and `output_per_mtok` are both set for a kind entry, all four rates are set for a model entry. |
-| `token_rates.<key>.per_kind` | `true` exactly when the key names a registered agent kind, so the entry prices every model of that kind alike. `false` for a model entry. |
+| `agent.max_concurrent_agents_by_state` | The caps per state, keyed by lowercase state name. States with a cap of `0` or less are left out. `{}` when there are none. |
+| `worker.ssh_hosts` | The SSH hosts in the order written, each once. `[]` when sessions run on the machine that runs Sortie. |
+| `worker.max_concurrent_agents_per_host` | The cap per SSH host. `null` when no SSH host is configured or the cap is not positive. |
 
-**`caller`, `sign_in_remedy`, and `exposure`:** Who sent the request, and who can use Sortie without a credential.
+`usage_arrival` is `"none"` when sessions of the kind can carry no token figure and when the kind is not registered, where a running row reads `""`. See [usage reporting by agent kind](/reference/workflow-config/#usage-reporting-by-agent-kind).
+
+After a reload, the `budget_sessions`, `budget_tokens`, and `budget_usd` of a running row follow these budgets from the next poll tick.
+
+#### `config`: dispatch
 
 | Field | Description |
 |---|---|
-| `caller.role` | The role this request holds. For an API token with a role of its own, the lower of that role and the role of its service account or user. |
-| `caller.user_name` | The name of the user, for a session or a personal token. `null` for a service account and for a caller without a credential. |
-| `sign_in_remedy` | How to turn sign-in on from the machine that runs Sortie, one of the values below. `null` while sign-in is on. |
-| `exposure` | An object while sign-in is off, Sortie serves callers without a credential, and one of these holds: it listens beyond loopback, `server.allowed_hosts` or `server.public_url` holds a host name other than `localhost`, or it has served a request under a host name outside the accepted ones. `null` otherwise. The dashboard shows its [exposure banner](/reference/dashboard/#exposure-banner) from this object. |
-| `exposure.unlisted_hosts` | The host names outside the [accepted ones](/reference/authentication/#host-names) under which Sortie has served a request without a credential since it started, in ascending order. `[]` when there are none. |
+| `dispatch.rules` | The [dispatch rules](/reference/workflow-config/#dispatch) in configuration order, which is the order match rules are tried. A rule selected by its stage label goes ahead of them. |
+| `dispatch.default` | The `agent_kind` and `usage_arrival` of the `dispatch.default` block. `null` when the block names no agent and no template. |
+| `dispatch.chains` | Derived: each [stage chain](/reference/workflow-config/#stage-chains), as rule names in `next` order. |
+| `dispatch.max_consecutive_hops` | The value as written. `null` when the key is absent or has no value. |
+| `dispatch.hop_ceiling` | Derived: the limit on consecutive automatic hops per issue. The written `max_consecutive_hops`, or else the larger of `10` and the hops in the longest chain. |
+
+Each element of `dispatch.rules`:
+
+| Field | Description |
+|---|---|
+| `name` | The rule's name. Omitted when it has none. |
+| `selected_by` | Derived: `"stage"` for a rule with a `stage` label, `"catch_all"` for one with no or an empty `match` block, and `"match"` otherwise. |
+| `stage` | The stage label as written. Present only when `selected_by` is `"stage"`. |
+| `match` | The conditions of the rule. Present only when `selected_by` is `"match"`. |
+| `next` | The rule that follows this one in a stage chain. Omitted when there is none. |
+| `agent_kind` | Derived: the agent kind that a dispatch on the rule uses. |
+| `usage_arrival` | `agent.usage_arrival` for the rule's `agent_kind`. The rule's settings block does not change it. |
+
+`match` holds the keys the rule sets. `labels`, `issue_type`, `title`, `identifier`, and `assignee` are lists in the order written. A priority takes one of these forms:
+
+| Priority in the rule | Member |
+|---|---|
+| `eq`, `lt`, `lte`, `gt`, or `gte` | `"priority": {"op": "lte", "value": 2}` |
+| `in` | `"priority": {"op": "in", "values": [1, 2]}` |
+| Names | `priority_names`, the names as written. `priority` is then absent. |
+
+A catch-all rule takes every issue that no stage rule and no earlier match rule takes. While one is configured, neither `dispatch.default` nor the workflow-wide agent selects an issue.
+
+A chain starts at a rule that carries `next` and that no `next` names, and it ends at a rule without `next`. The chains stand in the order of the rules that start them. Chains that share a tail list it in each.
+
+A row with the `rule_name` `default` ran on `dispatch.default`, or on a rule of that name. A row without a `rule_name` ran on the workflow-wide agent, or on a rule without a name.
+
+#### `config`: reactions
+
+`reactions` has a member for each [reaction](/reference/reactions/) the process applies, keyed as in `WORKFLOW.md`. `{}` means that it applies none. After a reload that adds or removes a reaction, the member is missing or still present until the next restart.
+
+| Field | Description |
+|---|---|
+| `ci_failure` | Present while the CI check runs, which needs a CI provider and a source control adapter. |
+| `label_commands` | Present when the review or the fix command is configured. `review_label` and `fix_label` are each present while that command is, and both use `poll_interval_ms`. |
+| `merge_conflicts.max_retries` | `0` escalates on the first detection. |
+| `auto_merge.max_retries` | `null` when configured as `0`, which turns count-based escalation off. |
+| `escalation` | In every reaction except `label_commands`: `"label"`, `"comment"`, or `"none"`. `"label"` when the block names no mode. |
+| `escalation_label` | Present only when `escalation` is `"label"`. `needs-human` when the block names no label. |
+| `triage` | `true` when a [triage command](/reference/reactions/#triage-command) runs before Sortie dispatches a fix. In `ci_failure`, `review_comments`, `bot_review`, and `merge_conflicts`. |
+
+When a reload removes the `ci_failure` block, its `max_retries` reads `0` and its `escalation` `"none"` until the restart. Members not listed here report their [`reactions`](/reference/reactions/) setting.
+
+#### `config`: token rates
+
+`token_rates` has a member for each [`token_rates`](/reference/workflow-config/#token_rates) entry, keyed by agent kind or model name as written. It is `null` when there are no entries. The [price table](/reference/workflow-config/#price_table) can still price runs then.
+
+| Field | Description |
+|---|---|
+| `input_per_mtok`, `output_per_mtok`, `cache_read_per_mtok`, `cache_write_per_mtok` | The configured rate. `null` when it is not set, or is invalid in an entry with no earlier rates. |
+| `complete` | Derived: `true` when the entry prices on its own. A kind entry needs the input and output rates, a model entry all four. |
+| `per_kind` | Derived: `true` when the key is a registered agent kind, so the entry prices every model of that kind alike. `false` for a model entry. |
+
+A `null` rate does not mean that the tokens are free. In a kind entry, an unset cache rate takes the input rate. In a model entry, an unset rate comes from the price table that lists the model. `config` serves the `null`, not the rate that takes its place.
+
+#### Rows that `config` no longer matches
+
+A running, retry, or budget-exhausted row keeps the `rule_name` and `stage_lineage.previous` of its dispatch. A running or retry row keeps its `reaction_config_key`. `config` can therefore lack a rule or reaction that a row names:
+
+- After a reload that renames or removes the rule.
+- After a restart on an edited file, for a restored retry.
+- Once `dispatch.default` is `null`, for a row whose `rule_name` is `default`.
+
+Read such a row from its own fields.
+
+#### `caller`, `sign_in_remedy`, and `exposure`
+
+| Field | Description |
+|---|---|
+| `caller.role` | The role of this request. For an API token with a role of its own, the lower of that role and the role of its service account or user. |
+| `caller.user_name` | The user's name, for a session or a personal token. `null` for a service account and for a caller without a credential. |
+| `sign_in_remedy` | How to turn sign-in on from the machine that runs Sortie. `null` while sign-in is on. |
+| `exposure` | An object under the conditions below, which mean that others may use Sortie without a credential. `null` otherwise. |
+| `exposure.unlisted_hosts` | The unaccepted [host names](/reference/authentication/#host-names) under which Sortie has served a request without a credential since it started, at most 100, ascending. `[]` when there are none. |
+
+`exposure` is an object while sign-in is off, Sortie serves callers without a credential, and at least one of these holds:
+
+- Sortie listens beyond loopback.
+- `server.allowed_hosts` or `server.public_url` holds a host name other than `localhost`.
+- `unlisted_hosts` is not empty.
 
 | `sign_in_remedy` | What turns sign-in on |
 |---|---|
-| `setup_link` | `sortie admin setup-link` prints a link that creates the first administrator. |
+| `setup_link` | `sortie admin setup-link`, which prints a link that creates the first administrator. |
 | `auth_on` | `sortie admin auth on`. An administrator exists. |
 | `setup_file` | Setup with the token in the [setup file](/reference/authentication/#files-beside-the-database). `sortie admin` does not reach the running Sortie. |
 | `stopped_setup_link` | `sortie admin setup-link` while Sortie is stopped. |
 | `stopped_auth_on` | `sortie admin auth on` while Sortie is stopped. |
 
-**`version` and `started_at`:** `version` is the Sortie version, the same value `/readyz` serves. `started_at` is when the process started, in UTC, so it and the `uptime_seconds` of `/readyz` count from one instant.
+#### `version` and `started_at`
 
-**`health`:** The health of Sortie's own checks, so a client sees a failed reload, a failed preflight, or a failing tracker without reading the log. It holds a member per check: `database`, `preflight`, `workflow`, `poll`, and `scm`. Every check carries the members of the first table, and `workflow`, `poll`, and `scm` add members of their own. A time Sortie does not have is `null`.
+`version` is the Sortie version, as in `/readyz`. `started_at` is when the process started, in UTC.
+
+#### `health`
+
+The results of Sortie's own checks, such as a failed reload, a failed preflight, or a failing tracker. Each check has these fields:
 
 | Field | Description |
 |---|---|
-| `status` | `fail` exactly when `consecutive_failures` is above `0`, otherwise `pass`. A check that has not run yet reads `pass`. |
+| `status` | `fail` while `consecutive_failures` is above `0`, otherwise `pass`. A check that has not run yet reads `pass`. |
 | `checked_at` | When the latest run ended, in UTC. `null` until the check has run. |
 | `last_success_at` | When a run last passed, in UTC. `null` until one has. |
-| `consecutive_failures` | The runs that failed since `last_success_at`, the latest one included. `0` while the check passes. |
+| `consecutive_failures` | The failed runs since `last_success_at`. `0` while the check passes. |
 | `failing_since` | When the first of those runs ended, in UTC. `null` while the check passes. |
-| `error` | The latest failure's text. A value registered as a secret reads `[redacted]`, and the workflow file's full path is shortened to its base name. Absent while the check passes. |
+| `error` | The text of the latest failure, masked, with the workflow file's path cut to its base name. Absent while the check passes. |
 
-| Check | What feeds it | Members of its own |
-|---|---|---|
-| `database` | A ping of the database, made once per poll tick. | None. |
-| `preflight` | The dispatch preflight that each poll tick runs. `error` joins every failure found, after `dispatch preflight failed:`. Warnings neither fail the check nor appear in it. The preflight at startup is not recorded. | None. |
-| `workflow` | Every load of the workflow file: the file watcher's, and the reload each poll tick forces before its preflight. `checked_at` is the latest load, successful or not. `last_success_at` is the latest load whose configuration took effect, the one `config` serves. `failing_since` is the first failed load since then, normally the edit that broke the file. | `file`: the base name of the workflow file in effect, for example `WORKFLOW.md`. |
-| `poll` | One run per poll tick, whether the timer or `POST /api/v1/refresh` started it. `error` is the text of the latest failed read of candidate issues since the last successful poll. It can be present beside a `preflight_failed` outcome and absent beside a failing status. | `outcome`: `succeeded`, `tracker_failed` when the candidate read returned an error, or `preflight_failed` when the tick ended before the read because preflight failed. Omitted before the first poll. `next_poll_at`: when the poll timer fires next, in UTC, or `null` once shutdown stops it. A refresh does not move it. A value at or before `generated_at` means a poll is due or running. `summary_text`: the check in one English [status sentence](#status-sentences), always present. It reads `Sortie has not polled the tracker yet.` before the first poll and `The latest poll read the tracker without an error.` while the check passes. While it fails, it says that the latest poll stopped at the dispatch preflight or could not read the tracker, adds how many polls in a row failed when more than one did, and ends with how long ago the last successful poll was, or that none has succeeded since Sortie started. It carries no error text; that stays in `error`. |
-| `scm` | The reads Sortie makes of the pull request provider for [reactions](/reference/reactions/): reviews, review comments, the review decision, CI status, mergeability, label events, and the auto-merge token-scope check. It reflects the most recent read across every pull request, so a read that fails for one pull request can be followed by one that passes for another. Writes such as merging or removing a label are not recorded, and neither are reads that shutdown canceled. | `provider`: the provider kind, for example `github`. The whole member is `null` when no reaction uses a source control provider. |
+| Check | What it reports |
+|---|---|
+| `database` | A ping of the database, once per poll tick. |
+| `preflight` | The dispatch preflight of each poll tick. The preflight at startup is not recorded. |
+| `workflow` | Each load of the workflow file, by the file watcher and by the reload that every poll tick makes before its preflight. |
+| `poll` | Each poll tick, started by the timer or by `POST /api/v1/refresh`. |
+| `scm` | The latest read from the pull request provider for [reactions](/reference/reactions/). `null` when no reaction uses a source control provider. |
 
-A reload that fails to load changes nothing else: the previous configuration stays in effect and `config` keeps serving it. The tick's `preflight` fails with the load error after `workflow file cannot be loaded:`, and its `poll` ends as `preflight_failed`, so the tick dispatches nothing. `/readyz` keeps reporting `workflow: pass` beside a failing `health.workflow`.
+**`preflight`.** `error` starts with `dispatch preflight failed:` and joins every failure found. Warnings neither fail the check nor appear in it.
 
-A running, retry, or budget-exhausted row records its `rule_name` and its `stage_lineage.previous`, and a running or retry row its `reaction_config_key`, when the run was dispatched or the row was stored, while `config` follows the rules above. A row can therefore name a rule or reaction that `config` no longer holds: after a reload that renames or removes a rule, after a restart on an edited file for a restored retry, or, for a row whose `rule_name` is `default`, once `dispatch.default` reads `null`. Read such a row from its own fields.
+**`workflow`.** `last_success_at` is the load that `config` serves, and `failing_since` the first failed load after it, normally the edit that broke the file. `file` is the base name of the workflow file, such as `WORKFLOW.md`.
+
+**`scm`.** The reads are of reviews, review comments, the review decision, CI status, mergeability, label events, and the token scope for auto-merge. They cover all pull requests, so a failed read for one can be followed by a passing read for another. Writes, such as a merge, do not count. `provider` is the provider kind, such as `github`.
+
+`poll` has these fields of its own:
+
+| Field | Description |
+|---|---|
+| `outcome` | `succeeded`, `tracker_failed` when the read of candidate issues failed, or `preflight_failed` when the tick ended before that read. Omitted before the first poll. |
+| `next_poll_at` | When the poll timer fires next, in UTC. At or before `generated_at`, a poll is due or running. A refresh does not move it. `null` during shutdown. |
+| `summary_text` | The check in one English [status sentence](#status-sentences), without the error text. Always present. |
+
+The `error` of `poll` is the latest failed read of candidate issues since the last successful poll. It can therefore stand beside the outcome `preflight_failed`, and it is absent when only preflights have failed.
+
+Before the first poll, `summary_text` reads `Sortie has not polled the tracker yet.`, and while the check passes, `The latest poll read the tracker without an error.` While it fails, it says whether the latest poll stopped at the preflight or could not read the tracker, how many polls in a row failed when more than one did, and how long ago the last successful one was, or that none has succeeded since Sortie started.
+
+#### A workflow file that fails to load
+
+The previous configuration stays in effect, but poll ticks dispatch nothing until the file loads. A waiting retry that comes due can still start a session. `health.workflow` and `health.preflight` fail, the latter with `workflow file cannot be loaded:` in its `error`, and the `outcome` of `health.poll` is `preflight_failed`.
+
+`/readyz` answers `503` for the failed preflight. Its `workflow` check has another meaning than `health.workflow` and still passes, because the file has loaded once since the start.
 
 ### Freshness
 
@@ -1029,60 +1165,52 @@ Sortie checks every parameter before it reads anything. A parameter outside this
 
 ### Field notes
 
-`runs` is `[]` when no run matches.
+`runs` is `[]` when no run matches. Runs are ordered by descending `run_id`. Sortie records a run when it completes, so this is completion order.
 
-Runs are ordered by descending `run_id`, which is the order Sortie recorded them. Sortie records a run when it completes, so this is completion order. `next_cursor` is `null` on the last page. Otherwise it is the `run_id` of the page's last run, as a string; pass it back as `cursor` together with the same filters to read the next page. A run recorded between two requests never moves a served run to another page.
+`next_cursor` is `null` on the last page. Otherwise it is the `run_id` of the page's last run, as a string. Pass it back as `cursor` with the same filters to read the next page. A run recorded between two requests never moves a served run to another page.
 
-**Run fields:**
+A field that the schema does not mark as always present is omitted when the run has no value for it. An "older run" is one recorded before Sortie stored the field in question. "Masked" means that a value Sortie knows to be a secret reads `[redacted]`.
+
+#### Run and issue fields
 
 | Field | Description |
 |---|---|
 | `run_id` | The run's key in run history, and the paging key. |
 | `issue_id` | The tracker's issue ID. |
 | `issue_identifier` | The issue identifier the run was recorded under. |
-| `display_identifier` | The qualified form of the identifier for trackers where the identifier alone is ambiguous, such as `"owner/repo#9"`. Omitted when empty. |
-| `issue_title` | The issue title recorded with the run. Omitted when empty. Masked. |
-| `issue_url` | The tracker's web link to the issue. Omitted when empty. Masked. |
-| `attempt` | One-based attempt number. |
-| `status` | Terminal outcome of the run: `"succeeded"`, `"failed"`, `"cancelled"`, `"ci_failed"`, `"needs_person"`, `"budget_stopped"`, or `"usage_limited"`. `"usage_limited"` is a run a provider usage limit refused before it produced output, with a reset time reported. `"budget_stopped"` is a session the per-issue token or money ceiling cancelled while it was still running; `error` then carries the figures behind the stop as a sentence: the tokens used and the ceiling, as in `Sortie stopped the run because the issue used 1.5M tokens, reaching its limit of 1M.`, or the estimated cost and the ceiling, as in `Sortie stopped the run because the issue's estimated cost, $12.40, reached its limit of $10.00.` |
-| `error` | The run's error message. `null` when the run recorded none. Masked. A withheld handoff, an agent error, a worker stage error, a failed CI check, a budget stop, and the reason Sortie cancelled the run (a stall, the issue reaching a final or inactive state, or shutdown) read as a plain sentence, such as `Sortie stopped the session before the agent finished turn 1.` or `The agent sent no event within the stall timeout, so Sortie stopped the run.`, with any message the agent supplied kept after a colon unless it only repeats the sentence; every other error is served as stored. |
-| `declared_outcome` | The status the agent ended the run on: `"blocked"`, `"needs-human-review"`, or `"no-change-needed"`. It states what the agent declared, and `status` stays the disposition Sortie recorded, so a `needs-human-review` run whose handoff Sortie withheld reads `"failed"` with its declaration. `null` when the run ended on no recognized status, and for a run recorded before Sortie stored it. Never `""`. |
-| `agent_text` | The agent's statement that came with the status in `declared_outcome`, after the cleanup described under [stop statement](/reference/agent-extensions/#stop-statement). `null` when the agent wrote none and whenever `declared_outcome` is `null`. Never `""`. Masked when Sortie serves it, so a value registered as a secret after the run is replaced too. |
-| `rule_name` | The [dispatch rule](/reference/workflow-config/#dispatch) that routed the run. Omitted when none did. |
-| `agent_kind` | The agent adapter kind that ran the session. Omitted when empty. |
-| `configured_model`, `configured_effort` | What the run was asked to run, as in [configured and reported model](#configured-and-reported-model). Omitted when unset. |
-| `model_name` | The model the runtime reported running. Omitted when it reported none. |
-| `workflow_file` | The workflow file that drove the run. Omitted when empty. |
+| `display_identifier` | The qualified identifier, such as `"owner/repo#9"`, for trackers where the identifier alone is ambiguous. |
+| `issue_title`, `issue_url` | The title recorded with the run, and the tracker's web link. Masked. |
+| `attempt` | The attempt number, from `1`. |
 | `started_at`, `completed_at` | Timestamps as recorded. |
-| `dispatched_at` | When Sortie dispatched the first run of the pass the run belongs to, as in [dispatch time and stage position](#dispatch-time-and-stage-position). `null` when the pass cannot be dated. |
-| `turns_completed` | Agent turns the run completed. |
-| `tokens` | The five token members of a running row's `tokens`. Each member is `null` when `usage_completeness` is `"unmeasured"`. A measured zero is `0`. |
-| `uncached_tokens` | The run's tokens without cache reads: `tokens.total_tokens` less `tokens.cache_read_tokens`, floored at zero, so cache writes stay in it. A sibling of `tokens`, not a member of it. `null` exactly when `usage_completeness` is `"unmeasured"`. |
-| `usage_completeness` | How far the run's token figure reaches. `"complete"`: it covers every turn. `"lower_bound"`: a turn spent tokens that no source counted, so the figures in `tokens` are lower bounds. `"unmeasured"`: no token figure arrived, so the run's spend is unknown, not zero. Always present; a run recorded before Sortie kept provenance gets the value its recorded figures imply. [Spend measurement](/concepts/spend-measurement/) explains how each agent kind reaches these values. |
-| `usage_provenance` | The sources that settled the run's token figure, as objects with `source` and `strategy`. `source` is `"protocol"` (the agent protocol's own messages), `"output"` (the runtime's own output, in a format of its own), or `"journal"` (the runtime's session records on the host that ran it). `strategy` is `"live"` (read as the reports arrived) or `"records"` (read from the session records when the turn ended). `"live"` pairs come first, then the rest by `source` and `strategy`. `[]` when no source settled a figure. `null` for a run recorded before Sortie kept provenance. |
-| `vendor_amounts` | The amounts the agent reported for the run in a unit other than US dollars, never converted: another currency code, or a vendor unit such as `credits`. Each element holds `unit`, `model` (the model the source attributed the amount to, `""` when it named none), `amount`, and `lower_bound` (`true` when the run may have spent more in that unit). Ordered by `unit`, then `model`. `[]` when there are none. `null` for a run recorded before Sortie kept provenance. A US-dollar amount is not listed; it can price a model's part, which `price_source` `"agent"` marks. |
-| `unmeasured_cause` | Why the run has no token figure. `null` unless `usage_completeness` is `"unmeasured"`. `"amounts_only"`: the agent reported amounts, in any unit US dollars included, and no token figure. `"ended_early"`: the run did not succeed and ended without a usage report. `"no_usage"`: the run succeeded and its agent sent no usage. `"unknown"`: the run was recorded before Sortie kept provenance. |
-| `unmeasured_units` | The distinct units the run reported, ascending, `USD` included, when `unmeasured_cause` is `"amounts_only"`. `[]` otherwise. |
-| `estimated_cost_usd` | The estimated USD cost recorded when the run finished, from `tokens` and the rates in force then for the run's models ([`token_rates`](/reference/workflow-config/#token_rates) entries over the [price table](/reference/workflow-config/#price_table)), unrounded. A model's part that no rate prices takes the US-dollar amount the agent reported for that model instead. Never priced again, so a later edit of the rates does not change it. Non-`null` exactly when `cost_status` is `"estimated"` or `"partial"`. |
-| `cost_status` | The status recorded with the cost. `"unmeasured"` when `usage_completeness` is `"unmeasured"`. `"estimated"` when `usage_completeness` is `"complete"` and the run either spent no tokens or had every token class it spent priced. `"partial"` when the estimate is a lower bound: `usage_completeness` is `"lower_bound"` and the run was priced or spent no tokens, a token class it spent had no rate, a model's part was left unpriced beside a priced one, or an agent-reported amount that priced a part is itself a lower bound. `"unpriced"` when the run spent tokens and nothing priced any of them when it finished, or the run reported its spend only as a total. |
-| `model_usage` | The run's spend split by model, one element per model the run spent tokens on, ordered by `model`. Always present, never `null`. `[]` when the run recorded no per-model spend: an unmeasured run, a run that spent nothing, and a run that reported only a total with no split by token class. See [`model_usage` elements](#model_usage-elements). |
-| `chain_id` | The stage chain the run belongs to. Omitted when empty. |
-| `stage_previous`, `stage_previous_outcome` | The rule whose hop led to the run, and the outcome of the run that made it. Omitted when empty. |
-| `stage_target`, `stage_result` | The rule the run's own hop decision targeted, and its result: `"advanced"`, `"partial"`, `"failed"`, or `"ceiling"`. Omitted when the run reached no decision. |
-| `stage_chain` | The stage chain the run's rule stands on, as the rule names of the chain in `next` order: the chain `stage_position.chain` serves for the run's `rule_name` and `stage_previous`. It follows the configuration in effect, so a reload that edits the chains changes it for runs recorded before the reload. Always present. `null` when the run has no `rule_name`, when its rule is on no chain, and when the server holds no workflow shape. Not masked. |
-| `self_review` | `null` when the run recorded no self-review or the record cannot be read. Otherwise `final_verdict` (`"none"` when the record holds no verdict; masked), `total_iterations`, and `cap_reached`. The per-iteration audit trail is not served. |
-| `origin_recorded` | `false` for a run recorded before Sortie stored its origin. The five origin members below are then `null`. |
-| `trigger` | What started the retry whose fire dispatched the run: `"error"`, `"usage_limit"`, `"continuation"`, `"stall"`, or `"ci_fix"`. `"usage_limit"` is a retry that waits for a provider usage limit to reset. A CI fix retry reads `"ci_fix"`, and a retry of a run a reaction dispatched keeps that run's `reaction_kind` with its own trigger. `""` for a dispatch from the poll tick, for a retry that a review, bot review, merge conflict, or label command reaction started, and for a recorded CI result. `null` when the retry was queued before Sortie stored what started it. |
-| `reaction_kind` | The reaction kind of the retry that dispatched the run, using the values of a retrying entry's `reaction_kind`. `""` when none. |
-| `reaction_config_key` | The key of the `reactions` section of `WORKFLOW.md` that `reaction_kind` is configured under. `""` when `reaction_kind` is empty. |
-| `session_id` | The agent session the run used. `""` when it started none. Not masked. |
-| `ssh_host` | The SSH worker the run executed on. `""` for a local run. |
-| `dispatch_id` | The run's dispatch ID, the `dispatch_id` its running row carried. Pass it to [`GET /api/v1/runs/{dispatch_id}/events`](#get-apiv1runsdispatch_idevents-run-events) to read the run's agent events. `""` on a recorded CI result, and `null` on a run recorded before Sortie stored dispatch IDs. A run with either has no agent events. |
-| `pr_loop` | What each configured pull request reaction recorded in the pass the run's `chain_id` names; see [pull request reaction history](#pull-request-reaction-history). Always present, and `null` on a run inside an issue group or `history.runs`. |
-| `skills` | Every skill call of the run, in completion order, repeats included and with no limit. Each element holds `skill`, the skill name, and `tool_error` as `true` when the call failed. Omitted when the run made no skill call, when its agent reports none, and for a run recorded before Sortie kept the list. The list stays complete when the run's oldest events are no longer kept. |
-| `issue_outcome` | How the run's issue ended. The same object on every run of the issue. `null` when Sortie has not seen the issue end. See [Issue outcome](#issue-outcome). |
+| `dispatched_at` | The [dispatch time](#dispatch-time-and-stage-position) of the run's pass. `null` when the pass cannot be dated. |
+| `turns_completed` | The agent turns the run completed. |
+| `dispatch_id` | The ID to read the run's [agent events](#get-apiv1runsdispatch_idevents-run-events) with. `""` on a recorded CI result and `null` on an older run, which have no agent events. |
+| `issue_outcome` | [How the issue ended](#issue-outcome), the same on each of its runs. `null` when Sortie has not seen it end. |
 
-A run whose agent ended it with a status carries both members, shown here as the fields that differ. Such a run keeps the disposition Sortie recorded in `status`:
+#### Result fields
+
+| Field | Description |
+|---|---|
+| `status` | How the run ended, as Sortie recorded it. |
+| `error` | The run's error message. `null` when it recorded none. Masked. |
+| `declared_outcome` | The status the agent ended the run on: `"blocked"`, `"needs-human-review"`, or `"no-change-needed"`. `null` when it was none of these, and for an older run. |
+| `agent_text` | The agent's statement with that status, after the [stop statement](/reference/agent-extensions/#stop-statement) cleanup. `null` when there is none. Masked. |
+| `self_review` | `null` when the run recorded no self-review. `final_verdict` is `"none"` without a verdict, and masked. The iterations are not served. |
+| `skills` | Every skill call in completion order, repeats included. A failed call has `tool_error` `true`. Omitted without a call, when the agent reports none, and for an older run. |
+
+`skills` has no limit and stays complete when the run's oldest events are dropped. `tool_error` is absent on a call that did not fail.
+
+| `status` | The run |
+|---|---|
+| `"succeeded"` | Ended without an error. |
+| `"failed"` | Ended with an error, or Sortie withheld its handoff. |
+| `"cancelled"` | Was stopped by Sortie, such as after a stall, a change of the issue's state, or at shutdown. |
+| `"needs_person"` | Ended because the agent asked for input. |
+| `"budget_stopped"` | Was stopped while running, at the issue's token or money budget. |
+| `"usage_limited"` | Was refused by a provider usage limit with a reset time, and is known to have done no work. Any other refused run reads `"failed"`. |
+| `"ci_failed"` | Is a recorded CI result, not an agent session. |
+
+`declared_outcome` does not decide `status`. A `needs-human-review` run whose handoff Sortie withheld reads `"failed"`, and a run on which the agent declared `blocked` can read `"succeeded"`:
 
 ```json
 {
@@ -1092,6 +1220,93 @@ A run whose agent ended it with a status carries both members, shown here as the
   "agent_text": "The ticket asks for both soft and hard delete of invoices.\nWhich one should the API expose?"
 }
 ```
+
+`error` is a plain sentence for the causes below. Any other error is served as stored.
+
+- **An agent error, a worker stage error, a failed CI check, or a withheld handoff.** A session stopped in its first turn, for example, reads `Sortie stopped the session before the agent finished turn 1.` Most agent errors keep the agent's message after a colon, unless it only repeats the sentence.
+- **A stall, a final or inactive state of the issue, or a shutdown.** A stall, for example, reads `The agent sent no event within the stall timeout, so Sortie stopped the run.`
+- **A budget stop:** `Sortie stopped the run because the issue used 1.5M tokens, reaching its limit of 1M.` or `Sortie stopped the run because the issue's estimated cost, $12.40, reached its limit of $10.00.`
+
+#### Agent and model fields
+
+| Field | Description |
+|---|---|
+| `rule_name` | The [dispatch rule](/reference/workflow-config/#dispatch) that routed the run. Omitted also when the rule has no name. |
+| `agent_kind` | The agent kind that ran the session. |
+| `configured_model`, `configured_effort` | What the run was [asked to run](#configured-and-reported-model). |
+| `model_name` | The model the runtime reported running. |
+| `workflow_file` | The workflow file that drove the run. |
+| `session_id` | The agent session of the run. `""` when it started none. Not masked. |
+| `ssh_host` | The SSH worker the run executed on. `""` for a local run. |
+
+#### Token fields
+
+| Field | Description |
+|---|---|
+| `tokens` | The counts, as in a running row's `tokens`. Each is `null` when `usage_completeness` is `"unmeasured"`, and `0` for a measured zero. |
+| `uncached_tokens` | `tokens.total_tokens` less `tokens.cache_read_tokens`, at least `0`, so cache writes stay in it. `null` when the `tokens` are. |
+| `usage_completeness` | How much of the spend the counts cover. |
+| `unmeasured_cause` | Why the run has no token figure. `null` unless `usage_completeness` is `"unmeasured"`. |
+| `unmeasured_units` | For the cause `"amounts_only"`, the units the run reported, `USD` included, ascending. `[]` otherwise. |
+| `usage_provenance` | The sources of the token figure. `[]` when no source settled one. `null` for an older run. |
+| `vendor_amounts` | Amounts the agent reported in units other than US dollars, not converted. `[]` when there are none. `null` for an older run. |
+| `model_usage` | The spend by model, ordered by `model`, as [elements](#model_usage-elements). `[]` for an older run, and for one that was unmeasured, spent nothing, or reported only a total. |
+
+| `usage_completeness` | Meaning |
+|---|---|
+| `"complete"` | The counts cover every turn. |
+| `"lower_bound"` | A turn spent tokens that no source counted, so the counts are lower bounds. |
+| `"unmeasured"` | No token figure arrived. The spend is unknown, not zero. |
+
+An older run gets the value its recorded figures imply. [Spend measurement](/concepts/spend-measurement/) explains how each agent kind reaches these values.
+
+| `unmeasured_cause` | The run |
+|---|---|
+| `"amounts_only"` | Reported amounts, US dollars included, and no token figure. |
+| `"ended_early"` | Did not succeed and ended without a usage report. |
+| `"no_usage"` | Succeeded, and its agent sent no usage. |
+| `"unknown"` | Was recorded before Sortie kept the sources of token figures. |
+
+Each element of `usage_provenance` has a `source` and a `strategy`. The `"live"` elements come first, then the order is by `source` and `strategy`.
+
+- **`source`:** `"protocol"` is the agent protocol's messages, `"output"` the runtime's own output format, and `"journal"` its session records on the host that ran it.
+- **`strategy`:** `"live"` was read as the reports arrived, `"records"` from the session records when the turn ended.
+
+Each element of `vendor_amounts` has a currency code or a vendor unit, such as `credits`, as its `unit`. `model` is `""` when the source named none, and `lower_bound` is `true` when the run may have spent more in that unit. The order is by `unit`, then `model`. US dollars are not listed, but can price a [model's part](#model_usage-elements).
+
+#### Cost fields
+
+`estimated_cost_usd` is the estimated cost in US dollars, unrounded, recorded when the run finished. It comes from `tokens` and the rates in force then: [`token_rates`](/reference/workflow-config/#token_rates) entries over the [price table](/reference/workflow-config/#price_table). A model that no rate prices takes the US-dollar amount the agent reported for it. A later change of the rates does not change a recorded cost. A run from a release that recorded no costs is [priced once](/reference/workflow-config/#recorded-costs), when a newer Sortie starts, at the rates of that moment.
+
+| `cost_status` | `estimated_cost_usd` |
+|---|---|
+| `"estimated"` | The whole cost. `usage_completeness` is `"complete"`, and the run spent no tokens or had a price for every token class it spent. |
+| `"partial"` | A lower bound. |
+| `"unpriced"` | `null`. The run spent tokens and nothing priced any of them, or it reported only a total. |
+| `"unmeasured"` | `null`. `usage_completeness` is `"unmeasured"`. |
+
+A cost is `"partial"` in these cases:
+
+- `usage_completeness` is `"lower_bound"`, and the run was priced or its counts are zero.
+- A token class or a model's part that the run spent has no price, beside one that has.
+- An agent-reported amount that priced a part is itself a lower bound.
+
+#### Stage and origin fields
+
+| Field | Description |
+|---|---|
+| `chain_id` | The ID of the run's [pass](#dispatch-time-and-stage-position). It does not name a stage chain. |
+| `stage_previous`, `stage_previous_outcome` | The rule whose hop led to the run, and the outcome of the run that made it. |
+| `stage_target`, `stage_result` | The rule the run's own hop decision targeted, and its result: `"advanced"`, `"partial"`, `"failed"`, or `"ceiling"`. Omitted when the run reached no decision. |
+| `stage_chain` | The rule names of the rule's stage chain in `next` order. `null` when the run has no `rule_name` or the rule is on no chain. Not masked. |
+| `origin_recorded` | `false` for an older run. `trigger`, `reaction_kind`, `reaction_config_key`, `session_id`, and `ssh_host` are then `null`. |
+| `trigger` | What started the retry that dispatched the run: `"error"`, `"usage_limit"`, `"continuation"`, `"stall"`, or `"ci_fix"`. |
+| `reaction_kind`, `reaction_config_key` | The reaction behind that retry and its key under `reactions` in `WORKFLOW.md`, as on a retrying entry. `""` when there is none. |
+| `pr_loop` | The [pull request reaction history](#pull-request-reaction-history) of the run's pass. `null` on a run inside an issue group or `history.runs`. |
+
+`stage_chain` follows the configuration in effect, so a reload that edits the chains changes it for earlier runs too. Among several chains it is the one [`stage_position.chain`](#dispatch-time-and-stage-position) serves for the same rule and `stage_previous`.
+
+`trigger` is `""` for a dispatch from a poll tick, for a retry that a review, bot review, merge conflict, or label command reaction started, and for a recorded CI result. It is also `null` when the retry was queued before Sortie stored its cause. A retry of a run that a reaction dispatched keeps the `reaction_kind` of that run and has its own trigger.
 
 #### `model_usage` elements
 
@@ -1128,7 +1343,7 @@ An unset value is an empty string, not `NULL`. All three columns are empty on ru
 
 ### Issue outcome
 
-`issue_outcome` records how the issue's latest work ended, with the time Sortie observed the ending. It belongs to the issue, not to a run. It is `null` while Sortie has not seen the issue end.
+`issue_outcome` records how the issue's latest work ended, with the time Sortie observed the ending. It belongs to the issue, not to a run; [result fields](#result-fields) say how a run ended. It is `null` while Sortie has not seen the issue end.
 
 | Member | Description |
 |---|---|
@@ -1246,7 +1461,7 @@ The filters narrow `runs` to the matching runs, but `issue_identifier`, the titl
 
 Requires the [`viewer` role](/reference/authentication/#roles).
 
-Returns the agent events Sortie kept for one run, oldest first, each with a plain English sentence. `{dispatch_id}` is the `dispatch_id` of a [running row](#field-notes) or of a [run](#get-apiv1runs-run-history), as one path segment. The route takes no parameters and ignores the query string. To receive the same events as they arrive, name the run in the `run` parameter of [`GET /api/v1/events`](#get-apiv1events-change-signals-and-agent-events).
+Returns the agent events Sortie kept for one run, oldest first, each with a plain English sentence. `{dispatch_id}` is the `dispatch_id` of a [running row](#running-entries) or of a [run](#get-apiv1runs-run-history), as one path segment. The route takes no parameters and ignores the query string. To receive the same events as they arrive, name the run in the `run` parameter of [`GET /api/v1/events`](#get-apiv1events-change-signals-and-agent-events).
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
@@ -1257,29 +1472,49 @@ printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
 
 ### Field notes
 
-| Field | Description |
-|---|---|
-| `dispatch_id` | The dispatch ID from the path. |
-| `first_seq` | The `seq` of the first event served. A value above `1` means the run's earlier events were dropped while it ran. `null` when `events` is `[]`, which only a running run that has kept no event yet serves. |
-| `events` | The events, oldest first. |
+`first_seq` is the `seq` of the first event served. Above `1`, the run's earlier events were dropped while it ran. `events` holds the events, oldest first. It is `[]`, with `first_seq` `null`, only for a running run that has kept no event yet. `dispatch_id` is the ID from the path.
 
-**Event members:**
+#### Event members
 
 | Member | Present on | Description |
 |---|---|---|
-| `seq` | Every event | The event's number within the run, from `1`, rising by one per kept event. Dropping old events never renumbers the rest. |
+| `seq` | Every event | The event's number within the run, from `1`, rising by one per kept event. Dropping old events does not renumber the rest. |
 | `at` | Every event | When the event arrived, in UTC. |
-| `event` | Every event | The event type, one of the types every agent adapter maps its output to, such as `session_started`, `tool_result`, or `turn_completed`. |
-| `message` | Every event | The event's message, `""` when it carries none. A message longer than 999 characters is cut to its first 999 followed by `…`. Masked when Sortie keeps it and again when it serves it, so a value registered as a secret after the event was kept also reads `[redacted]`. |
-| `text` | Every event | One sentence that says what happened, worded by Sortie when it serves the event and never stored. The `text` of a `notification` or an `other_message` is the message itself. The `text` of a `tool_result` is `Ran` followed by its `tool_line`, then `in` and the duration when the event has one, and `; it returned an error` when the call failed. A `startup_failed` event reads `The session failed to start: <error>.` |
-| `session_id` | `session_started` | The agent session the run started. `""` when the event carries none. |
-| `tool_name` | `tool_result` | The name the agent runtime gives the tool, or `{server}.{tool}` for an MCP or dynamic tool, such as `github.get_issue`. Omitted when the runtime names none. It is never a command. Masked. |
-| `tool_kind` | `tool_result` | `shell`, `read`, `edit`, or `skill`. Omitted for any other tool and for an event kept before Sortie recorded it. |
-| `tool_argument` | `tool_result` | The call's one main argument: a shell call's command without its `bash -lc`, `sh -c`, or `zsh -c` wrapper, a read or edit call's path relative to the workspace (several paths joined by `, `), a skill call's skill name. Control characters become spaces, a value registered as a secret reads `[redacted]` also when it was registered after Sortie kept the event, and a value longer than 999 characters is cut to its first 999 followed by `…`. No other argument of a call is served. Omitted when the call has none, when `tool_kind` is omitted, and for an event kept before Sortie recorded it. |
-| `tool_line` | `tool_result` | The call as one line of text: a shell call's command; otherwise the tool's name followed by its main argument, such as `Read internal/foo.go`; otherwise the name alone. When the runtime names no tool, `Command`, `Read`, `Edit`, `Skill`, or `Tool` stands in for the name, by `tool_kind`. Built from the masked `tool_name` and `tool_argument`. Omitted on every other event. |
-| `duration_ms` | `tool_result` | How long the tool call took, in milliseconds. Omitted when the adapter reported none. |
-| `tool_error` | `tool_result` | Whether the tool call returned an error. |
-| `usage` | `turn_completed`, `turn_failed`, `turn_cancelled`, `turn_ended_with_error`, `turn_input_required` | The run's token totals after the event, with the members of a running row's `tokens`. `null` while the run has measured no usage, so unmeasured spend never reads as zero. |
+| `event` | Every event | The event type, with the same values for every agent kind. |
+| `message` | Every event | The event's message, `""` when it carries none. |
+| `text` | Every event | What happened, as an English sentence. |
+| `session_id` | `session_started` | The agent session. `""` when the event carries none. |
+| `usage` | The events that end a turn | The run's token totals after the event, as in a running row's `tokens`. `null` while the run has measured no usage. |
+
+`event` is `session_started`, `startup_failed`, `tool_result`, `notification`, `other_message`, `malformed`, or an event that ends a turn: `turn_completed`, `turn_failed`, `turn_cancelled`, `turn_ended_with_error`, or `turn_input_required`.
+
+`message` and `tool_argument` end in `…` after 999 characters when they are longer. Both, and `tool_name`, are masked when the event is kept and again when it is served, so a value registered as a secret later also reads `[redacted]`. `tool_line` and the `text` of a tool call are built from the masked values.
+
+The `text` of a `notification` or `other_message` is the message itself. Every other type has a sentence of its own, for example:
+
+- **`tool_result`:** `Ran <tool_line> in <duration>.`, without the duration when the event has none, and with `; it returned an error` before the period when the call failed.
+- **`startup_failed`:** `The session failed to start: <error>.`
+
+#### Tool call members
+
+A `tool_result` event also has these members:
+
+| Member | Description |
+|---|---|
+| `tool_name` | The runtime's name for the tool, or `{server}.{tool}` for an MCP or dynamic tool, such as `github.get_issue`. Never a command. Omitted when the runtime names none. |
+| `tool_kind` | `shell`, `read`, `edit`, or `skill`. Omitted for any other tool. |
+| `tool_argument` | The call's one main argument; no other is served. Omitted when it has none and when `tool_kind` is omitted. |
+| `tool_line` | The call as one line: the command of a shell call, otherwise the tool's name and its `tool_argument`, such as `Read internal/foo.go`. |
+| `duration_ms` | How long the call took, in milliseconds. Omitted when the adapter reported none. |
+| `tool_error` | Whether the call returned an error. |
+
+An event kept before Sortie recorded `tool_kind` and `tool_argument` has neither. By `tool_kind`, the argument is:
+
+- **`shell`:** the command, without a `bash -lc`, `sh -c`, or `zsh -c` wrapper.
+- **`read` and `edit`:** the path, or several joined by `, `. A path inside the workspace is relative to it. Any other is served as the runtime sent it, absolute paths included.
+- **`skill`:** the skill name.
+
+Control characters in it become spaces. Without a `tool_argument`, `tool_line` is the name alone. A tool without a name reads `Command`, `Read`, `Edit`, `Skill`, or `Tool` there, by `tool_kind`.
 
 ### What Sortie keeps
 
@@ -1317,7 +1552,15 @@ If the events of a finished run cannot be written, its run history record is sto
 
 Requires the [`viewer` role](/reference/authentication/#roles).
 
-Returns the report that [`sortie stats --format json`](/reference/cli/#stats) prints: run and issue counts, success rate, duration percentiles, token sums, and estimated cost over the runs completed in a range, with those tokens and that cost per UTC period, each turn counted in the period it ended in, and breakdowns by outcome, coding agent, dispatch rule, prompt template, model, usage provenance, stage chain, retry trigger, and run origin, with the skill calls of the runs, and a funnel for each stage chain. The [stage funnels](/reference/cli/#stage-funnels) hold the passes running, queued for a retry, or held by a budget at the time of the request. The route and the command share one aggregation, so for one database and absolute bounds the two bodies differ only in `generated_at`, apart from the dispatch-rule difference [described below](#pricing-and-reload).
+Returns the report that [`sortie stats --format json`](/reference/cli/#stats) prints, over the runs completed in a range:
+
+- Run and issue counts, success rate, duration percentiles, token sums, and estimated cost.
+- The tokens and the cost per UTC period, with each turn counted in the period it ended in.
+- Breakdowns by outcome, coding agent, dispatch rule, prompt template, model, usage provenance, stage chain, retry trigger, and run origin.
+- The skill calls and the self-review results of the runs.
+- A [funnel](/reference/cli/#stage-funnels) for each stage chain. It also holds the passes that are running, queued for a retry, or held by a budget at the time of the request.
+
+[Pricing and reload](#pricing-and-reload) says where the response can differ from the output of the command.
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
@@ -1381,7 +1624,7 @@ The message of a `400` names the parameter and the rule:
 {"error": {"code": "invalid_parameter", "message": "parameter \"since\" must be an RFC 3339 timestamp, a date such as 2026-07-01, or a positive duration such as 24h"}}
 ```
 
-A parameter that is not a range bound reads `parameter "<name>" is not a parameter of this route`, a repeated one `parameter "<name>" is given more than once`, and a misordered pair `parameter "since" must be before until`. A `period` that lists too many buckets reads `parameter "period" lists <n> buckets for this range, over the limit of 336`, followed by the finest period that fits when there is one. The text differs from the error `sortie stats` prints for the same value. A client that disconnects during the read gets no response, and the read stops.
+A parameter that the route does not have reads `parameter "<name>" is not a parameter of this route`, a repeated one `parameter "<name>" is given more than once`, and a misordered pair `parameter "since" must be before until`. A `period` that lists too many buckets reads `parameter "period" lists <n> buckets for this range, over the limit of 336`, followed by the finest period that fits when there is one. The text differs from the error `sortie stats` prints for the same value. A client that disconnects during the read gets no response, and the read stops.
 
 ---
 
@@ -1468,53 +1711,83 @@ The route ignores query parameters and writes nothing.
 
 ### Field notes
 
-Times are RFC 3339 in UTC. A time that is unknown, a string that is empty, and the model count of a source that holds no table are `null`.
-
-**Top-level members:**
+Times are RFC 3339 in UTC.
 
 | Field | Description |
 |---|---|
 | `generated_at` | The instant of the request. |
-| `table_in_force` | The highest-precedence price table in force: `layer` (`operator_table`, `fetched`, or `embedded`), `as_of` (the date of its prices), and `age_days` (whole days from `as_of` to `generated_at`, never below `0`). `null` while no price table is in force. A model takes its rates from the first table that lists it, so a lower table can price a name this one lacks. |
-| `token_rates` | `kind_entries` and `model_entries`, the number of [`token_rates`](/reference/workflow-config/#token_rates) entries in force by kind and by model, and `version`, the digest of those entries, `null` when there are none. |
-| `operator` | The state of your own table, in the source shape below. `null` unless `price_table.replace_file` or `price_table.replace_url` is set. |
-| `fetched` | The state of the shared table downloaded from `price_table.fetch_url`. |
+| `table_in_force` | The price table with the highest precedence: its `layer`, its date `as_of`, and `age_days`, the whole days from that date to `generated_at`. `null` while no price table is in force. |
+| `token_rates` | The number of [`token_rates`](/reference/workflow-config/#token_rates) entries in force by kind and by model, and `version`, their digest. `version` is `null` when there are none. |
+| `operator` | The [state](#price-sources) of your own table. `null` unless `price_table.replace_file` or `price_table.replace_url` is set. |
+| `fetched` | The state of the shared table, downloaded from `price_table.fetch_url` or its default address. |
 | `embedded` | The state of the table built into the binary. |
-| `models` | One row per agent kind and model, below. `[]` when there are none. |
+| `models` | The [model rows](#model-rows). `[]` when there are none. |
 
-**A price source** (`operator`, `fetched`, and `embedded`):
+`table_in_force.layer` is `operator_table`, `fetched`, or `embedded`. A model takes its rates from the first table that lists it, so a lower table can price a model that this one lacks.
+
+#### Price sources
 
 | Field | Description |
 |---|---|
-| `status` | `off`, `not_loaded`, `loaded`, or `failing`. `off` is the shared download turned off or `price_table.embedded` set to `false`, decided from the settings before any download state is read, so an `off` source is never `failing`. Otherwise `failing` while the source has failed download tries, or while the latest workflow load failed on `price_table.replace_file`; else `loaded` once it holds a table; else `not_loaded`. |
-| `in_force` | The table is one of the tables that price runs. A `price_table.replace_file` table replaces the downloaded and built-in tables. A `price_table.replace_url` table replaces them once a download of it has passed validation, and they price until then. |
-| `off_by` | On `fetched` while `off`: `SORTIE_PRICE_TABLE_FETCH` when the environment variable turned the download off, else `price_table.fetch`. `null` otherwise. |
-| `file` | On `operator` for `price_table.replace_file`: the setting as written, after `$VAR` resolution and before `~` expansion and path joining. It is never a path Sortie resolved. |
-| `address` | The download address as scheme, host, and path only, so a credential or query in the setting never leaves Sortie. `null` when the source has no address or the setting does not parse; a download whose address does not parse is `failing` with the error `invalid address`. |
-| `version` | The version of the table the source holds: the pinned upstream revision of the built-in table, a content digest of any other table. `null` when it holds none. |
-| `as_of` | The date of the table's prices. For the built-in table, the commit date of its upstream revision. For a downloaded table, the time of the download; a kept copy returns after a restart with its original download time. For a `price_table.replace_file` table, when this process first loaded the file's current content; a reload that reads unchanged content keeps it. |
+| `status` | `off`, `failing`, `loaded`, or `not_loaded`. |
+| `in_force` | `true` when the table is one of those that price runs. |
+| `off_by` | On `fetched` while it is `off`: `SORTIE_PRICE_TABLE_FETCH` when that variable turned it off, else `price_table.fetch`. `null` otherwise. |
+| `file` | On `operator`, `price_table.replace_file` as written, after `$VAR` resolution and with `~` unexpanded. `null` otherwise. |
+| `address` | The scheme, host, and path of the download address, without credentials or query. `null` when there is none or the setting does not parse. |
+| `version` | The pinned upstream revision of the built-in table, or a content digest of any other. |
+| `as_of` | The date of the table's prices. |
 | `models` | The number of models the table lists. |
-| `next_try_at` | When the next download try is due. `null` while a try is due or running, and for a source that is not downloaded. |
-| `failures` | The consecutive failed download tries since the last accepted one; `0` otherwise. |
-| `failed_at` | When the latest failed try or failed load ended. `null` unless the source is `failing`. |
-| `error` | The error of the latest failed try or failed load. `null` unless the source is `failing`. |
+| `next_try_at` | When the next download try is due. `null` while one is due or running, and for a source that is not downloaded. |
+| `failures` | The failed download tries since the last accepted one. Stays `0` for `price_table.replace_file`. |
+| `failed_at`, `error` | The end and the error of the latest failed try or load. `null` unless the source is `failing`. |
 
-While `fetched` is `off` it carries no table facts, because a kept copy never prices while the download is off. `embedded` carries the binary's revision, its date, and its model count whether it is on or off. Download state is kept in memory: a restart keeps the copy of a table that passed validation, with its download time and version, and starts `failures` again at `0`. A failure of `price_table.replace_file` shows only while the configuration in effect names that setting; a workflow load that fails for another reason shows on the Health and Workflow screens and in [`GET /api/v1/state`](#get-apiv1state-system-state), not here.
+`version`, `as_of`, and `models` are `null` when the source holds no table. They are also `null` on `fetched` while it is `off`, because a kept copy then prices nothing. `embedded` has them on or off.
 
-**A model row.** A pair is listed when run history records a run that spent tokens on the model under the agent kind, or when the workflow in effect configures the model for the agent kind: in the top-level `agent` settings, the dispatch default, or the settings of a dispatch rule. Rows with a recorded run come first, latest use first; rows that only the workflow names follow, with `last_used_at` `null` and `runs` `0`. Ties break by `agent_kind`, then `model`, in byte order.
+| `status` | The source |
+|---|---|
+| `off` | Is turned off: the shared download, or the built-in table by `price_table.embedded: false`. |
+| `failing` | Has failed download tries, or the latest workflow load failed on `price_table.replace_file`. |
+| `loaded` | Holds a table and is not failing. |
+| `not_loaded` | Holds no table yet and is not failing. |
+
+A `failing` source can still hold a table that prices runs. An address that does not parse fails with the error `invalid address`.
+
+A `price_table.replace_file` table replaces the downloaded and built-in tables. A `price_table.replace_url` table does so once a download has passed validation, and they price until then.
+
+`as_of` depends on the table:
+
+- **Built-in:** the commit date of its upstream revision.
+- **Downloaded:** the time of the download. After a restart, a kept copy that passed validation has its original time and `version`, as long as the address is the same. `failures` starts again at `0`.
+- **`price_table.replace_file`:** when this process first loaded the file's current content. A reload of unchanged content keeps it.
+
+A failure of `price_table.replace_file` shows here only while the configuration in effect names that setting. A workflow load that fails for another reason shows in [`health.workflow`](#health) of `GET /api/v1/state`.
+
+#### Model rows
+
+A model is listed under an agent kind when a recorded run of the kind spent tokens on it, or when the workflow in effect configures it for the kind: in the top-level `agent` settings, `dispatch.default`, or a dispatch rule. Rows with a recorded run come first, latest use first. Ties are ordered by `agent_kind`, then `model`, in byte order.
 
 | Field | Description |
 |---|---|
-| `agent_kind` | The agent kind. The same model name under two kinds is two rows, because a `token_rates` entry keyed by the kind prices that kind's models first. |
-| `model` | The model name, empty for a run that reported none. |
-| `table_key` | The key the model name maps to in the first price table that lists it. `null` when none does. |
-| `layer` | The layer that prices the model: `kind_entry`, `model_entry`, `operator_table`, `fetched`, or `embedded`. `null` when none does. A model entry that takes some rates from a table is `model_entry`, and each class names its own layer. The layer is for display: a run keeps the price source recorded with it, which does not tell your `token_rates` from your own table. |
-| `entry_key` | The `token_rates` key of the kind entry or model entry that applies. `null` otherwise. |
-| `input`, `output`, `cache_read`, `cache_write` | `per_mtok`, the rate in USD per million tokens; `layer`, the layer that supplies it; and `from_input`. `per_mtok` and `layer` are `null` when no layer rates the class, so an unset rate never reads as zero, and `per_mtok` is `0` when a layer sets a rate of zero. A table rate is served to 10 significant digits. `from_input` is `true` for the cache rate of a kind entry that leaves it unset and so prices it at its input rate. |
-| `cost_status` | What a run of the model records under these rates: `estimated` when every token class is priced, `partial` when a class has no rate beside priced ones, `unpriced` when no class is priced. |
-| `unrated_classes` | The classes with no rate, from `input`, `output`, `cache_read`, and `cache_write`. `[]` when none. |
-| `last_used_at` | The completion time of the latest recorded run. `null` for a model that only the workflow names. |
-| `runs` | The recorded runs that spent tokens on the model under the agent kind. |
+| `agent_kind` | The agent kind. One model under two kinds is two rows, because a kind entry of `token_rates` prices that kind's models first. |
+| `model` | The model name. `""` for a run that reported none. |
+| `table_key` | The model's key in the first price table that lists it. `null` when none does. |
+| `layer` | What prices the model: `kind_entry`, `model_entry`, `operator_table`, `fetched`, or `embedded`. `null` when nothing does. |
+| `entry_key` | The key of the `token_rates` entry that applies. `null` when none does. |
+| `input`, `output`, `cache_read`, `cache_write` | The rate of each token class, described below the table. A `null` rate is a missing one, not a price of zero. |
+| `cost_status` | The status of a run that spends tokens in every class under these rates. |
+| `unrated_classes` | The token classes without a rate. `[]` when there are none. |
+| `last_used_at` | When the latest recorded run completed. `null` for a model that only the workflow names. |
+| `runs` | The recorded runs that spent tokens on the model under the kind, or `0`. |
+
+In a token class, `per_mtok` is the rate in US dollars per million tokens, and `layer` what supplies it. Both are `null` when nothing rates the class. A rate that is set to zero reads `0`. Table rates are rounded to 10 significant digits. `from_input` is `true` when a kind entry leaves a cache rate unset, so that the class takes the input rate.
+
+A `model_entry` can take some rates from a table, which the `layer` of the class then names. A recorded run does not tell `token_rates` and your own table apart.
+
+`cost_status` is one of:
+
+- **`estimated`:** every token class has a rate.
+- **`partial`:** a class has no rate, beside classes that have one. A kind entry without an input or output rate is `unpriced` instead.
+- **`unpriced`:** no class has a rate, or a kind entry lacks its input or output rate. Such an entry prices nothing, although the row shows the rates it sets. A run can still get a cost from a US-dollar amount the agent reports.
 
 ### Reload and exposure
 
@@ -1557,68 +1830,99 @@ Every `200` response carries `history`.
 
 ### Field notes
 
-When an issue is in the retry queue rather than actively running, `status` is `"retrying"`, `running` is `null`, and `retry` is populated.
+An issue can be in several sets at once. `status` names the first of these sets that holds it, in this order:
 
-When an issue has neither a running session nor a pending retry, but is held out of dispatch by a per-issue budget ceiling, `status` is `"budget_exhausted"`, `running` and `retry` are both `null`, and `budget_exhausted` is populated.
+| `status` | The issue | Its entry |
+|---|---|---|
+| `"running"` | Has a running session. | `running` |
+| `"retrying"` | Has a scheduled retry. | `retry` |
+| `"budget_exhausted"` | Is held by a per-issue budget. | `budget_exhausted` |
+| `"parked"` | Waits for a person. | `parked` |
+| `"handoff_held"` | Has a handoff that waits for checks. | `handoff_hold` |
+| `"pending_reactions"` | Has a pull request reaction that is pending. | `pending_reactions` |
+| `"between_stages"` | Was moved to its next stage, and no run has started since. | `between_stages` |
+| `"history"` | Is in none of these sets, but has a recorded run. | `history` |
 
-When an issue has no running session, no pending retry, and no budget hold, but is parked, `status` is `"parked"`, `running`, `retry`, and `budget_exhausted` are all `null`, and `parked` is populated.
-
-When an issue has no running session, no pending retry, no budget hold, and is not parked, but its handoff is held, `status` is `"handoff_held"`, `running`, `retry`, `budget_exhausted`, and `parked` are all `null`, and `handoff_hold` is populated.
-
-When an issue has no running session, no pending retry, no budget hold, is not parked, and holds no handoff, but a pull request reaction is pending for it, `status` is `"pending_reactions"`, `running`, `retry`, `budget_exhausted`, and `parked` are all `null`, and `pending_reactions` lists the issue's rows.
-
-When an issue has no running session, no pending retry, no budget hold, is not parked, and has no pending reaction, but a stage hop moved it to its next stage and no run has been dispatched since, `status` is `"between_stages"`, `running`, `retry`, `budget_exhausted`, and `parked` are all `null`, and `between_stages` is populated.
-
-When no live entry holds the issue but run history does, `status` is `"history"`. `running`, `retry`, `budget_exhausted`, `parked`, `handoff_hold`, `between_stages`, and `workspace` are `null`, `pending_reactions` is `[]`, and `attempts` holds zeros. `issue` carries the `title` and `url` of the issue's newest run, each omitted when empty. `history` holds the issue's runs.
+Each entry of a live set is filled whenever that set holds the issue, whatever `status` reads. A retry queued beside a running session, for example, fills `running` and `retry`. An entry has the shape it has in [`GET /api/v1/state`](#get-apiv1state-system-state). When the set does not hold the issue, the member is `null`, or `[]` for `pending_reactions`, which lists the issue's rows in the order of that list.
 
 | Field | Description |
 |---|---|
-| `status` | One of `"running"`, `"retrying"`, `"budget_exhausted"`, `"parked"`, `"handoff_held"`, `"pending_reactions"`, `"between_stages"`, or `"history"`. Derived from which set the issue appears in; `running` takes precedence over `retrying`, which takes precedence over `budget_exhausted`, which takes precedence over `parked`, which takes precedence over `handoff_held`, which takes precedence over `pending_reactions`, which takes precedence over `between_stages`, which takes precedence over `history`, the status of an issue only run history knows. |
-| `status_text`, `status_text_full` | The issue's [status sentences](#status-sentences). Always present. They are the pair of the entry that decides `status`. For `"pending_reactions"` they are the pair of the deciding row described under [`active` entries](#field-notes). For `"history"` they word how the issue ended from `history.issue_outcome` and the newest run's `stage_target` and `stage_result`: a handoff after a hop that was not made (`"failed"` or `"ceiling"`) names the stage it did not reach, and an issue without an outcome reads `Not active; no ending recorded`. |
-| `next_outcomes` | What Sortie does next for the issue, as condition and sentence pairs. Always present; `[]` when no pair applies. See [Next outcomes](#next-outcomes). |
-| `issue` | The tracker's view of the issue, taken from whichever entry decides `status`. Present on every `200` response. Its members use the names of the [`.issue` template variable](/reference/workflow-config/#issue): `title`, `url`, `issue_type`, `labels`, and `state`. Each is omitted when that entry holds none, so the object is `{}` when it holds none of them. `labels` is `[]` when the entry was read and the issue carries none, and omitted when the entry holds no read of the labels. Masked like the running row's `issue_title`. For `running`, `retrying`, and `budget_exhausted` the members come from the entry's `issue_title`, `issue_url`, `issue_type`, `issue_labels`, and `state`. For `parked` they come from the parked entry's `issue_title`, `issue_url`, `issue_type`, and `issue_labels`, with `state` from its `parked_state`. For `handoff_held`, `title` and `url` come from the hold, and the other members from the issue's `ci` row in `pending_reactions`. For `pending_reactions` they come from the same members of the issue's first row, and for `between_stages` from those of the issue's row. |
-| `workspace` | Contains `path` when the issue has an active workspace. `null` for retrying, budget-exhausted, parked, handoff-held, pending-reaction, and between-stages issues, or when the workspace path is unknown. |
-| `attempts.restart_count` | How many times this issue has been restarted (attempt minus one, floored at zero). |
-| `attempts.current_retry_attempt` | The current attempt number. `0` for running, budget-exhausted, parked, handoff-held, pending-reaction, and between-stages issues that have no pending retry. |
-| `running` | Full running entry (same shape as entries in `/api/v1/state`), or `null`. |
-| `retry` | Full retry entry (same shape as entries in the `retrying` array on `/api/v1/state`), or `null`. |
-| `budget_exhausted` | Full budget-exhausted entry (same shape as entries in the `budget_exhausted` array on `/api/v1/state`), or `null`. |
-| `parked` | Full parked entry (same shape as entries in the `parked` array on `/api/v1/state`), or `null`. Always present. Populated whenever the issue is parked, whatever `status` reads. |
-| `handoff_hold` | Full held-handoff entry (same shape as entries in the `handoff_holds` array on `/api/v1/state`), or `null`. Always present. Populated whenever the issue's handoff is held, whatever `status` reads. |
-| `pending_reactions` | The issue's rows in the record shape and order of the `pending_reactions` array on `/api/v1/state`, `[]` when it has none. Always present, whatever `status` reads. |
-| `between_stages` | Full between-stages entry (same shape as entries in the `between_stages` array on `/api/v1/state`, `hold` included), or `null`. Always present. Populated whenever the issue is between stages, whatever `status` reads. |
-| `recent_events` | The newest 50 agent events of one run, oldest first, in the event shape of [`GET /api/v1/runs/{dispatch_id}/events`](#get-apiv1runsdispatch_idevents-run-events). The run is the one `running.dispatch_id` names while the issue runs, and otherwise the issue's newest recorded run with a non-empty `dispatch_id`, so a recorded CI result is passed over. Always present; `[]` when the issue has no such run or Sortie kept no events for it. |
-| `last_error` | The `error` of the issue's retry entry, or `null` when it has none, worded as the retry's `error` is. After a reschedule this is the reschedule reason. |
-| `pr_loop` | What each configured pull request reaction recorded in the pass of the entry that decides `status`; see [pull request reaction history](#pull-request-reaction-history). Always present. |
-| `tracked` | Reserved for future use. Currently an empty object. It is not the tracker project, which `config.tracker.project` of [`GET /api/v1/state`](#get-apiv1state-system-state) serves. |
-| `history` | `null` when the issue has no recorded run, otherwise an object. See [History member](#history-member). |
+| `status_text`, `status_text_full` | The [status sentences](#status-sentences) of the entry that decides `status`. For `"pending_reactions"`, those of the deciding row described under [`active` entries](#active-entries). |
+| `next_outcomes` | What Sortie does next for the issue. `[]` when nothing applies. See [Next outcomes](#next-outcomes). |
+| `issue` | The tracker's view of the issue, from the entry that decides `status`. |
+| `workspace` | `path`, the workspace of the running session. `null` when no session runs or its path is not known. |
+| `attempts.current_retry_attempt` | The `attempt` of the scheduled retry. `0` when no retry is scheduled, also while a retried run is in progress. The `running` entry carries no attempt number. |
+| `attempts.restart_count` | `current_retry_attempt` minus one, at least `0`. |
+| `recent_events` | The newest 50 agent events of one run, oldest first, as in [run events](#get-apiv1runsdispatch_idevents-run-events). `[]` when there is no such run or Sortie kept no events for it. |
+| `last_error` | The `error` of the issue's `retry` entry, such as the reason it was rescheduled. `null` when no retry is scheduled or it has no error. |
+| `pr_loop` | What each configured pull request reaction recorded in the pass of the entry that decides `status`. See [pull request reaction history](#pull-request-reaction-history). |
+| `tracked` | Reserved, an empty object. The tracker project is `config.tracker.project` of [`GET /api/v1/state`](#get-apiv1state-system-state). |
+| `history` | The issue's recorded runs. `null` when there are none. See [History member](#history-member). |
 
-The route does not read the `held` list of `GET /api/v1/state`. An issue that only that list shows has no live entry here, so the route answers it from run history with `status` `"history"`, or with `404` and `issue_not_found` when the issue has no recorded run.
+The run of `recent_events` is the one `running.dispatch_id` names while the issue runs. Otherwise it is the issue's newest recorded run with a `dispatch_id`, so a recorded CI result is passed over.
+
+#### `issue` members
+
+The members have the names of the [`.issue` template variable](/reference/workflow-config/#issue): `title`, `url`, `issue_type`, `labels`, and `state`. A member is omitted when the entry holds no value for it, so `issue` can be `{}`. `labels` is `[]` when the issue was read and has none, and omitted when its labels were not read. The values are masked like the running row's `issue_title`.
+
+The deciding entry supplies them from `issue_title`, `issue_url`, `issue_type`, `issue_labels`, and `state`, except in these cases:
+
+| `status` | Source |
+|---|---|
+| `"parked"` | `state` comes from `parked_state`. |
+| `"handoff_held"` | `title` and `url` come from the hold, the others from the issue's `ci` row in `pending_reactions`. They are omitted while there is no such row. |
+| `"pending_reactions"` | The issue's first row, which need not be the row that supplies the status sentences. |
+| `"history"` | `title` and `url` come from the newest run. The others are omitted. |
+
+#### Issues that only run history knows
+
+With the `status` `"history"`, `workspace` and `last_error` are `null`, and both `attempts` are `0`. The status sentences say how the issue ended, from `history.issue_outcome` and the stage result of the newest run. After a hop with the `stage_result` `"failed"` or `"ceiling"`, a handoff names the stage the issue did not reach. Without an outcome, `status_text` is `Not active; no ending recorded`.
+
+An issue that only the `held` list of `GET /api/v1/state` shows is answered this way too. When it has no recorded run, the answer is `404` with `issue_not_found`.
 
 ### Next outcomes
 
-Every `200` response carries `next_outcomes`: the branches ahead of the issue, each as the condition that leads to it and what Sortie then does. A client shows them as written and reads no Sortie state to build them.
+`next_outcomes` lists what can happen next to the issue, each as a condition and what Sortie then does. Every `200` response carries it. It is `[]` when nothing applies, as for each `"history"` response.
 
 | Member | Description |
 |---|---|
-| `condition` | What leads to the outcome, for example `If the run fails`. It starts with a capital letter and ends without a period. |
+| `condition` | What leads to the outcome, such as `If the run fails`. It starts with a capital letter and ends without a period. |
 | `text` | What Sortie then does, in one or two sentences that each end with a period. |
 
-The list follows the workflow in effect, in this order:
+The list is not exhaustive. It leaves out, for example, a stop that the agent requests, most edits a person makes in the tracker or the pull request, a failed tracker, forge, or database call, a withheld handoff and the park it leads to, and a wait for a free agent slot.
 
-1. A held handoff yields what happens when the checks of the pull request pass, unless the issue is parked.
-2. A running work session yields what follows if the run succeeds and if it fails, and, when `agent.max_tokens` or `agent.max_cost_usd` is set and the session's agent reports token usage, what follows if the issue's token use reaches the token budget or its estimated cost reaches the money budget, the money pair first. A retry queued beside the session drops the failure pair, and also the success pair when `tracker.handoff_state` is unset. A session that runs a reaction continuation or a label command yields none of these, because the issue's pending reactions say what follows it. With [`reactions.ci_failure.hold_handoff`](/reference/reactions/#handoff-hold) on, the success sentence adds that the move waits for the checks of a pull request the run leaves.
-3. Otherwise, a retry that is not `paused` yields what happens when it comes due, and an issue between stages yields what happens when a poll tick reads its stage label.
-4. Each pending reaction then yields what happens when a check finds its event, in the order `ci`, `review`, `bot-review`, `merge-conflict`, `merge`, `merge-completion`, `label-review`, `label-fix`.
+#### Order of the outcomes
 
-An issue with none of these serves `[]`, as a `"history"` response always does.
+The list follows the workflow in effect and the reactions in [`config.reactions`](#config-reactions). Its entries come in this order:
 
-- A pair never names a reaction that `config.reactions` of [`GET /api/v1/state`](#get-apiv1state-system-state) lacks, nor a stage the dispatch rules do not hold. A reaction whose `escalated_at` is not `null` yields no pair. A `ci`, `review`, `bot-review`, or `merge-conflict` reaction also yields none while its issue is parked, for any reason, or while its `wait` is `issue_state` or `budget` (see [held fix reactions](/reference/reactions/#held-fix-reactions)).
-- A pair calls the pull request it watches "the pull request", and names it by number, as in `PR #944`, only when the issue's pending reactions watch more than one pull request.
-- The condition of a watched reaction carries the time left in which a check can still lead to the outcome: the time to its `watch_ends_at`, measured from the time the snapshot was generated. For `review` it also leaves out the wait a found comment still has, one `polling.interval_ms` and, unless the comments already wait to settle, `debounce_ms`. A reaction with less than one second left yields no pair.
-- An outcome that would start a session names the hold instead when the money budget, the token budget, or the session budget would stop it, in that precedence, and names the money budget by its setting, never by an amount. A reaction configured with a triage command says that the command runs, in place of the fix, and one whose fixes are used up says how Sortie escalates, in the order the reaction's own pass decides them.
-- The list is not exhaustive. It leaves out what the configuration does not decide: a stop the agent requests, a person's tracker or pull request edit other than a label command, a failed tracker, forge, or database call, a withheld handoff and the park it leads to, and a wait for a free agent slot. A branch missing from the list can still happen.
-- The wording follows the rules of the [status sentences](#status-sentences): English, rendered on each request and stored nowhere, masked, with no clock time, date, or cost, and with stage wording only when the workflow has stage chains. A pair that cannot be rendered is left out of the list, and Sortie logs the failure.
+1. For a held handoff: the checks of the pull request pass. Left out while the issue is parked.
+2. For a running session: the run succeeds, the run fails, the issue reaches its money budget, and the issue reaches its token budget. Left out for a session that runs a reaction continuation or a label command.
+3. Without a running session: the scheduled retry comes due, unless it is `paused`. Without a retry either, a poll tick reads the stage label of an issue between stages, as long as a dispatch rule still has that name and label.
+4. For each pending reaction: a check finds its event, such as failing CI or a merge. The order is `ci`, `review`, `bot-review`, `merge-conflict`, `merge`, `merge-completion`, `label-review`, `label-fix`.
+
+These rules apply to a running session:
+
+- A budget outcome needs `agent.max_cost_usd` or `agent.max_tokens` and an agent that reports token usage.
+- A retry queued beside the session removes the failure outcome. It removes the success outcome too when `tracker.handoff_state` is not set.
+- With [`reactions.ci_failure.hold_handoff`](/reference/reactions/#handoff-hold) on, a success that leads to a handoff adds that the move waits for the checks of a pull request the run leaves.
+
+#### Reactions without an outcome
+
+A pending reaction has no outcome in cases such as these:
+
+- Its `escalated_at` is not `null`.
+- It has less than one second left to lead to the outcome.
+- It is a `merge` reaction whose tries are used up.
+- It is a `ci`, `review`, `bot-review`, or `merge-conflict` reaction, and the issue is parked or its `wait` is `issue_state` or `budget`. See [held fix reactions](/reference/reactions/#held-fix-reactions).
+
+#### Wording of the outcomes
+
+The sentences follow the rules of the [status sentences](#status-sentences), and name stages only in a workflow with stage chains. An outcome that cannot be rendered is left out.
+
+- **Budgets.** When the money, token, or session budget would stop the session that an outcome starts, `text` names that hold instead. The first of the three in this order counts. The money budget is named by its setting, without an amount.
+- **Fixes.** `text` says that the [triage command](/reference/reactions/#triage-command) runs when the reaction has one, and how Sortie escalates when the fixes are used up. When both apply, `ci` and `merge-conflict` name the command, `review` and `bot-review` the escalation.
+- **Time left.** For a reaction with a `watch_ends_at`, `condition` can give the time until then, measured from when the snapshot was generated. For `review`, one `polling.interval_ms` is taken off, and `debounce_ms` too unless the comments already wait to settle.
+- **Pull request.** It reads "the pull request", or its number, as in `PR #944`, when the pending reactions of the issue watch more than one.
 
 ### History member
 
@@ -1667,6 +1971,7 @@ Every `200` response carries `history`. It is `null` when the issue has no recor
 |---|---|
 | `200 OK` | Issue found and returned. |
 | `404 Not Found` | Neither the current state nor run history holds the identifier: it is not running, retrying, budget-exhausted, parked, holding a handoff, waiting on a pending reaction, or between stages, and no run was recorded under it. |
+| `405 Method Not Allowed` | Any method other than `GET` (`method_not_allowed`). |
 | `503 Service Unavailable` | Run history or the issue outcome could not be read (`history_unavailable`). A failed history read answers `503` for a live identifier too. |
 
 ---
@@ -1712,28 +2017,41 @@ printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
 
 Requires the [`operator` role](/reference/authentication/#roles).
 
-Makes the scheduled retry of an issue due now, so it runs without waiting out its delay. `{identifier}` is the `issue_identifier` of an entry in the `retrying` list of [`GET /api/v1/state`](#get-apiv1state-system-state), one path segment that a client percent-encodes, matched exactly. The route ignores the request body and the query string.
+Makes the scheduled retry of an issue due now. `{identifier}` is the `issue_identifier` of a `retrying` entry of [`GET /api/v1/state`](#get-apiv1state-system-state), one percent-encoded path segment, matched exactly. The route ignores the request body and the query string.
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
   curl -H @- -X POST http://localhost:7678/api/v1/retries/MT-650/run
 ```
 
-The retry takes the path of a retry whose timer fired. It passes the same checks, among them the limit on agents running at once, the `agent.max_sessions`, `agent.max_tokens`, and `agent.max_cost_usd` budgets, and a fresh read of the issue from the tracker, and a retry that the issue's state pauses stays paused. A retry that still cannot start is put back at the attempt number and the due time it had before the request, or due at once when that time has passed, so a request never leaves a retry waiting longer or at a later attempt than before. The put-back sets the entry's `error` to its own reason.
+Sortie first saves a record of the request. The new due time survives a restart, except for a retry of a pull request reaction, which Sortie does not store.
 
-A retry that has a stored row has the row saved with the new due time, so a restart before the retry runs does not undo the request. A retry for a pull request reaction has no stored row. Sortie saves a record of the request before it changes the retry. When that save fails, the retry keeps its due time and the route answers `500` with `retry_not_saved`.
+The response arrives once Sortie has taken the request: at once while Sortie is idle, otherwise at the end of the work in progress, without a fixed bound. A disconnect or a shutdown before that withdraws the request and changes nothing.
 
-The response arrives once Sortie has taken the request: at once while Sortie is idle, and at the end of the work in progress otherwise. The wait has no fixed bound. A client that disconnects while it waits, or a shutdown that begins, withdraws the request and changes nothing.
-
-Each request that makes a retry due is logged at `info` as `retry made due on request`, with the caller in `principal_id` and `auth_method`, the `attempt`, and the `replaced_due_at_ms` the request replaced, and it triggers a [change signal](#get-apiv1events-change-signals-and-agent-events).
+Each request that makes a retry due triggers a [change signal](#when-a-signal-arrives) and is logged at `info` as `retry made due on request`, with `principal_id`, `auth_method`, `attempt`, and the earlier due time, `replaced_due_at_ms`. A repeated request before the retry fires answers `202` and logs nothing.
 
 {{% http-api route="POST /api/v1/retries/{identifier}/run" %}}
 
+### What happens to the retry
+
+The retry skips the wait for a provider's usage limit to reset, for this one firing. When something else puts it back, or Sortie restarts before it fires, the limit can hold it again. The other checks of a due retry apply, with a fresh read of the issue from the tracker.
+
+A requested retry that is put back keeps its attempt number, also for the causes that [advance it](#retrying-entries) when a retry fires at its own time:
+
+| Cause | The retry |
+|---|---|
+| No agent slot or SSH host is free | Is due again within one `polling.interval_ms`, or as soon as one is freed. |
+| A spend ceiling is reached | Is due again after one `polling.interval_ms`, possibly later than before the request. Its `error` stays. |
+| Another temporary cause, such as a failed tracker read or a paused reaction retry | Returns to its earlier due time, or is due at once when that has passed. |
+| A reaction retry has been paused for 30 minutes or more | Ends. |
+| A session, token, or money budget is used up | Ends. The issue is in `budget_exhausted`. |
+| The issue rules out a run, for example because it is gone or in a terminal state | Ends. Unless a reaction started it, it also ends when the issue is parked, blocked, or not active. |
+
 ### Field notes
 
-No retry is scheduled for the identifier. The issue is unknown, it has no queued retry, or its retry ran or was released before Sortie took the request.
+A `404` means that no retry is scheduled for the identifier: the issue is unknown, it has no queued retry, or its retry ran or was released before Sortie took the request.
 
-If Sortie is shutting down, or began to before it took the request, nothing changes.
+A `409` means that Sortie is shutting down, or began to before it took the request. Nothing changes.
 
 | Field | Description |
 |---|---|
@@ -1935,14 +2253,19 @@ A dispatch ID has 1 to 64 characters, each from `A` to `Z` or `2` to `7`. A `seq
 
 | Event | When |
 |---|---|
-| `change` | Something the API serves changed, or a stream just opened and the client does not hold the current revision. |
+| `change` | Something the API serves changed, or the stream opened and the client does not hold the [current revision](#reconnecting). |
 | `heartbeat` | Every 15 seconds on every open stream, whether or not anything changed. |
 | `agent_event` | One for each retained event of a subscribed run after its cursor, then one for each new event as Sortie keeps it, in `seq` order. |
-| `run_ended` | The run has ended and the stream has written every retained event after the cursor. `last_seq` is the `seq` of the run's newest retained event. |
-| `reset` | `reason` is `cursor_expired`. The events between the cursor and `first_seq` are no longer retained. |
-| `reset` | `reason` is `not_retained`. Sortie has no events for the run. |
+| `run_ended` | The run has ended, and the stream has sent every retained event after the cursor. `last_seq` is the `seq` of the run's newest retained event. |
+| `reset`, `reason` `cursor_expired` | The events between the cursor and `first_seq` are no longer retained. |
+| `reset`, `reason` `not_retained` | Sortie has no events for the run. |
 
-Every frame carries an `id`: a revision, followed by `;<dispatch_id>:<seq>` for each run the stream carries, in the order of the `run` parameters. The revision is an opaque decimal number that rises with every change. Only a `change` moves it forward on a stream: every other frame, run frames and heartbeats alike, carries the revision of the last `change` the stream sent, or of the `Last-Event-ID` the stream opened with when it sent none. Sortie starts the revision from the clock at process start, so a revision from before a restart never matches a later one. The `<seq>` is the `seq` of the run's last `agent_event` on the stream, or the cursor the subscription started from while the stream has written none.
+#### Frame IDs
+
+The `id` of a frame is a revision, followed by `;<dispatch_id>:<seq>` for each run the stream carries, in the order of the `run` parameters.
+
+- **Revision:** an opaque decimal number that rises with every change. Only a `change` moves it on a stream. Other frames repeat the one of the last `change` or, before any, of the `Last-Event-ID` the stream opened with. After a restart, an earlier revision no longer matches, unless the host's clock was set back.
+- **`<seq>`:** the `seq` of the run's last `agent_event` on the stream, or before any, the cursor the subscription started from. [Agent events](#agent-events) gives its value after `run_ended` and a reset.
 
 ### Agent events
 

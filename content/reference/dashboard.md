@@ -1108,7 +1108,7 @@ These actions change what Sortie does. Each answers with a short message that st
 | **Check now** | Each watched reaction on the issue page | Moves the reaction's next check to the next poll tick. It does not run the check on the spot. |
 | **Refresh now** | The command palette and `R` | Asks Sortie to poll the tracker now. |
 
-**Retry now** skips the wait for a provider's usage limit. All other checks of a retry still apply: a free agent slot and SSH host, the spend ceilings, the issue's session, token, and money budgets, and its tracker state. A retry that fails one is rescheduled or released as usual. When no slot or host is free, the retry keeps its attempt number and waits no longer than it would have without the press.
+**Retry now** skips the wait for a provider's usage limit, for this one firing. All other checks of a retry still apply: a free agent slot and SSH host, the spend ceilings, the issue's session, token, and money budgets, and its tracker state. A retry that fails one is released, or put back at the same attempt number, where the usage limit can hold it again. [After Retry now](/reference/state-machine/#operator-requests) says when it is due.
 
 The HTTP API documents the routes: [acknowledge](/reference/http-api/#post-apiv1attentionidacknowledge-acknowledge-an-attention-item), [retry](/reference/http-api/#post-apiv1retriesidentifierrun-run-a-scheduled-retry-now), and [check](/reference/http-api/#post-apiv1reactionsidentifierkindcheck-check-a-pending-reaction-now).
 

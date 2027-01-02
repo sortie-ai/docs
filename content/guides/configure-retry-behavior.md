@@ -286,7 +286,9 @@ The requests send an [API token](/guides/create-api-tokens/#create-a-token) from
 
 On the dashboard, **Retry now** in the **Retry** panel of the issue page does the same as step 2, for a user with the role `operator` or `admin`.
 
-The request skips one check: the [usage-limit hold](#wait-for-a-provider-usage-limit), so a retry of a refused issue starts at once even before the reset. Every other check applies. The retry still needs a free agent slot and room in the session and token budgets, and the issue must still be in an active tracker state. A retry that cannot start goes back to waiting at the same attempt number and the due time it had before your request (a retry that found no free slot or host is due at the earlier of that time and one poll interval), and its `error` in the list from step 1 says why. A retry the issue's state pauses stays paused.
+The request skips one check, and for this one firing: the [usage-limit hold](#wait-for-a-provider-usage-limit), so a retry of a refused issue can start before the reset. Every other check applies. The retry still needs a free agent slot and room in the session and token budgets, and the issue must still be in an active tracker state.
+
+A retry that cannot start is released, or goes back to waiting at the same attempt number, and the usage limit can hold it again. [After Retry now](/reference/state-machine/#operator-requests) says when it is due. Its `error` in the list from step 1 usually says why. A spend ceiling leaves the `error` as it was. A reaction retry the issue's state pauses stays paused, or is dropped once it has been paused for 30 minutes.
 
 If the response is `404` with `retry_not_found`, the issue has no waiting retry: it already ran, or Sortie released it. If it is `403` with `insufficient_role`, the role of the token is lower than `operator`. For the response fields and every status code, see the [HTTP API reference](/reference/http-api/#post-apiv1retriesidentifierrun-run-a-scheduled-retry-now).
 

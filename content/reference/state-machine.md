@@ -432,7 +432,7 @@ During shutdown, each of these requests answers `409 Conflict`, and a waiting re
 
 **After Check now.** A reaction that the early check leaves pending gets its [earlier schedule](/reference/http-api/#post-apiv1reactionsidentifierkindcheck-check-a-pending-reaction-now) back.
 
-**After Retry now.** The retry goes through the tests under [RetryQueued → Running](#retryqueued--running), except that a usage limit does not hold it. It can still fail one, such as an open blocker, a full slot limit, a used-up issue budget, or a spend ceiling. Some failures release the claim and end the retry. The others put it back at the same attempt number, due:
+**After Retry now.** The retry goes through the tests under [RetryQueued → Running](#retryqueued--running), except that a usage limit does not hold it, for this one firing. Once the retry is put back, the limit can hold it again. It can still fail a test, such as an open blocker, a full slot limit, a used-up issue budget, or a spend ceiling. Some failures release the claim and end the retry. The others put it back at the same attempt number, due:
 
 - at its earlier due time, or at once if that has passed;
 - after a full slot limit or full SSH hosts, no later than one `polling.interval_ms`;
