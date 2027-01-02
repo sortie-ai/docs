@@ -42,32 +42,40 @@ The agent binary isn't installed or isn't on `PATH`. Sortie retries on a growing
 ## Agent crashes on authentication
 
 ```
-level=WARN msg="worker run failed, scheduling retry" error="agent session start: agent: credential_unverified: the agent runtime did not complete a credential verification request: Not logged in · Please run /login" next_attempt=1 delay_ms=10000
+level=WARN msg="worker run failed, scheduling retry" error="agent session start: agent: credential_unverified: the agent runtime refused its credential: Not logged in · Please run /login" next_attempt=1 delay_ms=10000
 ```
 
-Workers never reach a real turn. Before it starts work on an issue, Sortie opens a short-lived session of its own and sends one request through the configured agent, to confirm the credential actually works; see [credential verification](/reference/workflow-config/#credential-verification). Sortie skips that session while it holds a proof of the same agent setup from the last 15 minutes, so a credential that fails right after a good run is refused on the first working turn instead, with the same error kind. What that gives you is the failure happening immediately, before any real work starts, under a name that says it is a credential problem (`credential_unverified`) rather than a puzzling stall or a working session that quietly fails partway through its first turn.
+Before a run, unless the same agent setup worked in the last 15 minutes, Sortie [asks the agent for one answer](/reference/workflow-config/#credential-verification). Here the agent could not give it. No work has started, and Sortie retries on a growing delay.
 
-The message ends with what the agent itself reported, here Claude Code's answer to a missing `ANTHROPIC_API_KEY`, but it does not name the variable that is missing or wrong. The steps below find it.
+The message ends with the agent's own text. Here Claude Code found no login, for example because `ANTHROPIC_API_KEY` is missing. `did not complete a credential verification request` instead means another failure, such as a timeout.
 
-1. Verify the variable is set, without printing it:
+1. Check the variable in the shell or service environment that starts Sortie, without printing it:
 
     ```bash
     echo "${ANTHROPIC_API_KEY:+set}"
     ```
 
-    You should see `set`. A blank line means the variable is unset or empty.
+    You should see `set`. A blank line means unset or empty. For AWS Bedrock or Google Vertex AI, check every variable in the [environment reference](/reference/environment/#agent-runtime-variables). For a remote agent, see [the agent runs on an SSH host](#the-agent-runs-on-an-ssh-host) too.
 
-2. For AWS Bedrock or Google Vertex AI, verify all required variables are set. See [environment variables reference](/reference/environment/) for the full list.
+2. Restart Sortie after you change a variable. A local agent inherits the environment Sortie started with, so an `export` in another terminal does not reach it.
 
-3. Read the `agent stderr` warnings immediately above the error. When a session or a turn fails, Sortie re-emits what the agent wrote to its standard error at WARN, so the runtime's own auth message is already in the default log. `--log-level debug` adds every stderr line as it is read, including from turns that did not fail.
+3. If the variable is right, read the `agent stderr` warnings directly above the error. There may be none, because Claude Code reports a missing login on standard output. `--log-level debug` shows every line, also from turns that did not fail.
 
-4. For SSH workers, check what the launch carried. Credential verification runs against the remote host the same way it runs locally. A remote agent gets the build host's environment, plus its agent kind's credential variables and whatever [`worker.ssh_pass_env`](/reference/workflow-config/#environment-variables-carried-to-a-remote-agent) names, read from Sortie's own environment. A name Sortie cannot supply is reported at startup:
+4. Confirm the fix. Wait for the retry or [run it now](/guides/configure-retry-behavior/#run-a-waiting-retry-now), and look for `agent credential verified` in the log.
 
-    ```
-    level=WARN msg="ssh_pass_env variable is not set or empty in the orchestrator environment" variable=ANTHROPIC_API_KEY
-    ```
+If a run fails after that line with another error, the credential is fine. See [agent exits without producing output](#agent-exits-without-producing-output) or [a turn runs long and gets cut off](#a-turn-runs-long-and-gets-cut-off).
 
-No `agent credential verified` line precedes an error raised by the check; that line only appears once the check has actually passed. If you do see `agent credential verified` followed by a failure, the credential itself is fine and the problem is in the working turn instead: see [agent exits without producing output](#agent-exits-without-producing-output) or [a turn runs long and gets cut off](#a-turn-runs-long-and-gets-cut-off).
+If `credential_unverified` follows `agent turn` and a number, the credential stopped working after the check, or the check was skipped (`agent credential verification skipped`). Follow the same steps; the retry checks again.
+
+### The agent runs on an SSH host
+
+Do step 1 on the machine that runs Sortie. The check runs on the host, but Sortie [carries variables there](/reference/workflow-config/#environment-variables-carried-to-a-remote-agent) from its own environment: the credential variables of the agent kind and the names in `worker.ssh_pass_env`, except those in `worker.ssh_disallow_pass_env`.
+
+At startup and after a reload, Sortie warns about a name in `worker.ssh_pass_env` without a value. For a credential variable that is not listed there, it gives no warning, so list the variable to get one.
+
+```
+level=WARN msg="ssh_pass_env variable is not set or empty in the orchestrator environment" variable=ANTHROPIC_API_KEY
+```
 
 ## A remote agent authenticates as the wrong account
 
@@ -198,17 +206,23 @@ level=ERROR msg="worker run failed, non-retryable, releasing claim" error="agent
 level=WARN msg="issue parked" issue_id="PROJ-42" issue_identifier="PROJ-42" reason="input_required" parked_state="In Progress" label="needs-human"
 ```
 
-The agent asked for something no unattended run can supply: an answer to a question, or a permission the runtime gave Sortie no way to refuse and still continue. Sortie refuses rather than consenting on your behalf, and ends the attempt rather than waiting. The run is recorded with status `needs_person` rather than `failed`, and Sortie parks the issue: it adds the parking label and starts nothing until you release it. A run the runtime declined (`turn_refused`, reason `agent_refused`) and one whose outcome Sortie could not read (`turn_outcome_unknown`, reason `outcome_unknown`) are parked the same way. A failed fix run for a pull request is not parked.
+The agent asked for something an unattended run cannot give. Sortie ended the run with the status `needs_person`, added the parking label to the issue, `needs-human` by default, and starts no run for it until you release it.
 
-1. **Read the message tail, not just the error kind.** The text after `turn_input_required:` names what the agent asked for. `an answer to a question` and `wider filesystem or network access` are the tails in use today.
+1. Read what the agent asked for, after `only a person can make:`.
 
-2. **Do not reconfigure the agent for non-interactive mode.** It already is. Every runtime is launched in a mode that cannot ask interactively, and a pass-through setting that would undo that is refused before the run starts. This ending happens on the paths that survive that launch posture.
+    | Text | What to do |
+    |---|---|
+    | `an answer to a question` | Answer in the issue, or in a comment by an author [whose comments count](#sortie-skipped-the-comment). If it concerns every issue, answer in the prompt template. |
+    | `wider filesystem or network access` | Codex only. Widen `codex.thread_sandbox` or `codex.turn_sandbox_policy`; see [which requests end a run](/reference/adapter-codex/#approval-policy-and-sandbox). |
+    | No text | An Agent Client Protocol runtime left no way to refuse a permission; see [permission handling](/reference/adapter-agent-client-protocol/#permission-handling). |
 
-3. **Give the agent what it lacked, outside the run.** If it wanted wider access, widen the sandbox: for Codex, `codex.thread_sandbox` and `codex.turn_sandbox_policy`. If it asked a question, the answer belongs in the issue or in the prompt template, so the next dispatch does not need to ask. See the [Codex adapter reference](/reference/adapter-codex/#approval-policy-and-sandbox) for which requests end an attempt and which ones the agent can work around.
+2. Then release the issue: remove the parking label, or move the issue to another active state. Removing the label works only once Sortie has seen it (`label_applied: true` in the `parked` list of `GET /api/v1/state`). See [how a park lifts](/guides/configure-retry-behavior/#park-issues-stuck-in-a-loop-of-empty-runs).
 
-4. **Release the issue.** Once the cause is gone, remove the parking label or move the issue to another state. See [how a park lifts](/guides/configure-retry-behavior/#park-issues-stuck-in-a-loop-of-empty-runs).
+3. Check that the log has `issue unparked` and then `issue dispatched`.
 
-5. **Narrow the task if neither applies.** An issue whose resolution genuinely needs a human decision is not work an unattended agent can finish, so take it out of the dispatch set.
+If only a person can decide the issue, narrow it or move it out of `tracker.active_states`. Claude Code and Codex already run in a non-interactive mode. Sortie refuses a `claude-code.permission_mode` or `codex.approval_policy` that would let them ask.
+
+Two other endings park the issue the same way, with the run status `failed`: `turn_refused` (reason `agent_refused`), when the agent declined, and `turn_outcome_unknown` (reason `outcome_unknown`), when Sortie could not read the result. A pull request fix that ends in any of these three ways does not park the issue.
 
 ## A session is stopped in flight by the token budget
 
@@ -251,17 +265,26 @@ If a run clearly overflowed but was recorded as completed or retried, your runti
 level=WARN msg="handoff withheld by evidence policy" issue_id="PROJ-42" issue_identifier="PROJ-42" policy="observed" verdict="absence of work observed" reason="workspace commit and working tree match the run baseline" turns_completed=2 consecutive_absences=1
 ```
 
-Sortie's default `tracker.handoff_evidence` policy withholds the handoff transition when a run leaves the workspace exactly as it found it. The issue stays in its active tracker state, and Sortie retries it on exponential backoff rather than failing silently or moving it forward on the strength of an exit code alone.
+If the log has this line, [the run changed nothing](#the-run-changed-nothing). If the runs end normally without it, [the issue is not moved after a good run](#the-issue-is-not-moved-after-a-good-run).
 
-1. **Check what the agent actually did.** A withheld run states its verdict as the run's `error` in the [run history API](/reference/http-api/#get-apiv1runs-run-history): `The agent finished without changing anything, so Sortie did not hand the issue off.` when the workspace matched the baseline, or `Sortie could not tell whether the agent changed anything, so it did not hand the issue off.` when Sortie could not measure it. If the agent reported success but changed nothing in the workspace, that is exactly the case this policy exists to catch, unless the requested outcome had genuinely already held, which is the next case.
+### The run changed nothing
 
-2. **A run that finds nothing to change should say so.** If the issue's outcome already held before the agent started, the agent can write `no-change-needed` to `.sortie/status` instead of leaving the workspace silently unchanged. Sortie appends this instruction to every first-turn prompt automatically, so no prompt template change is needed. A declaration that survives [self-review](/guides/configure-self-review/) (where enabled) is never withheld and does not count toward the ceiling in item 3 below. It records the run as succeeded and moves the issue to `tracker.no_change_state` if one is configured. See [state machine reference: declaring that nothing needed changing](/reference/state-machine/#declaring-that-nothing-needed-changing). A run that changes nothing and declares nothing keeps the withheld outcome described above.
+By default (`tracker.handoff_evidence: observed`), Sortie does not hand off an issue whose run left the workspace as it found it. The issue stays active and is retried on a growing delay. After `agent.max_consecutive_absences` such runs in a row, 3 by default, Sortie [parks it](/guides/configure-retry-behavior/#park-issues-stuck-in-a-loop-of-empty-runs) under an escalation label.
 
-3. **A dispatch whose only product is a tracker write is a known false positive.** If your agent's entire job is calling `tracker_api` to transition the issue itself, set `tracker.handoff_evidence: off`. See [workflow configuration](/reference/workflow-config/#tracker).
+Read the run's `error` in the [run history](/reference/http-api/#get-apiv1runs-run-history). For `The agent finished without changing anything, so Sortie did not hand the issue off.`, find your case:
 
-4. **Repeated absences park the issue.** After a bounded number of consecutive withheld runs, Sortie stops retrying and applies an escalation label instead of looping forever. See [park issues stuck in a loop of empty runs](/guides/configure-retry-behavior/#park-issues-stuck-in-a-loop-of-empty-runs).
+- **The agent should have changed something.** Read its session, then fix the issue text or the prompt template.
+- **The work was already done.** The agent has to write `no-change-needed` to `.sortie/status`, which Sortie asks for in each first prompt. The run then succeeds, and the issue moves to `tracker.no_change_state`, or to `tracker.handoff_state` without it. [Self-review](/guides/configure-self-review/), if on, has to confirm the [declaration](/reference/state-machine/#declaring-that-nothing-needed-changing). If the agent does not write the file, repeat the instruction in your prompt template.
+- **The agent's whole job is a tracker write**, such as moving the issue with `tracker_api`. Set `tracker.handoff_evidence: off`, because the workspace does not show that work.
 
-5. **Not every workspace can be measured.** A workspace that is not a Git work tree changes nothing under the default policy. Only `strict` withholds there, and it withholds every transition. See the [state machine reference](/reference/state-machine/#handoff-evidence).
+`Sortie could not tell whether the agent changed anything, so it did not hand the issue off.` appears only under `strict`, for example in a workspace that is not a Git work tree. Use `observed`, which hands off there. See [handoff evidence](/reference/state-machine/#handoff-evidence).
+
+To confirm, check that the issue leaves its active state after the next run.
+
+### The issue is not moved after a good run
+
+- **`tracker.handoff_state` is not set.** An issue that is still active after a normal run then runs again one second later. Set the state; no restart is needed.
+- **The log has `handoff transition failed`.** The tracker did not accept the move, and `error` says why. Check that the state exists there and that the token [may write to issues](#tracker-returns-401-or-403).
 
 ## A comment on the issue never reaches the agent
 
@@ -271,13 +294,28 @@ level=WARN msg="issue comments withheld after author lookup failed" count=1 erro
 level=WARN msg="issue comment feed read failed" turn_number=3 error="..."
 ```
 
-A person wrote a comment on the issue and the agent acted as if it did not exist. Sortie hands the agent a comment at the start of a turn, so the comment waits for the next turn boundary, and a comment it deliberately skips leaves no log line. Start with the log of the run. Each delivery logs `issue comments delivered` at INFO with `turn_number`, `new_comments`, and `earlier_comments`. If the turn after you commented carries that line, the agent received the comment and the cause is in the prompt or the agent. If it does not, work through these causes. For how the feed works and what it delivers, see [steer agents with issue comments](/guides/steer-agents-with-issue-comments/) and the [`comment_feed` reference](/reference/workflow-config/#comment_feed).
+A person commented on the issue, and the agent ignored it. First let the current turn end. Sortie [gives the agent new comments](/guides/steer-agents-with-issue-comments/) at the start of a turn. If no turn follows, the comment waits for the issue's next run, which needs the issue in an active state. Then look in the log:
 
-1. **The turn in progress has not ended.** A comment never enters a turn that is already running. It arrives at the start of the next turn of that run. When the agent finishes without another turn, the comment arrives on the first turn of the issue's next run. Wait for the next `issue comments delivered` line.
+| Log line | Go to |
+|---|---|
+| `comment author access lookup refused`, at any time since Sortie started | [The token cannot check the author](#the-token-cannot-check-the-author) |
+| `issue comments withheld after author lookup failed` or `issue comment feed read failed` | [The comment is late](#the-comment-is-late) |
+| `issue comments delivered` | [The comment was delivered](#the-comment-was-delivered) |
+| None of these | [Sortie skipped the comment](#sortie-skipped-the-comment) |
 
-2. **The feed is off.** `comment_feed.enabled: false` in `WORKFLOW.md` stops the reads and the deliveries, and no log line says so. Look for the setting in the file the process runs. A reload applies to runs that start after it, so a run already in progress keeps the setting it started with.
+### Sortie skipped the comment
 
-3. **The author is not a member and is not listed.** With the default `authors: members`, Sortie delivers a comment only from a person with write access to the project, plus every author in `include_authors`. A comment from anyone else, from a bot or app account, or from an author the tracker reports no identity for, is skipped without a log line. On GitHub, GitLab, and Gitea the check asks the forge for the author's access. Either grant the author write access, or add the author's identity to `comment_feed.include_authors`, or set `comment_feed.authors: all` if every commenter is trusted. The identity is the login or username on a forge, the account ID on Jira, and the user ID on Linear. It is never a display name, and letter case counts. The [`comment_feed` reference](/reference/workflow-config/#comment_feed) lists the identity each tracker reports.
+Sortie logs nothing for a comment it leaves out on purpose. Check the workflow file that the process runs. A change applies to runs that start after the reload.
+
+1. **The feed is off.** Remove `comment_feed.enabled: false`.
+
+2. **The author is excluded.** `comment_feed.exclude_authors` wins over `include_authors` and `authors: all`.
+
+3. **The author does not count.** The default, `authors: members`, skips people without write access on GitHub and GitLab, and people outside the repository's assignee list on Gitea. It also skips authors without an identity, and bots, apps, and external users where the tracker marks them as such, which Jira Data Center does not.
+
+    If you gave the author write access after the comment, ask for a new comment. Sortie keeps refusing the old one, even after an edit, until it accepts another comment of that author or restarts.
+
+    To let an author through without write access:
 
     ```yaml
     comment_feed:
@@ -285,19 +323,37 @@ A person wrote a comment on the issue and the agent acted as if it did not exist
         - alice
     ```
 
-4. **The author is excluded.** `comment_feed.exclude_authors` blocks an author under both values of `authors`, and an author listed there and in `include_authors` is still blocked. Check the list for the identity the tracker reports, including an account that Sortie's own agent comments from.
+    Use the [identity the tracker reports](/reference/workflow-config/#author-identities), in the same letter case: the login or username on a forge, the account ID on Jira Cloud (the user name on Data Center), or the user ID on Linear. A display name does not match. If you trust every commenter, set `authors: all`.
 
-5. **The token cannot check the author's access.** The `members` check uses the tracker token. When the forge refuses it with a 401 or 403, Sortie logs `comment author access lookup refused` at ERROR, once per process, with the tracker kind and the forge's error. After that line the run makes no further lookup, and every comment that would need one is skipped silently. The next run asks the forge again, but it logs no second error while the process lives, so a missing line does not mean the token works. GitHub needs push access to the repository, Gitea needs repository read, and GitLab needs the `api` scope. Fix the token and the next run picks it up without a restart; or add the author to `include_authors`, or set `authors: all`, which skip the lookup. For a wrong or expired token see [Tracker returns 401 or 403](#tracker-returns-401-or-403).
+4. **The comment was edited or deleted.** An edit is delivered once more, marked as a replacement, unless only line endings or surrounding white space changed. On Jira, Sortie can miss an edit to an old comment. It ignores a deletion, so retract with an edit or a new comment.
 
-6. **The access check failed for another reason.** A network error, a rate limit, or a server error during the check logs `issue comments withheld after author lookup failed` at WARN with the number of comments held back. Sortie keeps those comments pending and asks again at the next turn, so the comment is late rather than lost. A check that keeps failing points at the tracker connection.
+5. **Sortie posted it.** Comments from a `tracker_comment` notifications entry never come back.
 
-7. **The read of the comments failed.** `issue comment feed read failed` at WARN means the turn went out without comments. The next turn reads again, and the read point only moves after a delivery, so no comment is lost.
+To confirm, look for `issue comments delivered` on the next turn.
 
-8. **The template leaves the comments out on purpose.** A template that renders `comment_feed` places the comments itself, and a template that renders something else in their place, such as a line that points the agent at its tracker tool, sends that text and not the comments. Sortie counts the comments as given anyway, so they never arrive later. Check the template for `comment_feed` and for `.park.comments`; see [place issue comments in your prompt](/guides/write-prompt-template/#place-issue-comments-in-your-prompt).
+### The token cannot check the author
 
-9. **The comment was edited or deleted.** An edit delivers the comment once more, marked as replacing the earlier version, but a change to line endings or surrounding white space is not an edit. On Jira, an edit to a comment older than every comment a read reaches goes unseen. Sortie ignores a deleted comment; a retraction reaches the agent as an edit or as a new comment.
+On GitHub, GitLab, and Gitea, Sortie uses the tracker token to check the author. The forge answered 401 or 403, so the run skips each comment that needs the check.
 
-10. **Sortie posted the comment.** A comment that Sortie posts through a `tracker_comment` notifications entry never comes back through the feed. Comments the agent posts with its own tracker tools are delivered like a person's. When the agent posts from an account of its own, listing that account in `exclude_authors` keeps them out.
+- **The token lacks a permission.** Keep the token and add push access to the repository on GitHub, repository read on Gitea, or the `api` scope on GitLab. The next run asks the forge again, so no restart is needed.
+- **The token is wrong or expired.** Replace it and restart Sortie, which reads the value at startup. See [Tracker returns 401 or 403](#tracker-returns-401-or-403).
+- **You can't change the token.** Use `include_authors` or `authors: all`, which skip the check.
+
+Sortie logs this error once per process, so its absence proves nothing. Look for `issue comments delivered` after a comment by an author who needs the check.
+
+### The comment is late
+
+Sortie tries again at the next turn, and no comment is lost. Either the author check failed on a network error, a rate limit, or a server error (`count` comments are held back), or Sortie could not read the comments and started the turn without them. If the line repeats, `error` names the problem with the tracker connection.
+
+### The comment was delivered
+
+The log line counts the comments in `new_comments` and `earlier_comments` for the turn in `turn_number`. It does not say which.
+
+- **It was another comment.** Check whether [Sortie skipped yours](#sortie-skipped-the-comment).
+- **The template replaces the comments.** Search it for `comment_feed` and `.park.comments`. If it prints something else in their place, such as a hint to use the tracker tool, the agent gets only that, and Sortie does not repeat the comments in that conversation. See [place issue comments in your prompt](/guides/write-prompt-template/#place-issue-comments-in-your-prompt).
+- **The template does not replace them.** If yours was among them, the agent had it. Make the comment or the prompt more explicit.
+
+Comments that the agent posts with its own tools are delivered like a person's. If it has its own account, list that account in `exclude_authors`.
 
 ## Tracker returns 401 or 403
 
@@ -307,7 +363,7 @@ level=ERROR msg="failed to fetch candidate issues" error="tracker: tracker_auth_
 
 Here the tracker refuses Sortie's token. If Sortie refuses a request of yours, from a browser, a script, or a scraper, see [Sortie answers 401, 403, or 503](#sortie-answers-401-403-or-503).
 
-The API token is wrong, expired, or lacks required permissions. On Jira and GitHub, Sortie does not stop polling on this error. It logs it and retries on the next poll interval, so you will see it repeat until you fix the credential. Gitea, GitLab, and Linear check the token at startup, so there Sortie does not start and logs `failed to construct tracker adapter` with `tracker_auth_error`.
+The API token is wrong, expired, or lacks required permissions. On Jira and GitHub, Sortie does not stop polling on this error. It logs it and retries on the next poll interval, so you will see it repeat until the token has the access. If you replace the token, restart Sortie, because it reads the value at startup. Gitea, GitLab, and Linear check the token at startup, so there Sortie does not start and logs `failed to construct tracker adapter` with `tracker_auth_error`.
 
 1. Verify the environment variable resolves to a non-empty value, without printing it:
 
@@ -421,68 +477,156 @@ A hook that starts after the same directory breaks fails with its own `hook vali
 level=INFO msg="tick completed" candidates=0 dispatched=0 ... running=0 retrying=0 ...
 ```
 
-(the `tick completed` line carries more fields than shown here; see [How to monitor Sortie with logs](/guides/monitor-with-logs/) for the full field list)
+Sortie runs, but an issue you expect does not start. Open **Overview** in the dashboard, or [ask from a shell](#find-the-reason-from-a-shell), and look for the issue in this order:
 
-Sortie is polling but finds nothing to dispatch. At the default log level this line appears only when its counters change, so an idle Sortie does not repeat it every poll. Run with `--log-level debug` to see every tick.
+1. **Not dispatched** lists the issues that Sortie holds back, with the reason for each. Look it up in [reasons under Not dispatched](#reasons-under-not-dispatched). The block is absent when nothing is held, and after a restart until the first poll.
+2. **Needs attention** can show that [WORKFLOW.md failed to load](#workflowmd-fails-to-load), which stops every new issue, that a [spend ceiling](#spend-ceiling) is reached, that [the issue is parked](#the-issue-is-parked), or that [its budget is reached](#the-issue-used-up-its-budget).
+3. **Active** lists an issue that is running, between stages, or waiting for a retry or its pull request. A retry that is due can wait for a [spend ceiling](#spend-ceiling), a [usage limit](#usage-limit-of-a-provider), or a free slot, or [its settings are refused](#a-retry-is-refused-for-its-settings). If "Waiting to confirm the stage move" stays for several polls, check the tracker connection.
+4. Nowhere: [the issue is not a candidate](#the-issue-is-not-a-candidate). `candidates=0` in the log line means the same for all issues. At the default log level the line appears only when its [numbers](/guides/monitor-with-logs/#poll-cycle) change; `--log-level debug` shows every poll.
 
-First check whether Sortie holds the issue back on purpose. Open **Overview** and read the **Not dispatched** block, or list the held issues from the state endpoint.
+Once the cause is gone, the issue starts on a later poll, and the log has `issue dispatched`.
 
-The API requests in this section need an [API token](/guides/create-api-tokens/). With sign-in on, create one on the machine that runs Sortie, as the account that runs it:
+### WORKFLOW.md fails to load
+
+```
+level=ERROR msg="dispatch preflight failed" error="dispatch preflight failed: workflow file cannot be loaded: config: agent.max_sessions: must be non-negative"
+```
+
+After an edit that does not load, Sortie keeps the previous configuration but starts no new issue. Running sessions go on and retries still start, so the stop is easy to miss. Look for this line on every poll, **WORKFLOW.md failed to load** under **Needs attention**, or `"preflight":"fail"` from `/readyz`. **Not dispatched** is out of date until the file loads.
+
+If the line names another cause, the file loaded and is in force, but a setting fails a check. No new issue starts either, and **Needs attention** shows **Dispatch preflight failed**. See also [Sortie won't start at all](#sortie-wont-start-at-all).
+
+1. Run `sortie validate ./WORKFLOW.md` and fix the error.
+2. Save the file. Sortie loads it on save and on each poll, without a restart.
+3. After the next poll, read both checks. With sign-in on, [set `$AUTH`](#find-the-reason-from-a-shell) first.
+
+    ```bash
+    curl -s -H @- localhost:7678/api/v1/state <<<"$AUTH" | jq '.error // (.health | {workflow, preflight})'
+    ```
+
+    - Both have the `status` `pass`: fixed.
+    - Only `preflight` has `fail`: the file loads, but a setting still fails a check.
+    - Both have `fail`: the file still does not load.
+
+    A failed check gives its `error`, the last success, and the number of failures since.
+
+### Find the reason from a shell
+
+With sign-in on, create an [API token](/guides/create-api-tokens/) on the machine that runs Sortie, as the account that runs it:
 
 ```bash
 sortie admin service-account create --role viewer diagnostics ./WORKFLOW.md
 AUTH="Authorization: Bearer $(sortie admin token create --name shell diagnostics ./WORKFLOW.md)"
 ```
 
-The commands pass `$AUTH` to `curl` on standard input, so that other accounts on the machine can't read the token in the process list. Run them in the same `bash` or `zsh` session.
-
-With sign-in off, skip this step. `$AUTH` is then empty, `curl` sends no `Authorization` header, and the commands work as written.
+With sign-in off, skip this; the commands work with an empty `$AUTH`. Run them in the same `bash` or `zsh` session. They pass the token on standard input, so other accounts can't read it in the process list.
 
 ```bash
 curl -s -H @- localhost:7678/api/v1/state <<<"$AUTH" | jq '.error // (.held[] | {issue_identifier, why: .hold.reason_text, release: .hold.release_text})'
 ```
 
-If Sortie refuses a request, the command prints the error object instead; see [Sortie answers 401, 403, or 503](#sortie-answers-401-403-or-503).
+This prints each held issue with its reason and what releases it, or nothing when none is held. If it prints an error object, see [Sortie answers 401, 403, or 503](#sortie-answers-401-403-or-503). For an issue that is not held, read `status` in `GET /api/v1/{identifier}`.
 
-An issue listed there is eligible. Its entry says what holds it and what releases it, so the capacity, blocker, and spend ceiling steps below only explain the cause and the remedy. The list is empty after a restart until a poll tick has run. An issue that is not listed is either not a candidate, which the other steps below check, or already tracked elsewhere, such as running, retrying, parked, or between stages.
+### Reasons under Not dispatched
 
-1. **State names must match.** Verify `tracker.active_states` matches your tracker. Letter case does not matter, but spelling and spaces do. `"To Do"` and `"Todo"` are different states.
+| Reason | What to do |
+|---|---|
+| "3 of 3 agent slots taken, 2 issues ahead" | Wait for a session to end, or raise `agent.max_concurrent_agents`. |
+| "2 of 2 In Progress slots taken, no issues ahead" | Wait, or raise `agent.max_concurrent_agents_by_state`. Other states are not affected. |
+| "No free SSH host" | Wait, raise `worker.max_concurrent_agents_per_host`, or add an [SSH host](/guides/scale-agents-with-ssh/). |
+| "Blocked by PROJ-12 (In Review)", or another reason about blockers | See [blockers](#blockers). |
+| "Daily spend ceiling reached", "Weekly ...", "Monthly ..." | See [spend ceiling](#spend-ceiling). |
+| "Usage limit reached for claude-code" | See [usage limit of a provider](#usage-limit-of-a-provider). |
+| "Waiting to read the comments since the park" | See [comments after a park](#comments-after-a-park). |
 
-2. **An open issue carries no state label (GitHub, Gitea, GitLab).** Sortie dispatches an open issue only when it carries a label from `tracker.active_states`. It logs `skipped open issues without a state label` at INFO with the number it left alone, and logs again only when that number changes. A label from `active_states` that the tracker does not have draws the warning `configured active label missing from tracker labels` at the first poll. On Gitea, a separate warning, `organization labels not readable, checking configured labels against repository labels only`, appears when the token lacks `read:organization`, and granting that scope lets Sortie see organization labels. An open issue that also carries a `terminal_states` label reads as terminal, because terminal labels outrank active ones.
+A raised limit applies without a restart. A retry that is about to start [keeps a slot](/reference/state-machine/#slots-kept-for-retries), so `running` in the log can be below the limit. If the wrong issues wait, [change which start first](/guides/choose-which-issues-start-first/).
 
-3. **Use dry-run** to see what Sortie would dispatch:
+#### Blockers
 
-    ```bash
-    sortie --dry-run ./WORKFLOW.md
-    ```
+In brackets is the `skip_reason` of a [dry run](#the-issue-is-not-a-candidate).
 
-    Each candidate line in the log has a `would_dispatch` field, and a skipped one also has `skip_reason`.
+- **"Blocked by PROJ-12 (In Review)"** (`blocked_by`): move the blocker to a state in `tracker.terminal_states`. A blocker without a known state counts as open.
+- **"Blockers not read on this poll"** (`blockers_not_read`) or **"Blockers of an issue ahead not read yet"** (`earlier_issue_unread`): wait. On GitHub and Gitea, Sortie reads the blockers of at most 4 issues per poll, so a long queue takes [several polls](/reference/state-machine/#blocker-resolution).
+- **"Blockers not read: a tracker request failed"** (`blockers_unresolved`): a later poll tries again. If it stays, check the tracker connection.
+- **"Blocker list incomplete"** (`blockers_incomplete`): the hold ends when the tracker returns the whole list and no blocker is open.
 
-4. **Concurrency cap reached.** If `running` equals `agent.max_concurrent_agents`, new issues wait, and **Not dispatched** shows them as, for example, "3 of 3 agent slots taken, 2 issues ahead". A limit from `agent.max_concurrent_agents_by_state` reads "2 of 2 In Progress slots taken, no issues ahead" and holds only issues in that state. `running` can be lower than the cap while a retry that is about to fire [keeps a slot](/reference/state-machine/#slots-kept-for-retries). With [SSH hosts](/guides/scale-agents-with-ssh/) configured, "No free SSH host" means every host runs as many sessions as `max_concurrent_agents_per_host` allows. Increase the cap or wait for a running agent to finish. If the wrong issues are waiting, [change which start first](/guides/choose-which-issues-start-first/).
+To watch these holds over time, use [`sortie_candidate_holds_total`](/reference/prometheus-metrics/#counters).
 
-5. **Query filter too narrow.** A typo in `tracker.query_filter` returns zero results, and the log does not show the query Sortie sends. After you change the filter, run `sortie --dry-run ./WORKFLOW.md` and read `candidates_fetched`.
+#### Spend ceiling
 
-6. **A blocker hasn't cleared, or its list couldn't be read.** **Not dispatched** reads "Blocked by PROJ-12 (In Review)" while a blocker is open, and "Blockers not read: a tracker request failed", "Blockers not read on this poll", "Blockers of an issue ahead not read yet", or "Blocker list incomplete" when Sortie could not check them. Dry-run output carries the same cause as a `skip_reason`: `blocked_by` means a listed blocker hasn't reached a terminal state yet. `blockers_unresolved` and `blockers_not_read` mean Sortie didn't get the blocker list this poll (a failed read, no read left, or an issue already read in the current [round](/reference/state-machine/#blocker-resolution)) and will retry on a later poll. An issue with `earlier_issue_unread` waits for one ahead of it to be read. This applies to GitHub and Gitea, which read dependencies separately from the candidate list. See [candidate eligibility](/reference/state-machine/#candidate-eligibility) for the full gate, and `sortie_candidate_holds_total` on the [Prometheus metrics reference](/reference/prometheus-metrics/#counters) to watch this over time instead of one poll at a time.
+The estimated cost of the UTC day, week (from Monday 00:00), or month reached `agent.max_daily_cost_usd`, `agent.max_weekly_cost_usd`, or `agent.max_monthly_cost_usd`. Sortie starts no session for any issue. Running sessions finish, and retries wait and keep their attempt numbers.
 
-7. **A per-issue budget ceiling was reached.** An issue held by `agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd` stays in its active tracker state and is skipped on every poll. Check `GET /api/v1/{identifier}` for `status: "budget_exhausted"`, the budget item under **Needs attention** on the dashboard's [Overview](/reference/dashboard/#attention-items), or grep your logs for `blocking re-dispatch`. Sortie also posts one comment on the issue naming the ceiling that stopped it, and that comment counts the issue's sessions a ceiling stopped in flight, if any. The ceiling also [holds fixes on its pull request](/reference/reactions/#held-fix-reactions). See [how to control agent costs](/guides/control-costs/).
+Wait for the reset shown in the reason, or [raise or remove the ceiling](/guides/control-costs/#cap-what-the-whole-instance-spends). If more than one is reached, each has to clear: `spend_ceiling` in the state response has `holds_dispatch` and `resets_at` for each. The log has `spend ceiling reached`.
 
-8. **A retry keeps being rescheduled with `retry agent settings refused`.** The retry queue shows that text as the issue's error. The settings the retry would run with, a [dispatch rule's](/guides/configure-dispatch-rules/) block laid over the agent kind's block, fail a check that is an error, usually after an edit to `WORKFLOW.md`. Run `sortie validate` to see the same check, then fix the settings and the next retry starts. The `check` and `diagnostic` fields of the log record name the failure; see [dispatch and agent settings](/guides/monitor-with-logs/#dispatch-and-agent-settings).
+#### Usage limit of a provider
 
-9. **The issue is parked.** A parked issue stays in its active tracker state and is skipped on every poll until a person releases it. Check the `parked` list of `GET /api/v1/state`, or `GET /api/v1/{identifier}` for `status: "parked"`; the entry names the reason and the parking label. For `turn_token_limit`, see [an issue is parked at a model token limit](#an-issue-is-parked-at-a-model-token-limit). See [release a parked issue](/guides/configure-retry-behavior/#park-issues-stuck-in-a-loop-of-empty-runs) for how a park lifts. Until then, [no fix starts on its pull request](/guides/setup-pr-reactions/#a-check-is-red-or-a-comment-is-open-and-no-fix-starts).
+The provider refused a session and reported when the limit resets. Sortie holds the issues for that agent kind, or for one model of it if the reason names a model. Wait for the reset, or send the issues to another kind with a [dispatch rule](/guides/configure-dispatch-rules/). No setting lifts the hold. The refused issue itself waits in **Active** for its retry.
 
-10. **The running configuration is not the file you edited.** A reload that fails validation keeps the previous configuration in force. Sortie logs the failure and reports it in the `health` block of the state endpoint: `curl -s -H @- localhost:7678/api/v1/state <<<"$AUTH" | jq '.error // .health.workflow'` prints the error, the time of the last successful load, and how many loads have failed since. A `status` of `fail` means the process still runs the older file; `/readyz` keeps passing in that case. Run `sortie validate` on the file, fix the error it reports, and the next reload clears the failure. To see what the process applies instead, run `curl -s -H @- localhost:7678/api/v1/state <<<"$AUTH" | jq '.error // (.config.tracker.active_states, [.config.dispatch.rules[].name])'`. See the [HTTP API reference](/reference/http-api/#get-apiv1state-system-state) for every `health` and `config` member.
+`claude-code`, `codex`, and the `agent-client-protocol` runtimes whose refusal Sortie [recognizes](/reference/adapter-agent-client-protocol/#usage-limits), such as Copilot CLI, can cause this hold. Other refusals, and those without a reset time, take the ordinary retry delay. See [wait for a provider usage limit](/guides/configure-retry-behavior/#wait-for-a-provider-usage-limit).
 
-11. **The instance spend ceiling was reached.** With `agent.max_daily_cost_usd`, `agent.max_weekly_cost_usd`, or `agent.max_monthly_cost_usd` set, Sortie starts no agent session for any issue once the estimated cost of the UTC day, the UTC week (which starts on Monday at 00:00 UTC), or the UTC month reaches that window's ceiling, and scheduled retries wait with their attempt numbers kept. Every eligible issue shows under **Not dispatched** with the reason "Daily spend ceiling reached", "Weekly spend ceiling reached", or "Monthly spend ceiling reached" and the time left until the window resets. Check the item of the same name under **Needs attention** on the dashboard, `curl -s -H @- localhost:7678/api/v1/state <<<"$AUTH" | jq '.error // .spend_ceiling'` for `holds_dispatch` and `resets_at`, or grep your logs for `spend ceiling reached`. Dispatch stays held until every window that has reached its ceiling clears, either because the window resets or because you raise or remove its ceiling. See [how to control agent costs](/guides/control-costs/#cap-what-the-whole-instance-spends).
+#### Comments after a park
 
-12. **An agent provider's usage limit is reached.** Only `claude-code`, `codex` and `agent-client-protocol` produce this hold, the last for a runtime whose refusal it [recognizes](/reference/adapter-agent-client-protocol/#usage-limits), such as Copilot CLI; any other refused session takes the ordinary retry backoff and no issue is held. When the provider refuses a session and reports when the limit resets, **Not dispatched** shows every issue routed to that kind with the reason "Usage limit reached for" the kind and the time left until the reset. A limit on one configured model reads "Usage limit reached for" that model "on" the kind, and issues routed to other agents or models keep dispatching. To confirm, list the entries with `usage_limit` as the reason:
+After you release a parked issue, Sortie reads its comments before the next run, even with `comment_feed` off. That read failed (`park_comments_unread` in the API), and each poll tries again. If the reason stays, check the log:
 
-    ```bash
-    curl -s -H @- localhost:7678/api/v1/state <<<"$AUTH" | jq '.error // (.held[] | select(.hold.reason == "usage_limit") | {issue_identifier, agent_kind: .hold.agent_kind, resets_at: .hold.resets_at})'
-    ```
+- `park release comment read failed, holding issue`: check the tracker connection and [the token](#tracker-returns-401-or-403).
+- `park release posted-comment record read failed, holding issue`: Sortie could not read its own database; see `error`.
 
-    The issue whose session the provider refused is not in that list; it waits in the retry queue. Nothing in `WORKFLOW.md` lifts the hold. Wait for `resets_at`, or route the issues to another agent kind with a [dispatch rule](/guides/configure-dispatch-rules/). How the wait works is in [wait for a provider usage limit](/guides/configure-retry-behavior/#wait-for-a-provider-usage-limit); the fields are in the [hold object](/reference/http-api/#hold-object).
+### The issue is parked
 
-13. **Sortie could not read the comments since a park.** After a person releases a parked issue, Sortie reads the issue's comments before it starts the next run, whether or not `comment_feed` is enabled. When that read fails, **Not dispatched** reads "Waiting to read the comments since the park", `hold.reason` is `park_comments_unread`, and the log carries `park release comment read failed, holding issue`. A failed read of the record of the comments Sortie itself posted holds the issue the same way and logs `park release posted-comment record read failed, holding issue`. The issue is no longer parked. The next poll reads again and dispatches the issue once the read succeeds. With the feed on, the run's first turn reuses that read instead of making its own, and the comments it receives are the ones the agent has not seen yet. A read that keeps failing points at the tracker connection; see [Tracker returns 401 or 403](#tracker-returns-401-or-403).
+Sortie skips a parked issue, although its state is active, until it is released. Its item under **Needs attention**, or the `parked` list of `GET /api/v1/state`, gives the reason and the parking label. [No fix starts on its pull request](/guides/setup-pr-reactions/#a-check-is-red-or-a-comment-is-open-and-no-fix-starts) either.
+
+Fix the cause, then [release the issue](/guides/configure-retry-behavior/#park-issues-stuck-in-a-loop-of-empty-runs). See [a run that needs a person](#a-run-stops-because-it-needs-a-person) and [a model token limit](#an-issue-is-parked-at-a-model-token-limit).
+
+### The issue used up its budget
+
+**Session budget reached**, **Token budget reached**, or **Money budget reached** means that the issue reached `agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd`. Sortie skips it, although its state is active, and [holds fixes on its pull request](/reference/reactions/#held-fix-reactions).
+
+[Raise or remove the ceiling](/guides/control-costs/). The issue is free on the next poll, without a restart.
+
+`GET /api/v1/{identifier}` shows `status: "budget_exhausted"`, and the log has `blocking re-dispatch` if the ceiling stopped a retry. Sortie also comments on the issue with the ceiling and the number of sessions it stopped in flight, unless your `tracker_comment` notifications entry leaves out [`budget.held`](/guides/route-notifications/).
+
+### A retry is refused for its settings
+
+The log repeats `retry agent settings refused`, usually after an edit to `WORKFLOW.md`. The settings of the agent kind, with those of the [dispatch rule](/guides/configure-dispatch-rules/) on top, fail a check. The [`check` and `diagnostic` fields](/guides/monitor-with-logs/#dispatch-and-agent-settings) name it, and the API shows the message as the retry's `error`.
+
+Run `sortie validate ./WORKFLOW.md`, which makes the same check, and fix the setting. The next retry starts.
+
+### The issue is not a candidate
+
+Ask what Sortie gets from the tracker:
+
+```bash
+sortie --dry-run ./WORKFLOW.md
+```
+
+Each issue has a log line with `would_dispatch`, and the last line counts them in `candidates_fetched`. If the log has `failed to fetch candidate issues` instead, read its `error`. It can be wrong filter syntax on Jira or [a refused token](#tracker-returns-401-or-403).
+
+**No line for the issue.** The tracker did not return it. Check:
+
+1. **The state.** `tracker.active_states` has to match the tracker. Letter case does not matter, but spelling and spaces do: `"To Do"` and `"Todo"` are different states.
+2. **The label, on GitHub, Gitea, and GitLab.** An open issue needs a label from `tracker.active_states`, and none from `tracker.terminal_states`, which wins. These log lines help:
+    - `skipped open issues without a state label` has their number, and repeats when it changes.
+    - `configured active label missing from tracker labels` names a label to create.
+    - `organization labels not readable, checking configured labels against repository labels only` (Gitea): give the token `read:organization`.
+3. **The filter.** A typo in `tracker.query_filter` can match nothing, and the log does not show the query. Change it and repeat the dry run. Then restart Sortie, because the running one keeps the old filter.
+
+**`would_dispatch=false`.** Read `skip_reason`. It names a hold by [blockers](#blockers), or is `ssh_hosts_at_capacity` when no SSH host is free. Without one, check `global_slots_available` and `state_slots_available` for `0`.
+
+**`would_dispatch=true`, but the issue does not start.** If you changed a tracker setting, [restart Sortie](#sortie-still-uses-old-settings). Otherwise look at **Overview**: a dry run does not know the sessions, parks, budgets, spend ceilings, and usage limits of the running Sortie.
+
+For all conditions, see [candidate eligibility](/reference/state-machine/#candidate-eligibility).
+
+### Sortie still uses old settings
+
+Restart Sortie after a change to `tracker.kind`, `tracker.endpoint`, `tracker.api_key`, `tracker.project`, `tracker.query_filter`, `tracker.api_version`, or `tracker.issue_types`. It reads them at startup, and a reload reports no error. [Dynamic reload](/reference/workflow-config/#dynamic-reload-1) says when each other setting applies.
+
+To see the active states and dispatch rules in use:
+
+```bash
+curl -s -H @- localhost:7678/api/v1/state <<<"$AUTH" | jq '.error // (.config.tracker.active_states, [.config.dispatch.rules[].name])'
+```
+
+If they are old, [WORKFLOW.md fails to load](#workflowmd-fails-to-load). The [HTTP API reference](/reference/http-api/#get-apiv1state-system-state) lists the other members of `config` and `health`.
 
 ## Sortie won't start at all
 

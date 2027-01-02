@@ -140,7 +140,7 @@ The `members` default needs the tracker token to answer whether a commenter has 
 - [GitLab](/reference/adapter-gitlab/)
 - [Gitea](/reference/adapter-gitea/)
 
-When the token cannot ask the question, Sortie logs one error per process, `comment author access lookup refused`, with the tracker kind and a hint. From then on the comments that need a lookup are not delivered, and nothing else fails. The comments reach the agent once you give the token the access (from the next run), list the author in `include_authors`, or set `authors: all`.
+When the token cannot ask the question, Sortie logs one error per process, `comment author access lookup refused`, with the tracker kind and a hint. From then on the comments that need a lookup are not delivered, and nothing else fails. The comments reach the agent once you give the same token the access (from the next run), replace the token and restart Sortie, list the author in `include_authors`, or set `authors: all`.
 
 Search the Sortie logs for that message to see whether you are in this case.
 
