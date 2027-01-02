@@ -341,7 +341,7 @@ A running instance connects to these places:
 
 None of this describes your coding agent. Claude Code, Codex, and the others are separate programs that contact their model provider themselves and decide what they report home and to whom. Sortie [does not turn that reporting on or off](/guides/run-in-restricted-networks/#prepare-the-agent-host-and-workspace-hooks), and its token accounting does not depend on it. Consult the documentation of the agent you run.
 
-If a later release sends anything of its own, rules fixed in [ADR-0019](https://github.com/sortie-ai/sortie/blob/main/docs/decisions/0019-keep-usage-data-on-the-host.md) apply. Collection is opt-in, and no consent prompt may block an unattended daemon or CI job. Either `DO_NOT_TRACK=1` or a `SORTIE_` variable turns it off, even when the workflow file is missing or invalid. Sortie reads neither today, because there is nothing to turn off. To compare instances, you [pull their metrics](/guides/aggregate-metrics-across-instances/) from outside.
+If a later release sends anything of its own, these rules apply. Collection is opt-in, and no consent prompt may block an unattended daemon or CI job. Either `DO_NOT_TRACK=1` or a `SORTIE_` variable turns it off, even when the workflow file is missing or invalid. Sortie reads neither today, because there is nothing to turn off. To compare instances, you [pull their metrics](/guides/aggregate-metrics-across-instances/) from outside.
 
 ## What reaches a tracker comment
 
@@ -419,4 +419,3 @@ Bounded failure also limits blast radius from bugs. An agent caught in an infini
 - [Codex adapter reference](/reference/adapter-codex/) for agent-specific approval and sandbox settings
 - [Error reference](/reference/errors/) for non-retryable error classification
 - [How to aggregate metrics across instances](/guides/aggregate-metrics-across-instances/) for pulling figures from multiple Sortie processes without any outbound feature
-- [Keep usage data on the host](https://github.com/sortie-ai/sortie/blob/main/docs/decisions/0019-keep-usage-data-on-the-host.md) decision record for the full reasoning behind the outbound-data posture

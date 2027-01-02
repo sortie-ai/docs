@@ -233,4 +233,4 @@ Both channels exist because the design optimizes for resilience over simplicity.
 - [Orchestration](/concepts/orchestration/) for retry strategies and reconciliation
 - [Security model](/concepts/security/) for trust boundaries and prompt injection
 - [Architecture overview](/concepts/architecture/) for the adapter-agnostic design principle
-- [ADR-0009: MCP stdio sidecar](https://github.com/sortie-ai/sortie/blob/main/docs/decisions/0009-mcp-stdio-sidecar-for-tool-execution.md) for the execution channel design decision
+- [Agent tools](/concepts/agent-tools/) for how tools reach an agent and when each one is available

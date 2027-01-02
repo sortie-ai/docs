@@ -153,7 +153,7 @@ Refused sign-ins, refused requests, what somebody looked at, edits to the workfl
 
 ## SQLite as the right tool for this job
 
-Sortie is one binary that you copy and run, and a database server beside it would contradict that. SQLite is a library inside the binary. The reasons are in the [SQLite persistence decision record](https://github.com/sortie-ai/sortie/blob/main/docs/decisions/0002-use-sqlite-for-persistence.md).
+Sortie is one binary that you copy and run, and a database server beside it would contradict that. SQLite is a library inside the binary.
 
 **Zero ops.** There is no connection string, no database password, and no network port. The data is in one main file, `.sortie.db` beside your workflow file unless you set [`db_path`](/reference/workflow-config/#db_path), with companion files whose names start the same way. SQLite's write-ahead log lets another process, such as `sortie stats`, read while Sortie writes. Each committed change is flushed to disk, so a power loss does not bring back a token you revoked.
 

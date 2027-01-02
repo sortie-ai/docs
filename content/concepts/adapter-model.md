@@ -99,7 +99,7 @@ The consequence is that reading the orchestrator's source code tells you nothing
 
 ## Why not plugins
 
-Go has a plugin system: `plugin.Open` loads shared objects at runtime. It was considered and rejected in ADR-0003. The reasons come down to the deployment model and the expected scale.
+Go has a plugin system: `plugin.Open` loads shared objects at runtime. It was considered and rejected. The reasons come down to the deployment model and the expected scale.
 
 **ABI fragility.** A Go plugin and its host binary must be built with the exact same Go toolchain version. A mismatch, even a patch-level difference, crashes at load time. In practice, this means every plugin release must be coordinated with the host release, eliminating most of the flexibility that plugins are supposed to provide.
 
@@ -151,4 +151,3 @@ The design bet underlying all of this: the agent and tracker landscape will keep
 - [Kiro CLI on the Agent Client Protocol](/reference/agent-client-protocol-kiro/) for running Kiro CLI through the generic kind
 - [Agent Client Protocol adapter reference](/reference/adapter-agent-client-protocol/) for the generic, runtime-neutral kind
 - [Workflow file reference](/reference/workflow-config/) for `tracker.kind` and `agent.kind` configuration
-- [ADR-0003: Adapter-Based Integration](https://github.com/sortie-ai/sortie/blob/main/docs/decisions/0003-adapter-based-integration.md) for the full decision rationale
