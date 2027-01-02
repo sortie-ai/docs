@@ -40,7 +40,7 @@ The token is now in `sortie-token`, which only your account can read. If Sortie 
 Sortie shows a token once. If you lose it, revoke it and create another one.
 {{< /callout >}}
 
-Change the three members of the request to suit the script:
+Change the members of the request to suit the script:
 
 | Member | What to set |
 |---|---|
@@ -82,10 +82,10 @@ curl --fail-with-body -sS -b "$JAR" "$SORTIE/api/v1/auth/tokens" | jq -c '.token
 ```
 
 ```json
-{"id":"<token ID>","name":"report","role":"viewer","expires_at":"2027-06-30T00:00:00Z","last_used_at":"2027-01-01T21:32:17.307207Z","revoked_at":null}
+{"id":"<token ID>","name":"report","role":"viewer","created_at":"2027-01-01T21:30:05.482913Z","expires_at":"2027-06-30T00:00:00Z","last_used_at":"2027-01-01T21:32:17.307207Z","revoked_at":null,"declared":false}
 ```
 
-`last_used_at` shows whether a script still uses a token. To revoke one, put its `id`, not the token, in the path:
+`created_at` shows how old a token is, and `last_used_at` whether a script still uses it. To revoke one, put its `id`, not the token, in the path:
 
 ```bash
 curl --fail-with-body -sS -X POST -b "$JAR" -H "Origin: $SORTIE" "$SORTIE/api/v1/auth/tokens/TOKEN-ID/revoke"

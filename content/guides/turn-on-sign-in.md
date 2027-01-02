@@ -26,7 +26,7 @@ A start can log new warnings.
 The dashboard can also show the [exposure banner](/reference/dashboard/#exposure-banner), "Anyone who can reach this address can use Sortie without signing in." It goes away when sign-in is on.
 
 {{< callout type="warning" >}}
-Do not add `server.allowed_hosts` just to silence the host name warning. Once the key is set, Sortie answers `403` to a caller without a password or token under any name that is not listed.
+Do not add `server.allowed_hosts` to silence the host name warning. Once the key is set, Sortie answers `403` to a caller without a password or token under any name that is not listed.
 {{< /callout >}}
 
 ## Upgrade and turn sign-in on
@@ -129,8 +129,8 @@ sortie admin token list prometheus
 ```
 
 ```text
-ID          NAME    ROLE CAP  STATE   EXPIRES  LAST USED
-<token ID>  scrape  none      active  never    2026-12-31T01:32:00Z
+ID          NAME    ROLE CAP  STATE   EXPIRES  LAST USED             CREATED
+<token ID>  scrape  none      active  never    2026-12-31T01:32:00Z  2026-12-31T01:20:11Z
 ```
 
 `never` under `LAST USED` means that Sortie has not accepted the token from any client yet. The client may not send it, or may send it over plain HTTP. [Check that the program uses it](/guides/create-api-tokens/#check-that-the-program-uses-it) lists the causes. Fix this before you create the administrator, or the client fails when sign-in turns on. A scraper that `server.metrics_anonymous` serves needs no token and stays at `never`.

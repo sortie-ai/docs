@@ -62,7 +62,7 @@ Sortie does not show it again.
 
 The file holds the token alone, and only your account can read it. The notes go to standard error.
 
-Two flags limit the token:
+These flags limit the token:
 
 - `--role viewer` caps what this token may do, even if the account has a higher role. A cap above the account's role adds nothing.
 - `--expires-at 2027-06-30T00:00:00Z` sets when it stops working. The time has to be in the future and in this form. From that moment the program gets `401`, so plan the replacement before it.
@@ -183,6 +183,8 @@ For the events and their fields, see the [HTTP API reference](/reference/http-ap
 
 Both tokens work until you revoke the old one, so the program has access all the time.
 
+To find tokens that are due, run `sortie admin token list NAME` for each service account and compare the `CREATED` time of every `active` token with the age you allow.
+
 {{% steps %}}
 
 ### Issue a second token
@@ -212,9 +214,9 @@ sortie admin token list dashboard-sync
 ```
 
 ```text
-ID         NAME       ROLE CAP  STATE   EXPIRES  LAST USED
-OLD-ID     main       none      active  never    2026-12-31T01:57:24Z
-NEW-ID     main-2027  none      active  never    2026-12-31T02:04:26Z
+ID      NAME       ROLE CAP  STATE   EXPIRES  LAST USED             CREATED
+OLD-ID  main       none      active  never    2026-12-31T01:57:24Z  2026-12-30T09:15:42Z
+NEW-ID  main-2027  none      active  never    2026-12-31T02:04:26Z  2026-12-31T02:00:08Z
 ```
 
 Wait until the new token shows a time and the time of the old one stops moving. Sortie updates `LAST USED` at most once a minute, so watch for longer than two minutes, and longer than the pause between two calls of the program. If the old time still moves, some copy of the program has the old token.
@@ -263,7 +265,7 @@ This applies when the account or user behind the token has the role `admin` and 
 1. Let only addresses you trust reach Sortie, at the firewall or the proxy, until you finish. An administrator's session that the holder still has can recreate what you remove.
 2. Run `sortie admin user list` and `sortie admin service-account list`. [Disable every user](/guides/manage-users/#disable-a-user) and [every service account](#retire-a-program) that you don't recognize.
 3. Check the role of every account that remains, and restore any that you didn't set, with `sortie admin user set-role` or `sortie admin service-account set-role`.
-4. Run `sortie admin token list NAME` for each service account, and revoke every token that you can't account for. Names can repeat, so a familiar name proves nothing.
+4. Run `sortie admin token list NAME` for each service account, and revoke every token that you can't account for. Names can repeat, so a familiar name proves nothing. Look hardest at tokens whose `CREATED` time is later than that of the leaked token, because its holder can have issued them.
 5. Run `sortie admin user reset NAME` for every enabled user, also one whose password still works, and send each their link. The new link replaces an unused one that the holder kept. It ends no session or personal token until the user opens it and sets a password.
 6. Wait until every user has done that, because the server doesn't show whom the holder signed in as. Disable a user who can't. Then lift the restriction from step 1 and issue new tokens.
 

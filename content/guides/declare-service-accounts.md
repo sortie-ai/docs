@@ -176,6 +176,8 @@ The number protects you from older copies. Sortie ignores a declaration whose re
 
 Replacing a value in place cuts the old token off at the next start. To give clients time to move, declare both tokens for a while, with one restart to add the new one and another to remove the old one.
 
+To find a value that is due, read the `CREATED` column of `sortie admin token list ci`. For a value that the block added, it shows the start that first applied it, which can be long after you generated it. A token issued by hand keeps its issue time when you declare it. The time starts over in a new, empty database and in a restored copy that doesn't hold the value yet. If your rotation policy counts from the day of generation, record that day with the secret.
+
 {{% steps %}}
 
 ### Add the second token

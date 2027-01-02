@@ -224,7 +224,13 @@ Each browser has a session of its own, and there is no limit on their number. Se
 
 **Use.** A link works once. Opening it does not use it up, and neither does a refused password or name. A link that was used, was replaced, or has expired gets `401` with the code `link_not_valid`. The same holds for the links of a disabled user. An invite or reset link works while sign-in is off too.
 
-**Issuing.** A new link leaves the user's password, sessions, and personal tokens as they are. On a new database without an administrator, each start that serves the HTTP port makes a setup link. On an upgraded database, a start makes none, and [`sortie admin setup-link`](/reference/cli/#admin) issues it. On a new database, the command is refused unless Sortie serves an HTTP port or `SORTIE_SETUP_TOKEN` holds an unused value. The command reaches a running Sortie on Linux and macOS alone. Once an administrator exists, no setup link can be issued. An administrator that an [`access` block](/reference/workflow-config/#access) declares counts, so people then join through [invite links](/guides/manage-users/).
+**Issuing.** A new link leaves the user's password, sessions, and personal tokens as they are. Where a setup link comes from depends on the database:
+
+- On a new database without an administrator, each start that serves the HTTP port makes a setup link.
+- On an upgraded database, a start makes none, and [`sortie admin setup-link`](/reference/cli/#admin) issues it.
+- On a new database, the command is refused unless Sortie serves an HTTP port or `SORTIE_SETUP_TOKEN` holds an unused value.
+
+The command reaches a running Sortie on Linux and macOS alone. Once an administrator exists, no setup link can be issued. An administrator that an [`access` block](/reference/workflow-config/#access) declares counts, so people then join through [invite links](/guides/manage-users/).
 
 **Chosen setup token.** [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables) replaces the random token of a setup link. A start on a new database reads it, and so does `sortie admin setup-link` on any database without an administrator. The value has 32 to 256 characters from `A-Z`, `a-z`, `0-9`, and `-._+/=`. On a new database, a restart with the same value keeps the same link until it is used. A value that was used before is replaced by a random token.
 
@@ -292,6 +298,7 @@ A client sends the token in the header `Authorization: Bearer <token>`. Letter c
 | Property | Rule |
 |---|---|
 | Role | Without a role of its own, the token has the current role of its owner. With one, it has the lower of the two, also after the owner's role changes. |
+| Creation time | When Sortie stored the token. For a value that an [`access` block](/reference/workflow-config/#access) brought in, that is the start that first applied it. A block that takes over or changes a stored token keeps the time. A new value is a new token with a time of its own. |
 | Expiry | None, unless it is set when the token is issued. A [declared token](/reference/workflow-config/#access) has none. The value is an RFC 3339 time in the future, such as `2027-06-30T00:00:00Z`. |
 | Changes | `sortie admin` and the API cannot change the name, role, or expiry of an issued token. An [`access` block](/reference/workflow-config/#access) that carries its value does. |
 | Last use | Recorded at most once a minute. |
@@ -302,7 +309,7 @@ Using a link that replaces an existing password revokes every personal token of 
 
 ### What Sortie stores
 
-Sortie shows a token once, when it issues it. The database holds the SHA-256 hash of the token, its ID, name, own role, expiry, last use, and the time it was revoked. An expired or revoked token stays in the list of its owner.
+Sortie shows a token once, when it issues it. The database holds the SHA-256 hash of the token, its ID, name, own role, creation time, expiry, last use, and the time it was revoked. An expired or revoked token stays in the list of its owner.
 
 In its own log, Sortie replaces text that starts with `sortie_sa_` or `sortie_pat_` with `[redacted]`. The log of a proxy or a client is not covered.
 

@@ -88,17 +88,35 @@ A restart resets the try counts, except those stored with a [standing escalation
 
 ### Retry budgets
 
-The attempt counter is tracked per issue and per kind. It is cleared when the issue reaches a terminal tracker state, and it is held in memory, so a restart clears it. Sortie stores two counters and restores them at startup, that of a kind with a standing escalation and the `ci_failure` counter of an issue under a [handoff hold](#handoff-hold). A person returning the issue to work ends that escalation and clears the counter; see [how a standing escalation ends](#how-a-standing-escalation-ends). Dropping an entry at the end of its watch window also clears it, except for a spent `review_comments` or `bot_review` budget (see below). Dropping a watch that was [held too long](#held-fix-reactions) does the same. `auto_merge` clears it too when it finds its pull request already merged (see [`reactions.auto_merge`](#reactionsauto_merge)). `ci_failure` also clears it, while the entry keeps watching, when CI returns to `passing`.
+The attempt counter is tracked per issue and per kind. It is held in memory, so a restart clears it. Sortie stores two counters and restores them at startup, that of a kind with a standing escalation and the `ci_failure` counter of an issue under a [handoff hold](#handoff-hold).
+
+The counter is also cleared in these cases:
+
+- The issue reaches a terminal tracker state.
+- A person returns the issue to work, which ends a standing escalation; see [how a standing escalation ends](#how-a-standing-escalation-ends).
+- The entry is dropped at the end of its watch window, or after it was [held too long](#held-fix-reactions). A spent `review_comments` or `bot_review` budget survives both (see below).
+- `auto_merge` finds its pull request already merged (see [`reactions.auto_merge`](#reactionsauto_merge)).
+- CI returns to `passing`, for `ci_failure`, whose entry keeps watching.
 
 The budget field differs by kind: `ci_failure` and `auto_merge` use `max_retries` (default `2`), `review_comments` uses `max_continuation_turns` (default `3`) as its hard cap, and `bot_review` uses `max_continuation_turns` (default `5`) as its hard cap. `merge_conflicts` uses `max_retries` (default `1`), the lowest of the kinds, and its counter is episodic, resetting when the conflict clears.
 
 A budget of `0` escalates `ci_failure` and `merge_conflicts` on the first actionable signal with no fix attempt. `auto_merge` is the exception: its escalation check requires `max_retries` greater than zero, so a budget of `0` turns count-based escalation off entirely instead of making it immediate.
 
-Polling is bounded, for every kind, by `watch_window_ms`, a shared and configurable field: once it elapses, the orchestrator drops the entry and logs a warning instead of escalating, so the reaction goes silent with no tracker-visible signal. The window never drops an entry that holds a [standing escalation](#standing-escalations), and never drops a `review_comments` entry whose pull request is [waiting on a required approval](#waiting-on-a-required-approval). `review_comments`, `bot_review`, `merge_conflicts`, and `auto_merge` default to thirty minutes. For `auto_merge` the window is measured from the entry's creation. For the other three it is measured from the entry's latest watch restart, or from its creation when it has had none. A wait for the issue's retry slot restarts the watch from the time of that wait, and so does the [return of a watch](#fix-runs-and-the-watch) after a dropped fix. A [hold](#held-fix-reactions) restarts it from the next check the hold schedules.
+`ci_failure`, `review_comments`, `bot_review`, `merge_conflicts`, and `auto_merge` bound their polling with `watch_window_ms`, a shared and configurable field. Once it elapses, the orchestrator drops the entry and logs a warning instead of escalating, so the reaction goes silent with no tracker-visible signal. [`merge_completion`](#reactionsmerge_completion) and the label commands carry no expiry.
 
-The window does not apply to `ci_failure` while its issue is under a [handoff hold](#handoff-hold), which `hold_timeout_ms` bounds instead.
+The window never drops these entries:
 
-`ci_failure` defaults instead to twenty-four hours, measured from the last recorded head change, or from the entry's creation while it has recorded none. It is measured from the return of the watch after a dropped fix, or from the next check a hold scheduled, when that is later. A wait for the retry slot does not restart it. Every kind's value must be non-negative and must not exceed `9223372036854` (about 292 years); `0` removes the bound entirely, and where the bound does apply, the entry drops with the same silent warning and no escalation. A pending reaction's `watch_ends_at` in the [HTTP API](/reference/http-api/#field-notes) reports when its window ends.
+- An entry that holds a [standing escalation](#standing-escalations).
+- A `review_comments` entry whose pull request is [waiting on a required approval](#waiting-on-a-required-approval).
+- Any entry of an issue under a [handoff hold](#handoff-hold), which `hold_timeout_ms` bounds instead. Each check during the hold restarts the window.
+
+| Kind | Default window | Measured from | What else restarts it |
+| ---- | -------------- | ------------- | --------------------- |
+| `ci_failure` | Twenty-four hours | The last recorded head change, or the entry's creation while it has recorded none. | The return of the watch after a dropped fix, or the next check a [hold](#held-fix-reactions) scheduled, counts instead when it is later. A wait for the retry slot does not restart it. |
+| `review_comments`, `bot_review`, `merge_conflicts` | Thirty minutes | The entry's latest watch restart, or its creation when it has had none. | A wait for the issue's retry slot, from the time of that wait. The [return of a watch](#fix-runs-and-the-watch) after a dropped fix. A [hold](#held-fix-reactions), from the next check it schedules. |
+| `auto_merge` | Thirty minutes | The entry's latest watch restart, or its creation when it has had none. | With `tracker.handoff_state` set, a check that finds an active run of the issue that can push. A label review run does not count. |
+
+The value must be non-negative and must not exceed `9223372036854` (about 292 years); `0` removes the bound. A pending reaction's `watch_ends_at` in the [HTTP API](/reference/http-api/#field-notes) reports when its window ends.
 
 An authentication-class or payload-class merge error still escalates `auto_merge` immediately regardless of the budget. To get near-immediate escalation on a failed merge, set `auto_merge.max_retries: 1`, the lowest budget its count-based check honors, which escalates after the first failed attempt.
 
@@ -119,7 +137,7 @@ A value that fails these bounds is not caught the same way for every kind. `reac
 
 Its pending entry carries no time-to-live at all. It is bounded instead by the issue leaving the configured handoff state, because a merge waits on human review for an unbounded time, and by a fixed 30-minute grace period that starts only once the forge reports the pull request merged without a merge commit identifier. `max_retries` does not bound that grace period.
 
-A pending entry also keeps its issue's workspace from being swept, but only when the entry's kind carries an expiry. The five kinds that carry an expiry pin the workspace: `ci`, `review`, `bot-review`, `merge`, and `merge-conflict`. The kinds that carry no expiry do not pin: `label-review`, `label-fix`, and `merge-completion`.
+A pending entry also keeps its issue's workspace from being swept, but only when the entry's kind carries an expiry. The kinds that carry an expiry pin the workspace: `ci`, `review`, `bot-review`, `merge`, and `merge-conflict`. The kinds that carry no expiry do not pin: `label-review`, `label-fix`, and `merge-completion`.
 
 A kind that waits on a human gesture keeps its entry indefinitely, and an entry that never expires would exclude its workspace from every bound in the system. See the [`workspace` configuration](/reference/workflow-config/#workspace) for the age bound a pin defers.
 
@@ -196,7 +214,7 @@ A fix reaction starts no fix run while the issue is on hold. The reaction stays 
 
 Under `parked` and `budget`, a check waits only when it finds something to start a run for. Under `issue_state`, the check reads nothing from the forge and comes due again after `polling.interval_ms`. A held check runs no [triage command](#triage-command), starts no fix, and escalates nothing, and it logs `issue on hold, deferring` at debug level. A [standing escalation](#standing-escalations) is judged as it is without a hold.
 
-`auto_merge` and `merge_completion` are not held, so an approved, mergeable pull request of a parked issue can still merge. A park does not hold the [label commands](/reference/label-commands/), but a spent budget does. A handoff hold holds no reaction here, and it changes only [how `ci_failure` is judged](#while-a-handoff-is-held).
+`auto_merge` and `merge_completion` are not held, so an approved, mergeable pull request of a parked issue can still merge. A park does not hold the [label commands](/reference/label-commands/), but a spent budget does. A handoff hold holds no reaction here. It keeps [watch windows from running out](#retry-budgets) and changes [how `ci_failure` is judged](#while-a-handoff-is-held).
 
 **When the fix starts.** A held reaction does not start at the release. It starts on the first poll tick at or after its next check, the `next_poll_at` of its row. `ci_failure` checks back off, so that can be five minutes away. The other fix reactions under `parked` or `budget` check again after their `poll_interval_ms`. A [check reaction now request](/reference/http-api/#post-apiv1reactionsidentifierkindcheck-check-a-pending-reaction-now) brings the check forward.
 
@@ -207,7 +225,9 @@ Under `parked` and `budget`, a check waits only when it finds something to start
 
 [`workspace.retention_days`](/reference/workflow-config/#workspace) also limits a hold. When it is above `0` and a reaction stays held for longer than that many days, Sortie logs `reaction hold outlasted the workspace retention, dropping` and stops watching, because the workspace with the pull request's branch can be gone by then. It drops the try count too, except a `review_comments` or `bot_review` count that has reached `max_continuation_turns`.
 
-**After a park.** When a fix run ends in a park, Sortie removes the record that the run was given the head or the comments, so the same problem gets a run after the release. A run that stopped `blocked` gets the same fix again while the problem remains. A run that stopped at a model token limit has used its try, so the release starts the next one. The same is true of a fix run on an issue in an active state that ended in an `agent.max_consecutive_absences` park. For `merge_conflicts` at `max_retries: 1`, that next step is the escalation.
+**After a park.** When a fix run ends in a park, Sortie removes the record that the run was given the head or the comments, so the same problem gets a run after the release. A run that stopped `blocked` gets the same fix again while the problem remains.
+
+A run that stopped at a model token limit has used its try, so the release starts the next one. The same is true of a fix run on an issue in an active state that ended in an `agent.max_consecutive_absences` park. For `merge_conflicts` at `max_retries: 1`, that next step is the escalation.
 
 **Budget holds.** A `budget` wait is an ordinary budget hold. It emits `budget.held` and lists an attention item until the ceiling is raised or removed, the issue leaves both the active states and `tracker.handoff_state`, or, in the handoff state, no fix reaction of the issue is left.
 
@@ -693,7 +713,7 @@ Polls merge preconditions on Sortie-created PRs and merges directly through the 
 | `require_ci`       | boolean | `true`   | When `true`, every CI check must pass before the merge. When `false`, CI is advisory only.           |
 | `delete_branch`    | boolean | `true`   | When `true`, the PR head branch is deleted after a successful merge. A delete failure does not roll back the merge. |
 | `poll_interval_ms` | integer | `60000`  | Minimum interval between precondition checks per issue. Minimum: `30000`.                            |
-| `watch_window_ms`  | integer | `1800000` | Milliseconds a pending entry is kept, measured from the entry's creation (thirty minutes by default). Must be non-negative and must not exceed `9223372036854` (about 292 years). `0` removes the bound. A standing escalation is never aged out. |
+| `watch_window_ms`  | integer | `1800000` | Milliseconds a pending entry is kept (thirty minutes by default), measured from the entry's latest [watch restart](#retry-budgets), or from its creation when it has had none. Must be non-negative and must not exceed `9223372036854` (about 292 years). `0` removes the bound. A standing escalation is never aged out. |
 
 **Activation:** active when `provider` names a registered SCM adapter. The agent or an `after_run` hook must write `pr_number`, `owner`, `repo`, and `branch` (all non-empty) to `.sortie/scm.json`.
 
@@ -722,7 +742,11 @@ For a pull request not yet merged, the merge fingerprint is the SHA-256 of the P
 
 A rejection from the merge endpoint sends the adapter back to re-read the pull request, and only a re-read confirming the pull request merged is dispatched as success. No adapter matches the provider's rejection wording, so a reworded response does not change the outcome.
 
-Escalation fires when the attempt counter reaches `max_retries`, but only when `max_retries` is greater than zero: a `max_retries` of `0` disables the count-based check instead of making it immediate. The entry then stays pending under a [standing escalation](#standing-escalations): it makes no further merge call and applies no second action, and it ends when the pull request merges, closes, or no longer exists, or on the other facts under [how a standing escalation ends](#how-a-standing-escalation-ends). Without an escalation, the pending reaction expires after `watch_window_ms` (thirty minutes by default, measured from the entry's creation, configurable up to `9223372036854` milliseconds or removed with `0`); when it does, the orchestrator drops the entry and logs a warning rather than escalating, so the reaction goes silent with no tracker-visible signal. The window never drops an escalated entry, and an escalated entry keeps reading the pull request after the auto-merge preflight has failed.
+Escalation fires when the attempt counter reaches `max_retries`, but only when `max_retries` is greater than zero: a `max_retries` of `0` disables the count-based check instead of making it immediate. The entry then stays pending under a [standing escalation](#standing-escalations): it makes no further merge call and applies no second action, and it ends when the pull request merges, closes, or no longer exists, or on the other facts under [how a standing escalation ends](#how-a-standing-escalation-ends).
+
+Without an escalation, the pending reaction expires after `watch_window_ms`, thirty minutes by default, configurable up to `9223372036854` milliseconds or removed with `0`. The time counts from the entry's latest [watch restart](#retry-budgets), or from its creation when it has had none. When the window elapses, the orchestrator drops the entry and logs a warning rather than escalating, so the reaction goes silent with no tracker-visible signal.
+
+The window never drops an escalated entry, and an escalated entry keeps reading the pull request after the auto-merge preflight has failed.
 
 An authentication-class or payload-class merge error still escalates immediately regardless of the budget, with the trigger `refused`.
 
@@ -882,7 +906,7 @@ Sortie takes the pushed commit from `sha` in `.sortie/scm.json`, or from the wor
 | Tracker | No handoff write and no in-progress write. No `handed_off` outcome or handoff metric is recorded. |
 | Dispatch | No new run starts. A queued retry is canceled unless it is a fix or a label command. |
 | Failing checks | A CI fix starts within `max_retries`, without moving the issue. Another person's push does not renew that budget. |
-| Other reactions | `review_comments`, `bot_review`, `merge_conflicts`, `auto_merge`, and the label commands work as usual. `merge_completion` starts after the handoff. |
+| Other reactions | `review_comments`, `bot_review`, `merge_conflicts`, `auto_merge`, and the label commands work as usual, and no [watch window](#retry-budgets) runs out. `merge_completion` starts after the handoff. |
 | `no-change-needed` | A run that declares it does not move the issue to `tracker.no_change_state`, because the checks have not passed. |
 | Ending without a handoff | A run that stops `blocked` (a label command excepted), an [`agent.max_consecutive_absences`](/reference/workflow-config/#agent) park, or a stage hop ends the hold and writes no handoff. Releasing the park of a held issue also ends it. |
 
