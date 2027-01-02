@@ -2374,7 +2374,8 @@ printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
 | `id` | The ID that the other service account routes take in the path. It does not change. |
 | `name` | The name as it was written when the account was created. |
 | `role` | `viewer`, `operator`, or `admin`. `null` for an account that holds none. |
-| `disabled` | `true` once the account is disabled. |
+| `disabled` | `true` while the account is disabled. |
+| `declared` | `true` once an [`access` block](/reference/workflow-config/#access) has named the account. It stays `true` after the entry is removed. |
 | `last_used_at` | The latest use of any token of the account, in UTC. Sortie records the use of a token at most once a minute. `null` until the first use. |
 
 ### Status codes
@@ -2449,6 +2450,7 @@ printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
 | `400 Bad Request` | `invalid_role` | The `role` is missing or is not a role. |
 | `404 Not Found` | `service_account_not_found` | No service account has the `id`. |
 | `409 Conflict` | `service_account_disabled` | The service account is disabled. |
+| `409 Conflict` | `declared_service_account` | An [`access` block](/reference/workflow-config/#access) manages the account. |
 | `409 Conflict` | `last_administrator` | The change would leave no administrator. |
 
 ---
@@ -2457,7 +2459,7 @@ printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
 
 Requires the [`admin` role](/reference/authentication/#roles).
 
-Disables the account for good and revokes its tokens. No route enables an account again. Disabling a disabled account succeeds and changes nothing. `{id}` is the `id` of a service account.
+Disables the account and revokes its tokens, which cannot be used again. No route enables an account. An [`access` block](/reference/workflow-config/#access) that names it does. Disabling a disabled account succeeds and changes nothing. `{id}` is the `id` of a service account.
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
@@ -2473,6 +2475,7 @@ printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
 | `204 No Content` |  | The account is disabled. The body is empty. |
 | `404 Not Found` | `service_account_not_found` | No service account has the `id`. |
 | `409 Conflict` | `last_administrator` | The account is the only administrator. |
+| `409 Conflict` | `declared_service_account` | An [`access` block](/reference/workflow-config/#access) manages the account. |
 
 ---
 
@@ -2499,6 +2502,7 @@ printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
 | `expires_at` | When the token stops working, in UTC. `null` when it does not expire. |
 | `last_used_at` | The latest use, in UTC, recorded at most once a minute. `null` until the first use. |
 | `revoked_at` | When the token was revoked or its account disabled, in UTC. `null` while neither has happened. |
+| `declared` | `true` once an [`access` block](/reference/workflow-config/#access) has carried the token, also after it ended. |
 
 ### Status codes
 
@@ -2549,6 +2553,7 @@ The response has the members of an entry of [`GET /api/v1/service-accounts/{id}/
 | `400 Bad Request` | `invalid_expiry` | The `expires_at` is present and is not an RFC 3339 time in the future. |
 | `404 Not Found` | `service_account_not_found` | No service account has the `id`. |
 | `409 Conflict` | `service_account_disabled` | The service account is disabled. |
+| `409 Conflict` | `declared_service_account` | An [`access` block](/reference/workflow-config/#access) manages the account. |
 
 ---
 
@@ -2556,7 +2561,7 @@ The response has the members of an entry of [`GET /api/v1/service-accounts/{id}/
 
 Requires the [`admin` role](/reference/authentication/#roles).
 
-Revokes the token, which Sortie refuses from the next request on. An open event stream of the token closes. Revoking a revoked token succeeds and changes nothing. `{id}` is the `id` of a service account, and `{token_id}` is the `id` of one of its tokens. The token itself does not belong in the path, because a proxy can log it.
+Revokes the token, which Sortie refuses from the next request on. An open event stream of the token closes. Revoking a revoked token succeeds and changes nothing. This works on a [declared account](/reference/workflow-config/#what-applying-does) too. `{id}` is the `id` of a service account, and `{token_id}` is the `id` of one of its tokens. The token itself does not belong in the path, because a proxy can log it.
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |

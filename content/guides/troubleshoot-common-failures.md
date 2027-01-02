@@ -508,6 +508,17 @@ env | grep SORTIE
 
 See the [workflow configuration reference](/reference/workflow-config/) for every field, default, and constraint.
 
+## Sortie won't start after a change to declared accounts
+
+The log ends with one of these lines:
+
+- `sortie: config: access.` followed by a key. The [`access` block](/reference/workflow-config/#access) has a wrong key or value. `sortie validate` shows the same fault, so fix it there.
+- `failed to apply the access declaration`. A secret is missing, unreadable, or not a service account token. `sortie validate` does not read secrets and passes. The `error` names each entry at fault, and [the messages](/reference/errors/#access-declaration) say what to do.
+
+Nothing in the database changed. In Kubernetes, read the log of the failed try with `kubectl logs deploy/sortie --previous`.
+
+If Sortie starts but a client with a declared token gets `401`, look for `declared token value was refused` or `access declaration is older than the applied one` in the log. The first needs a [newly generated value](/guides/declare-service-accounts/#if-a-declared-token-leaks), and the second a [higher revision](/guides/declare-service-accounts/#roll-back).
+
 ## A second Sortie won't start
 
 ```

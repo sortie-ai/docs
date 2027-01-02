@@ -7,7 +7,7 @@ date: 2026-12-31
 weight: 106
 url: /guides/create-api-tokens/
 ---
-Give a program a service account and an API token, so that it can call Sortie without anybody's password. You can replace or revoke that token later without touching other programs. If a token is exposed right now, go to [If a token leaks](#if-a-token-leaks). For a script of your own that should act as you, create a [personal API token](/guides/create-personal-api-tokens/), which needs no administrator and no access to the server.
+Give a program a service account and an API token, so that it can call Sortie without anybody's password. You can replace or revoke that token later without touching other programs. If a token is exposed right now, go to [If a token leaks](#if-a-token-leaks). To have your deployment create accounts and tokens instead, [declare them in the workflow](/guides/declare-service-accounts/). For a script of your own that should act as you, create a [personal API token](/guides/create-personal-api-tokens/), which needs no administrator and no access to the server.
 
 Run the `sortie admin` commands on the machine that runs Sortie, with the same workflow file and settings. If Sortie runs as a service or in a container, take the form of the command from [Who can run sortie admin](/guides/recover-access/#who-can-run-sortie-admin). On Windows, stop Sortie before each command and start it afterwards.
 
@@ -28,6 +28,8 @@ Create one service account per program. In Sortie's log, a served request names 
 Each Sortie has its own accounts. A program that calls several instances needs a token from each one. See [How to aggregate metrics across instances](/guides/aggregate-metrics-across-instances/).
 
 ## Create a token
+
+These steps are for accounts that you manage by hand. An account that the workflow declares is changed there, and `sortie admin` refuses to issue it a token.
 
 You can do this before [sign-in is set up](/guides/set-up-sign-in/), except for an account with the role `admin`. Sortie refuses that one with `No administrator exists.` until there is an administrator. If people and scripts already use this Sortie without sign-in, follow the order in [How to turn on sign-in](/guides/turn-on-sign-in/).
 
@@ -248,7 +250,7 @@ sortie admin token list dashboard-sync
 sortie admin token revoke dashboard-sync TOKEN-ID
 ```
 
-The next request with that token gets `401`, and its open event streams close. A revoked token can't be made valid again. If you can't tell which token leaked, revoke every active one in the list.
+The next request with that token gets `401`, and its open event streams close. A revoked token can't be made valid again. For a declared account, go on with [if a declared token leaks](/guides/declare-service-accounts/#if-a-declared-token-leaks). If you can't tell which token leaked, revoke every active one in the list.
 
 Then [issue a new token](#create-a-token) and give it to the program, after the [steps for an `admin` token](#if-the-token-had-the-admin-role) if they apply. Deleting the message or log that exposed the old token is not a substitute for revoking it.
 
@@ -268,7 +270,7 @@ This applies when the account or user behind the token has the role `admin` and 
 ## Retire a program
 
 {{< callout type="warning" >}}
-Disabling a service account is final. Its tokens end for good, you can't enable it again, and no other service account can take its name. To cut off one token only, [revoke it](#if-a-token-leaks).
+Disabling a service account ends its tokens for good. No command enables it again, and no other service account can take its name. Only [declaring the name in the workflow](/guides/declare-service-accounts/#declare-accounts-that-already-exist) brings the account back, without those tokens. To cut off one token only, [revoke it](#if-a-token-leaks).
 {{< /callout >}}
 
 ```bash
@@ -295,7 +297,7 @@ printf 'Authorization: Bearer %s\n' "$(cat admin-token)" |
 ```
 
 ```json
-{"id":"<account ID>","name":"billing","role":"viewer","disabled":false,"last_used_at":null}
+{"id":"<account ID>","name":"billing","role":"viewer","disabled":false,"declared":false,"last_used_at":null}
 ```
 
 The other calls take that `id`, not the name:

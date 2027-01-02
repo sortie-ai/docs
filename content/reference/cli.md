@@ -1584,17 +1584,18 @@ The guides have the procedures: [set up sign-in](/guides/set-up-sign-in/), [turn
 | `service-account list` | Lists service accounts, disabled ones included. | Table with `NAME`, `ROLE`, `STATE`, `LAST USED`, `ID` |
 | `service-account create --role ROLE NAME` | Adds a service account, which has no token yet. | `NAME has the role ROLE.` |
 | `service-account set-role --role ROLE NAME` | Changes the role of a service account. | `NAME has the role ROLE.` |
-| `service-account disable NAME` | Disables a service account and its tokens for good. | `NAME is disabled.` |
+| `service-account disable NAME` | Disables a service account and its tokens for good. An [`access` block](/reference/workflow-config/#access) that names the account enables it again, without those tokens. | `NAME is disabled.` |
 | `token list NAME` | Lists the API tokens of a service account, revoked and expired ones included. | Table with `ID`, `NAME`, `ROLE CAP`, `STATE`, `EXPIRES`, `LAST USED` |
 | `token create --name TOKEN-NAME NAME` | Issues an API token for a service account. | The token, which is not shown again |
 | `token revoke NAME TOKEN-ID` | Revokes an API token of a service account for good. | `The token TOKEN-ID is revoked.` |
+| `token generate` | Prints a new service account token for a secret of the [`access` block](/reference/workflow-config/#access). Takes no argument, reads no workflow file or database, contacts no Sortie, and stores nothing. | The token |
 | `personal-token list NAME` | Lists the personal API tokens of a user, revoked and expired ones included. | Table with `ID`, `NAME`, `ROLE CAP`, `STATE`, `EXPIRES`, `LAST USED` |
 | `personal-token create --name TOKEN-NAME NAME` | Issues a personal API token that acts as the user, who needs no password yet. | The token, which is not shown again |
 | `personal-token revoke NAME TOKEN-ID` | Revokes a personal API token for good. | `The token TOKEN-ID is revoked.` |
 
 `STATE` is `enabled` or `disabled` for a user or a service account, and `active`, `expired`, or `revoked` for a token. An empty list prints the header row alone. Times are RFC 3339 in UTC, and `never` stands for no time.
 
-Creating an account with the role `admin`, or giving an account that role, is refused while no administrator exists. Disabling or demoting the last administrator is refused. The [name rules](/reference/authentication/#names-and-passwords), the [lifetime of links](/reference/authentication/#setup-invite-and-reset-links), and the [token format](/reference/authentication/#api-tokens) are in the authentication reference.
+Creating an account with the role `admin`, or giving an account that role, is refused while no administrator exists. Disabling or demoting the last administrator is refused. For a [declared service account](/reference/workflow-config/#what-applying-does), `service-account set-role`, `service-account disable`, and `token create` are refused, and `token revoke` works. While the block makes an account an administrator, `auth off` is refused. The [name rules](/reference/authentication/#names-and-passwords), the [lifetime of links](/reference/authentication/#setup-invite-and-reset-links), and the [token format](/reference/authentication/#api-tokens) are in the authentication reference.
 
 #### Arguments
 
@@ -1694,6 +1695,7 @@ It also reads the `server` section. A wrong value of a key for access or HTTPS f
 | `user create`, `service-account create` | Exits `1`, because the name is taken. The account stays as it is. |
 | `setup-link`, `user invite`, `user reset` | Issues a new link, which replaces the unused one. |
 | `token create`, `personal-token create` | Issues another token. The first one keeps working. |
+| `token generate` | Prints another token. |
 
 When the connection breaks or the command is interrupted before Sortie answers, the message says whether a change is possible. After an interrupted `user create` or `service-account create`, a repeat that says the name is taken can mean that the first try worked, so check the list. After an interrupted `token create` or `personal-token create`, the matching `list` command shows whether a token was issued.
 
@@ -1812,7 +1814,7 @@ When no version or help flag is present, Sortie executes these steps in order:
 9. **Read the setup token.** Take [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables) from the process environment and remove it there, so that hooks and agents do not inherit it. Then log `sortie starting`, or `sortie dry-run starting` with `--dry-run`.
 10. **Lock the database.** Path from the [`db_path`](/reference/workflow-config/#db_path) config field, or `.sortie.db` adjacent to the workflow file. Relative paths resolve against the workflow file's directory, not the working directory. A missing file is created, on Linux and macOS readable and writable by its owner only. When [another process holds the lock](/reference/state-machine/#one-sortie-per-database), Sortie waits up to 5 seconds, then says who holds it and exits with code `1`. A lock file that cannot be locked exits with code `1` too.
 11. **Open SQLite database.** The setup file of an earlier start is removed first.
-12. **Run schema migrations.** Applied automatically on every startup. Sortie then logs a warning when every local account may read the database files.
+12. **Run schema migrations.** Applied automatically on every startup. Sortie then logs a warning when every local account may read the database files, applies the [`access` block](/reference/workflow-config/#access), and removes the variables that the block names from its environment. A secret that cannot be used exits with code `1`.
 13. **Open the host socket.** On Linux and macOS, listen on the socket that [`sortie admin`](#admin) uses. Commands that connect from here on wait until step 21. A failure is logged as a warning and startup continues without the socket. Windows has no such socket.
 14. **Restore persisted state.** Record the cost of earlier runs that have none, under the rates in force. Load pending retry entries and rebuild their timers from the stored `due_at`, load the cumulative token and runtime totals, load the park records that hold issues out of dispatch, and load each issue's stage hop record, which carries its count of consecutive hops (see [stage chains](/reference/workflow-config/#stage-chains)). Usage limit holds, budget hold notices, and attention acknowledgements are loaded too. A failure to read the retry entries exits with code `1`. Any other failure in this step is logged and startup continues without that state.
 15. **Build agent adapters.** Build the adapter for the default `agent.kind`, then eagerly build every other registered kind so dispatch-rule routing resolves without building one per issue. A non-default kind that fails to build is logged at warn level and skipped.
@@ -1946,6 +1948,13 @@ The tables give the text of `msg`, the level, and the attributes besides `time`,
 |---|---|---|---|
 | `no administrator exists; put the token from the setup file after the # of the setup page, or run sortie admin setup-link` | `INFO` | `setup_file`, `setup_page` | At startup, a new installation has no administrator. Without the host socket, the message ends after `setup page`. |
 | `failed to write the setup file; run sortie admin setup-link, or start Sortie with SORTIE_SETUP_TOKEN` | `WARN` | `setup_file`, `error` | The setup token could not be saved. Without the host socket, the message names `SORTIE_SETUP_TOKEN` alone. |
+| `access declaration applied` | `INFO` | `revision`, and a count for each kind of change | A start changed something to match the [`access` block](/reference/workflow-config/#access). The counts are `access_revision_changed`, `principal_created`, `principal_enabled`, `principal_disabled`, `role_binding_saved`, `api_token_created`, `api_token_changed`, `api_token_revoked`, and `auth_mode_changed`. |
+| `access declaration is older than the applied one and was not applied; deploy the current declaration, or raise access.revision to replace it with this one` | `WARN` | `revision`, `applied_revision` | The [revision](/reference/workflow-config/#access-revision) is lower than the last applied one. |
+| `configuration has no access block, and declared service accounts stay enabled; declare an empty list with allow_empty to disable them` | `WARN` | `principal_ids` | At each start without the block, while a declared account is enabled. |
+| `declared token value was refused because its token has ended; deliver the current value or generate a new one` | `WARN` | `setting`, `token_id`, `ended_at`, `kept_token_ids` | A declared secret holds a revoked or expired token. `kept_token_ids` lists the tokens of the account that stay because of the refusal. |
+| `declared service account has tokens that were issued by hand; declare or revoke them` | `WARN` | `setting`, `principal_id`, `token_ids` | At each start, while such a token works. |
+| `no administrator remains and authentication stays on; run sortie admin setup-link on the host` | `ERROR` | `error` | At a start, sign-in is on and no enabled account has the role `admin`. |
+| `failed to apply the access declaration` | `ERROR` | `error` | The start stops. See [the messages](/reference/errors/#access-declaration). |
 | `SORTIE_SETUP_TOKEN was used before; generated another setup token` | `WARN` | | The chosen token was spent already. |
 | `SORTIE_SETUP_TOKEN has no effect here, because Sortie serves no HTTP port` | `WARN` | | The variable is set and the HTTP server is off. |
 | `SORTIE_SETUP_TOKEN has no effect here, because the store predates authentication; run sortie admin setup-link` | `WARN` | | The variable is set on an installation that is older than sign-in and has no administrator. Without the host socket, the message ends after `authentication`. |
@@ -2068,6 +2077,9 @@ sortie admin setup-link
 # Add a user, then print the invite link (flags come before the name)
 sortie admin user create --role operator ana /opt/sortie/WORKFLOW.md
 sortie admin user invite ana /opt/sortie/WORKFLOW.md
+
+# Print a new token to declare under access, without storing it
+sortie admin token generate
 
 # Issue an API token for a program
 sortie admin service-account create --role viewer prometheus

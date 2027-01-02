@@ -85,7 +85,7 @@ An escalation is a statement that Sortie has stopped and a person has to act. In
 
 The database also holds users and service accounts, their roles, sign-in sessions, API tokens, setup, invite, and reset links, and the [record of operator actions](#run-history-and-the-record-of-operator-actions). That changes what the file is worth.
 
-**Losing it means a new setup.** The next start creates an empty database and treats it as a new installation. Somebody has to [create the first administrator](/guides/set-up-sign-in/) again, add the users, and issue the tokens. A container that keeps its database outside a volume is new at every start. If the lost database had been created by a release without sign-in, the new one has not, and that changes [what a caller without a credential reaches](/reference/authentication/#callers-without-a-credential). Run history goes too, so session and token budgets start over.
+**Losing it means a new setup.** The next start creates an empty database and treats it as a new installation. Somebody has to [create the first administrator](/guides/set-up-sign-in/) again, add the users, and issue the tokens. An [`access` block](/reference/workflow-config/#access) in the workflow brings its service accounts back at the next start, with the same token values. A container that keeps its database outside a volume is new at every start. If the lost database had been created by a release without sign-in, the new one has not, and that changes [what a caller without a credential reaches](/reference/authentication/#callers-without-a-credential). Run history goes too, so session and token budgets start over.
 
 **A copy is sensitive, although no password is in it.** Sortie stores hashes of passwords, API tokens, sessions, and links. Somebody with a copy can try guesses against a password hash for as long as they like, so a weak password can fall. If somebody else got hold of a copy, [reset the password](/guides/manage-users/#reset-a-password) of each user. The old password keeps working until the reset link is used. Using the link also revokes that user's personal API tokens, so their scripts need new ones.
 
@@ -102,6 +102,8 @@ The copy also names your users and says who did what, and run history holds issu
 - An invite or reset link that was used after the copy can be used again until it expires.
 
 The other direction holds as well. Users and tokens created after the copy are gone, so a script with a newer token is refused. A copy taken before the first administrator existed brings back an installation that has none. On an upgraded installation that means sign-in is off again, and callers without a credential are served.
+
+An [`access` block](/reference/workflow-config/#access) repairs part of this. The next start applies it to the old copy, so what you removed from the declaration is disabled or revoked again. Changes that you made with `sortie admin` or the API stay undone.
 
 So a restore is a security event, not only a data one. Those users have to be disabled and those tokens revoked again. The record of operator actions goes back with everything else and no longer shows what to redo, so you need your own note of it, or the newer database kept aside.
 

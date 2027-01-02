@@ -162,6 +162,20 @@ See [a second Sortie won't start](/guides/troubleshoot-common-failures/#a-second
 | `failed to prepare setup` with an `error` that starts with `start setup:` | The setup token could not be saved in the database. | Fix the cause in `error`, such as a full disk or another program that holds the database, then start again. |
 | `failed to read authentication state` or `failed to open database for authentication`, with `error` | Sortie cannot tell whether sign-in is on, so it does not start. | Fix the cause in `error`. If the file is damaged, restore a copy of the database. |
 
+### Access declaration
+
+A wrong key or value in the [`access` block](/reference/workflow-config/#access) fails the load, and `sortie validate` reports it. The message names the key, as in `access.service_accounts[0].tokens[0].secret: expected a variable reference written as $NAME or ${NAME}`. It does not repeat the value.
+
+A fault in a secret shows at start alone. The log record is `failed to apply the access declaration`, and its `error` lists every faulty entry by its key. Nothing is changed.
+
+| `error` contains | Meaning | Action |
+|---|---|---|
+| `variable NAME is not set` | The process environment lacks the variable. A `.env` file does not supply it. | Give the variable to the Sortie process. |
+| `read secret file:` | The file is missing or cannot be read. | Correct the path, mount the file, or give the Sortie account read access. |
+| `is empty` | The variable or file holds nothing but white space. | Deliver the token. |
+| `does not hold a service account token` | The value is not a complete service account token, for example a truncated one or a personal token. | Deliver a value that [`sortie admin token generate`](/reference/cli/#admin) printed. |
+| `hold the same value` | Two entries resolve to one token. | Generate a separate token for each entry. |
+
 ### `sortie admin` and `sortie stats`
 
 These messages follow `sortie admin: ` or `sortie stats: `, and the command exits with status `1`. A `sortie admin` message about the database also says `so nothing changed`.
@@ -446,7 +460,8 @@ Messages of `authentication_required`:
 | `invalid_expiry` | `400` | `expires_at` of a token is not an RFC 3339 time, or is not in the future. | Send a time such as `2027-06-30T00:00:00Z`, or leave the member out. |
 | `user_not_found`, `service_account_not_found` | `404` | No account of this type has the ID in the path. A name in place of the ID gets this too. | Take the `id` from `GET /api/v1/users` or `GET /api/v1/service-accounts`. |
 | `token_not_found` | `404` | The account has no token with this ID. | Take the `id` from `GET /api/v1/service-accounts/{id}/tokens`, or from `GET /api/v1/auth/tokens` for your own tokens. |
-| `user_disabled`, `service_account_disabled` | `409` | The account is disabled, so its role cannot change and it gets no link or token. | Create another account under a new name. |
+| `user_disabled`, `service_account_disabled` | `409` | The account is disabled, so its role cannot change and it gets no link or token. | Create another account under a new name. A service account can also be enabled by naming it in the [`access` block](/reference/workflow-config/#access). |
+| `declared_service_account` | `409` | The [`access` block](/reference/workflow-config/#access) manages the service account, so its role cannot change, it cannot be disabled, and it gets no token. | Change the declaration and restart Sortie. Revoking a token of the account still works. |
 | `last_administrator` | `409` | The request would disable the only administrator or lower its role. | Give another user or service account the `admin` role first. |
 
 ### Setup and the sign-in switch
@@ -456,6 +471,7 @@ Messages of `authentication_required`:
 | Code | HTTP status | Meaning | Operator action |
 |---|---|---|---|
 | `setup_required` | `409` | `No administrator exists.` Sign-in cannot be turned on, and no account can be given the `admin` role, before setup. | Open the link that `sortie admin setup-link` prints. |
+| `declared_administrator` | `409` | You run `auth off` while the [`access` block](/reference/workflow-config/#access) makes a service account an administrator. | Give the account another role or remove its entry, raise `revision`, and restart Sortie. If the file no longer has the block, declare an empty `service_accounts` list with `allow_empty: true` and a `revision` that is not below the last applied one. |
 | `setup_complete` | `409` | `An administrator exists.` A setup link is no longer available. | Run `sortie admin user reset NAME` for a person who cannot sign in. When only a service account is an administrator, see [how to recover access](/guides/recover-access/#only-a-service-account-is-an-administrator). |
 | `invalid_setup_token` | `400` | `SORTIE_SETUP_TOKEN` in the environment of the command is malformed. | Set 32 to 256 characters from `A-Z`, `a-z`, `0-9`, and `-._+/=`, or unset the variable. |
 | `no_link_address` | `409` | `Sortie serves no HTTP port now, so nobody could open the link.` | Start Sortie on a free port, with `server.port` or `--port` if the default one is taken. On a new database, that start makes a new link. It prints the link in a terminal, and its log names the file that holds the token unless the log level is `warn` or `error`. On Linux and macOS you can also run the command again while Sortie serves the port. |

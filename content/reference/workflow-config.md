@@ -570,7 +570,7 @@ For the practical walkthrough, see [how to set up workspace hooks: start a servi
 Hook subprocesses do not inherit the full parent process environment. They receive:
 
 - On Linux and macOS, this allowlist: `PATH`, `HOME`, `SHELL`, `TMPDIR`, `USER`, `LOGNAME`, `TERM`, `LANG`, `LC_ALL`, `SSH_AUTH_SOCK`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`. Windows has [its own list](/reference/environment/#inherited-variables).
-- Parent environment variables prefixed with `SORTIE_`, except [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables), which Sortie removes from its environment at start, and except `SORTIE_RULE_NAME` and `SORTIE_STAGE`, which reach a hook when the orchestrator injects them.
+- Parent environment variables prefixed with `SORTIE_`, except [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables), which Sortie removes from its environment at start, and except `SORTIE_RULE_NAME` and `SORTIE_STAGE`, which reach a hook when the orchestrator injects them. A variable that [`access`](#access) names is removed too, whatever its prefix.
 - The orchestrator-injected variables listed above.
 
 All other parent variables are stripped. Secrets such as `JIRA_API_TOKEN` or `AWS_ACCESS_KEY_ID` are not available unless exposed under a `SORTIE_` prefix in the parent environment.
@@ -1970,6 +1970,90 @@ file:
 
 Unknown top-level keys are collected into an extensions map for forward compatibility. Each consumer defines its own schema and checks its own values. [`sortie validate`](/reference/cli/#validate) emits advisory warnings for unknown top-level keys that are not recognized extensions or adapter pass-through blocks, catching typos before deployment.
 
+### `access`
+
+Declares service accounts, their roles, and their [API tokens](/reference/authentication/#api-tokens). Without the block, accounts are managed with [`sortie admin`](/reference/cli/#admin) and the [API](/reference/http-api/) alone. The procedure is in [how to provision API tokens from Kubernetes Secrets and GitOps](/guides/declare-service-accounts/).
+
+```yaml
+access:
+  revision: 1
+  service_accounts:
+    - name: ci
+      bindings:
+        - role: operator
+          scope: root
+      tokens:
+        - name: main
+          secret: $CI_SORTIE_TOKEN
+        - name: reports
+          secret_file: secrets/reports-token
+          role: viewer
+```
+
+A key that is not in the table below fails the load, at every level of the block.
+
+| Key | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `revision` | integer, 0 or more | Yes | Orders copies of the declaration. See [revision](#access-revision). |
+| `service_accounts` | list | Yes | At least one entry, unless `allow_empty` is `true`. |
+| `allow_empty` | boolean | No, default `false` | Permits an empty `service_accounts` list. |
+| `service_accounts[].name` | string | Yes | Follows the [name rules](/reference/authentication/#names-and-passwords). Unique in the list, in any letter case. |
+| `service_accounts[].bindings` | list | Yes | Exactly one entry. |
+| `bindings[].role` | string | Yes | `viewer`, `operator`, or `admin`. |
+| `bindings[].scope` | string | No | `root`, which is the whole deployment and the only value. |
+| `service_accounts[].tokens` | list | Yes | At least one entry. |
+| `tokens[].name` | string | Yes | Follows the name rules. Unique within the account. |
+| `tokens[].secret` | string | One of `secret` and `secret_file` | A reference to one environment variable, written `$NAME` or `${NAME}`. Any other text is refused, a literal token included. |
+| `tokens[].secret_file` | path | One of `secret` and `secret_file` | File that holds the token. `~` expands, a relative path starts at the directory of the workflow file, and `$` is refused. |
+| `tokens[].role` | string | No | Caps what the token may do, as [`--role`](/reference/cli/#admin) does. |
+
+A declared token has no expiry.
+
+#### Secret values
+
+A secret is a [service account token](/reference/authentication/#format), which [`sortie admin token generate`](/reference/cli/#admin) prints. Surrounding white space, such as the newline at the end of a file, is removed. No two entries can hold the same value.
+
+A variable is read from the process environment. A [`.env` file](/reference/environment/#env-file-support) does not supply it.
+
+#### Variables named by `secret`
+
+Sortie removes each of these variables from its environment after it has applied the declaration. Hooks, agents, self-review commands, the MCP server, and SSH hosts do not receive them, also when [`worker.ssh_pass_env`](#worker) lists one.
+
+No other setting can use such a variable, and letter case does not tell two names apart. The load fails when the name is `SORTIE_SETUP_TOKEN`, `SORTIE_ENV_FILE`, or a [configuration override](/reference/environment/#configuration-overrides), or when a setting references it. Scripts under `hooks`, `self_review`, and `reactions` are not checked, and find the variable unset.
+
+#### When it applies
+
+Every start that opens the database applies the block, including `--once` and `server.port: 0`. A [reload](#dynamic-reload-1) does not, and neither does it read a secret. `sortie validate` checks the keys and values without reading secrets, and `--dry-run` applies nothing.
+
+A fault in a key or value fails the load. A secret that cannot be used stops the start before anything changes. The messages are in the [errors reference](/reference/errors/#access-declaration).
+
+#### Access revision
+
+| `revision` compared with the last applied one | At start |
+| --- | --- |
+| Higher | Applies the declaration and records the number. |
+| Equal | Applies the declaration. |
+| Lower | Reads no secret, changes nothing, logs a warning with both numbers, and continues. |
+
+#### What applying does
+
+| Situation | Result |
+| --- | --- |
+| Declared account does not exist | Created. |
+| Account with the name exists | Takes the declared role. A disabled one is enabled. |
+| Declared value is new | A token is created. |
+| Declared value belongs to a token that works | That token takes the declared name, account, and role cap, and loses its expiry. It counts as declared afterwards. |
+| Declared value belongs to a token that was revoked or has expired | Refused with a warning. While an account has such an entry, a working declared token of it that no entry carries is kept, unless its entry name is gone or now carries a new value. |
+| Declared token has no entry that carries its value | Revoked, unless the row above keeps it. |
+| Declared account has no entry | Disabled, and its tokens are revoked, including those issued by hand. A token whose value another entry carries moves to that account. |
+| Token issued by hand on a declared account | Keeps working. A higher declared role does not raise what it grants. Each start logs its ID. |
+| A declared account has the role `admin` | Sign-in is turned on. [`sortie admin auth off`](/reference/cli/#admin) is then refused. |
+| No `access` block | Nothing changes. Accounts declared earlier stay enabled and declared, and each start logs a warning. |
+
+A declared account that is enabled refuses a role change, a disable, and a new token from `sortie admin` and the API. Revoking any of its tokens works. An account stays declared after the block is removed.
+
+The block can take the `admin` role from the last administrator. Sign-in then stays on, and Sortie logs an error that names [`sortie admin setup-link`](/reference/cli/#admin). Each change is recorded in the audit trail under the actor `system`.
+
 ### `server`
 
 Embedded HTTP server. Serves the web dashboard, a JSON API that reads state and accepts actions, health probes, and Prometheus metrics on a single port. The [authentication reference](/reference/authentication/) states who may use them. See the [HTTP API reference](/reference/http-api/) for endpoint details and the [Prometheus metrics reference](/reference/prometheus-metrics/) for metric definitions.
@@ -2687,6 +2771,7 @@ Sortie watches `WORKFLOW.md` for filesystem changes and re-applies configuration
 | `notifications` (events Sortie produces) | The next poll tick, and each worker exit. Sortie routes an event against the configuration in force when it decides to send it, so a change to `events` or to a destination never affects an event already routed. A reload whose destinations for these events cannot be built is rejected and the previous configuration stays in force. The `escalation: comment` of every reaction other than `ci_failure` keeps the value read at startup, and so does the comment it posts, whatever a reload changes in `notifications`. |
 | `claude-code.*`, `codex.*`, `agent-client-protocol.*` | Next attempt of any claim, a claim already held included. Sortie resolves the block at the start of every attempt; a running session keeps the settings it started with. |
 | `db_path`                              | Requires restart.                      |
+| `access.*`                             | Requires restart. Secrets are read at start alone. A reload rejects a block with a wrong key or value, as it does for other settings. |
 | `server.*`                             | Requires restart. The reload is not refused; the values read at startup stay in use. A renewed certificate behind the paths in `server.tls` is served within about a minute without a restart or a reload. |
 | `logging.level`                        | Requires restart.                      |
 | `logging.format`                       | Requires restart.                      |

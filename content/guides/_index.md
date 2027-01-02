@@ -41,6 +41,7 @@ Step-by-step instructions for configuring, operating, and extending Sortie.
   {{< card link="manage-users" title="Manage Users" subtitle="Add people, choose their roles, send invite links, and reset passwords." >}}
   {{< card link="recover-access" title="Recover Access" subtitle="Get back in after a lost link, a forgotten password, or a disabled administrator." >}}
   {{< card link="create-api-tokens" title="API Tokens" subtitle="Give a script, a CI job, or Prometheus its own token, and replace or revoke it later." >}}
+  {{< card link="declare-service-accounts" title="API Tokens as Code" subtitle="Create CI tokens at deployment from a Kubernetes Secret, file, or variable, then rotate and revoke them." >}}
   {{< card link="create-personal-api-tokens" title="Personal API Tokens" subtitle="Let your own scripts act as you, without sharing your password." >}}
   {{< card link="open-sortie-to-other-machines" title="Access from Other Machines" subtitle="Use an SSH tunnel, put a proxy in front of Sortie, or let Sortie serve HTTPS." >}}
 {{< /cards >}}

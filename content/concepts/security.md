@@ -33,6 +33,10 @@ A [personal API token](/guides/create-personal-api-tokens/) lets a script act as
 
 A password prompt on the host would protect nothing. Whoever can act as that account can already open the database and rewrite it, and the prompt would only stand in your way on the day you have to [recover access](/guides/recover-access/). Protect that account as you protect an administrator.
 
+### The workflow file can grant access
+
+An [`access` block](/reference/workflow-config/#access) creates service accounts at start, administrators included, from values that the deployment supplies. Whoever can change both the workflow file and those values can make themselves an administrator without asking Sortie. The same person could already run commands through hooks, so this adds no new trust. It does mean that a change to the block deserves the review you give a change to a role.
+
 ### An address proves nothing
 
 A role comes from a credential. No network address gives a caller one, and neither does a `Host` header or a missing forwarding header. Where Sortie does [serve a caller without a credential](#before-sign-in-is-on), a request from `127.0.0.1` is treated like any other.
@@ -145,7 +149,7 @@ A value shorter than 8 bytes cannot be matched without masking ordinary text alo
 
 And masking covers what Sortie records, not what the agent does with a credential it holds: a commit, a pull request, or a tracker comment the agent writes is outside its reach. The comments Sortie itself posts on an issue carry no error text and no session ID for that reason; an issue can be public, and a masked error is only as safe as the list of values Sortie happens to know. The one piece of agent-written text a Sortie comment can carry is the stop statement, covered under [what reaches a tracker comment](#what-reaches-a-tracker-comment).
 
-An agent session on the same machine inherits the environment of the Sortie process. If Sortie runs with `AWS_SECRET_ACCESS_KEY` in its environment, the agent can access it. This is intentional, because an agent may read the key of its model provider from there. Sortie removes [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables) from that environment. Hook scripts get only [a fixed set of system variables and the variables that start with `SORTIE_`](/reference/environment/#hook-subprocess-environment), so a hook that needs a credential to clone a repository takes it from such a variable or loads it itself. The Sortie process environment is therefore part of your attack surface. Scope it to what's needed. A Sortie instance that only interacts with Jira and GitHub does not need cloud provider credentials in its environment. Each workspace also holds a file in its `.sortie/` directory that configures [Sortie's tool server](/reference/agent-extensions/#delivery-by-agent-kind). It carries a copy of the `SORTIE_` variables, readable by the account that runs Sortie.
+An agent session on the same machine inherits the environment of the Sortie process. If Sortie runs with `AWS_SECRET_ACCESS_KEY` in its environment, the agent can access it. This is intentional, because an agent may read the key of its model provider from there. Sortie removes [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables) and the [variables that hold declared token secrets](#declared-token-secrets) from that environment. Hook scripts get only [a fixed set of system variables and the variables that start with `SORTIE_`](/reference/environment/#hook-subprocess-environment), so a hook that needs a credential to clone a repository takes it from such a variable or loads it itself. The Sortie process environment is therefore part of your attack surface. Scope it to what's needed. A Sortie instance that only interacts with Jira and GitHub does not need cloud provider credentials in its environment. Each workspace also holds a file in its `.sortie/` directory that configures [Sortie's tool server](/reference/agent-extensions/#delivery-by-agent-kind). It carries a copy of the `SORTIE_` variables, readable by the account that runs Sortie.
 
 A process's argument list is not a secret. Anything Sortie puts on a command line is readable by every other user of that host through the process table, so a credential travels in the environment, down a pipe, or in a `0o600` file, and never in an argument.
 
@@ -182,6 +186,12 @@ Sign-in gives Sortie secrets of its own. It only has to recognize them, so the d
 You never see a stored password, because the person types it and Sortie does not show it back. An API token is shown once, when it is issued. A link is shown when it is issued, and a setup link also appears at start when Sortie runs in a terminal. A session value goes to the browser in a cookie. A lost password or token cannot be recovered. An administrator [issues a reset link](/guides/manage-users/) or [a new service account token](/guides/create-api-tokens/) instead, a user [creates a new personal token](/guides/create-personal-api-tokens/), and the host can do all of these with `sortie admin`.
 
 One secret of this kind can lie in a readable file. While a new installation has no administrator, the [setup token](/reference/authentication/#files-beside-the-database) sits in `.sortie/` beside the database, readable by Sortie's account, so that you can finish setup without a terminal. Creating the administrator removes the file. If you choose the token yourself with `SORTIE_SETUP_TOKEN`, the place where you set it holds it too.
+
+### Declared token secrets
+
+An [`access` block](/reference/workflow-config/#access) reads token secrets from variables or files that you supply. The database gets only their hashes. Sortie removes the variables from its environment once it has applied the block, so an agent that dumps its environment, or a workspace file that records it, does not pick them up by accident.
+
+That is not isolation. Agents run under the account that runs Sortie, and they can read any secret file that Sortie can read. Removing a variable does not erase it from the environment that the process was started with, which Linux shows in `/proc/<pid>/environ` to the same account for as long as Sortie runs. Neither a variable nor a file keeps a token from a hostile agent. Running agents under another account or on [another host](/guides/scale-agents-with-ssh/) does. Give a declared account the lowest role that works, because an agent that reads an `admin` token controls every account.
 
 ## Hooks are trusted configuration
 

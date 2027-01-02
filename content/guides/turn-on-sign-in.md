@@ -33,6 +33,10 @@ Do not add `server.allowed_hosts` just to silence the host name warning. Once th
 
 Keep the order. HTTPS comes first because these `server` keys need a restart, and the upgrade is already one. Tokens and user accounts come before the administrator because creating the administrator turns sign-in on for every caller at once.
 
+{{< callout type="warning" >}}
+Do not add an [`access` block](/guides/declare-service-accounts/) that declares an `admin` account before the last step. It turns sign-in on at the next start.
+{{< /callout >}}
+
 {{% steps %}}
 
 ### Prepare HTTPS for clients on other machines

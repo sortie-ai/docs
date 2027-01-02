@@ -7,7 +7,7 @@ date: 2026-12-31
 weight: 35
 url: /reference/authentication/
 ---
-A person signs in to the dashboard with a name and a password and gets a session. A program sends an API token, either of a service account or a personal one that acts as a user. Users and service accounts hold a role, and the role decides which requests Sortie serves. Creating the first administrator turns sign-in on. Until then, the database and `server.trust_network` decide [what a caller without a credential reaches](#callers-without-a-credential).
+A person signs in to the dashboard with a name and a password and gets a session. A program sends an API token, either of a service account or a personal one that acts as a user. Users and service accounts hold a role, and the role decides which requests Sortie serves. Creating the first administrator turns sign-in on, whether a person uses a setup link or an [`access` block](/reference/workflow-config/#access) declares one. Until then, the database and `server.trust_network` decide [what a caller without a credential reaches](#callers-without-a-credential).
 
 See also: [set up sign-in](/guides/set-up-sign-in/) on a new installation, [turn on sign-in](/guides/turn-on-sign-in/) on an upgraded one, [HTTP API authentication](/reference/http-api/#authentication) for the role of each route, and [`sortie admin`](/reference/cli/#admin) for the commands.
 
@@ -26,7 +26,7 @@ Role names are lowercase, and `Viewer` is refused. Listing users, service accoun
 | Who | Role |
 |---|---|
 | User | One role, given when the user is created. |
-| Service account | One role, given when the account is created. |
+| Service account | One role, given when the account is created. An [`access` block](/reference/workflow-config/#access) sets the role of the accounts it declares. |
 | API token | The role of its owner, a service account or a user, or the token's own role if that is lower. See [API tokens](#api-tokens). |
 | Caller without a credential, where Sortie serves one | `operator`. |
 | `sortie admin` on the machine that runs Sortie | Everything `admin` can do with users, service accounts, and their tokens, and it lists, issues, and revokes the personal tokens of any user. It can also issue a setup link and turn sign-in on or off, which no role allows over the HTTP port. |
@@ -35,7 +35,7 @@ A request with a valid credential gets the role of that credential, also where S
 
 A role change applies from the next request. Sessions and tokens stay valid.
 
-An administrator is an enabled user or service account with the role `admin`. A user who has not set a password yet counts too. Sortie refuses to give the role `admin` to anyone while no administrator exists, and it refuses to disable or demote the last administrator.
+An administrator is an enabled user or service account with the role `admin`. A user who has not set a password yet counts too. Sortie refuses to give the role `admin` to anyone while no administrator exists, and it refuses to disable or demote the last administrator. An [`access` block](/reference/workflow-config/#access) works differently. It can create the first administrator, which turns sign-in on, and it can remove the last one, after which sign-in stays on.
 
 ## Callers without a credential
 
@@ -137,7 +137,7 @@ The same rules apply to users, service accounts, and API tokens of both kinds.
 | Letter case | `Ana` and `ana` are the same user, also at sign-in. | `CI` and `ci` are the same account. | Kept as given. |
 | After a disable or revoke | The name stays taken. | The name stays taken. | The name can be used again. |
 
-A user and a service account can have the same name. A disable is final, and an account cannot be renamed.
+A user and a service account can have the same name, and an account cannot be renamed. Disabling a user is final. A disabled service account is enabled again only when an [`access` block](/reference/workflow-config/#access) names it.
 
 ### Passwords
 
@@ -224,7 +224,7 @@ Each browser has a session of its own, and there is no limit on their number. Se
 
 **Use.** A link works once. Opening it does not use it up, and neither does a refused password or name. A link that was used, was replaced, or has expired gets `401` with the code `link_not_valid`. The same holds for the links of a disabled user. An invite or reset link works while sign-in is off too.
 
-**Issuing.** A new link leaves the user's password, sessions, and personal tokens as they are. On a new database without an administrator, each start that serves the HTTP port makes a setup link. On an upgraded database, a start makes none, and [`sortie admin setup-link`](/reference/cli/#admin) issues it. On a new database, the command is refused unless Sortie serves an HTTP port or `SORTIE_SETUP_TOKEN` holds an unused value. The command reaches a running Sortie on Linux and macOS alone. Once an administrator exists, no setup link can be issued.
+**Issuing.** A new link leaves the user's password, sessions, and personal tokens as they are. On a new database without an administrator, each start that serves the HTTP port makes a setup link. On an upgraded database, a start makes none, and [`sortie admin setup-link`](/reference/cli/#admin) issues it. On a new database, the command is refused unless Sortie serves an HTTP port or `SORTIE_SETUP_TOKEN` holds an unused value. The command reaches a running Sortie on Linux and macOS alone. Once an administrator exists, no setup link can be issued. An administrator that an [`access` block](/reference/workflow-config/#access) declares counts, so people then join through [invite links](/guides/manage-users/).
 
 **Chosen setup token.** [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables) replaces the random token of a setup link. A start on a new database reads it, and so does `sortie admin setup-link` on any database without an administrator. The value has 32 to 256 characters from `A-Z`, `a-z`, `0-9`, and `-._+/=`. On a new database, a restart with the same value keeps the same link until it is used. A value that was used before is replaced by a random token.
 
@@ -292,11 +292,11 @@ A client sends the token in the header `Authorization: Bearer <token>`. Letter c
 | Property | Rule |
 |---|---|
 | Role | Without a role of its own, the token has the current role of its owner. With one, it has the lower of the two, also after the owner's role changes. |
-| Expiry | None, unless it is set when the token is issued. The value is an RFC 3339 time in the future, such as `2027-06-30T00:00:00Z`. |
-| Changes | The name, role, and expiry of an issued token cannot be changed. |
+| Expiry | None, unless it is set when the token is issued. A [declared token](/reference/workflow-config/#access) has none. The value is an RFC 3339 time in the future, such as `2027-06-30T00:00:00Z`. |
+| Changes | `sortie admin` and the API cannot change the name, role, or expiry of an issued token. An [`access` block](/reference/workflow-config/#access) that carries its value does. |
 | Last use | Recorded at most once a minute. |
 
-A token stops working when it expires, when it is revoked, or when its owner is disabled. Each of these is final. The next request with the token gets `401` with the code `authentication_required`, and an open event stream that uses it closes within 15 seconds. `sortie admin auth off`, a restart, a role change of the owner, and a sign-out do not end a token.
+A token stops working when it expires, when it is revoked, or when its owner is disabled. A token that has stopped stays stopped, also when its account is enabled again. The next request with the token gets `401` with the code `authentication_required`, and an open event stream that uses it closes within 15 seconds. `sortie admin auth off`, a restart, a role change of the owner, and a sign-out do not end a token.
 
 Using a link that replaces an existing password revokes every personal token of the user. That is usually a reset link, and an invite link for a user who already has a password does the same. Issuing a link revokes nothing. Setting the first password revokes nothing either, so a token that the host issued for a user without a password stays valid. Service account tokens are not affected.
 
