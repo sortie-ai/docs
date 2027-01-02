@@ -1450,7 +1450,7 @@ Watches the checks on Sortie's pull requests and dispatches a fix run when one f
 
 | Field              | Type            | Default         | Description |
 | ------------------ | --------------- | --------------- | ----------- |
-| `provider`         | string          | _(required)_    | CI status provider (`github`, `gitea`, or `gitlab`). Without it the other keys are ignored. |
+| `provider`         | string          | _(required)_    | CI status provider (`github`, `gitea`, or `gitlab`). Without it the reaction is off, but `max_retries`, `escalation`, `escalation_label`, and `triage` are still checked. |
 | `max_retries`      | integer         | `2`             | CI fixes per issue before escalation. |
 | `escalation`       | string          | `"label"`       | `"label"`, `"none"`, or the deprecated `"comment"`. |
 | `escalation_label` | string          | `"needs-human"` | Label applied when `escalation` is `"label"`. |
@@ -1482,13 +1482,13 @@ Observes the merge state of Sortie-managed PRs and transitions the linked tracke
 | `provider`         | string  | _(required)_    | SCM adapter kind (e.g. `"github"`). Activates the kind, and must match the provider of every other active SCM reaction. |
 | `target_state`     | string  | _(required)_    | The terminal state the linked issue moves to. No default; never inferred from `tracker.terminal_states`. |
 | `poll_interval_ms` | integer | `60000`         | Minimum interval between merge-state polls per issue. Minimum: `30000`.                              |
-| `max_retries`      | integer | `2`             | Retryable transition attempts before escalation. `0` escalates on the first failed attempt.          |
+| `max_retries`      | integer | `2`             | Retries after a first failed transition, before escalation. `0` escalates on the first failure. |
 | `escalation`       | string  | `"label"`       | Action on escalation: `"label"`, `"none"`, or the deprecated `"comment"`. See [escalation actions](/reference/reactions/#escalation-actions). |
 | `escalation_label` | string  | `"needs-human"` | Label applied when `escalation` is `"label"`.                                                    |
 
 Two `tracker` fields are required whenever `provider` is set, each reported as its own configuration error when absent: `tracker.handoff_state` must be non-empty, and `tracker.terminal_states` must be written out in front matter. `target_state` is required, and compared case-insensitively it must not equal `tracker.handoff_state`, must not be a member of `tracker.active_states`, and must be a member of `tracker.terminal_states`, both as written. `poll_interval_ms` below `30000` is rejected, not clamped. `sortie validate` reports all of these offline, before a run.
 
-Every field here, `target_state` included, is captured once when the orchestrator starts, as the other reaction kinds are; changing any of them, or either tracker prerequisite, requires a restart. Review feedback's `.sortie/scm.json` requirements apply with one exception: this kind reads `pr_number`, `owner`, and `repo`, and needs no `branch`, because it performs no checkout.
+Every field here, `target_state` included, is captured once when the orchestrator starts, as the other reaction kinds are; changing any of them requires a restart. A change to `tracker.handoff_state` or `tracker.terminal_states` applies on reload, but `target_state` is checked against them only at startup and by `sortie validate`. Review feedback's `.sortie/scm.json` requirements apply with one exception: this kind reads `pr_number`, `owner`, and `repo`, and needs no `branch`, because it performs no checkout.
 
 **Minimal:**
 
@@ -1507,7 +1507,7 @@ reactions:
     provider: github                    # required; registered SCM adapter
     target_state: done                  # required; member of tracker.terminal_states
     poll_interval_ms: 60000             # 60s between merge-state polls
-    max_retries: 2                      # transition attempts before escalation
+    max_retries: 2                      # retries after a first failed transition, before escalation
     escalation: label                   # "label", "none", or deprecated "comment"
     escalation_label: needs-human       # label applied on escalation
 ```
