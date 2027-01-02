@@ -261,26 +261,32 @@ See the [environment variables reference](/reference/environment/#var-indirectio
 
 ### Constraints
 
-Neither list has a default, on any tracker. At least one of `active_states` or `terminal_states` must be non-empty. When both are empty, Sortie refuses to start. An empty `active_states` with non-empty `terminal_states` is valid but means no issues are dispatched, and `sortie validate` warns about it. An entry that is empty or only white space fails the load on every tracker.
+A value that breaks a rule in this table fails the load: Sortie does not start, and [`sortie validate`](/reference/cli/#validate) reports the error. A reload that breaks one keeps the previous configuration. State names are compared without regard to letter case.
 
-`github`, `gitea`, and `gitlab` also require a non-empty `terminal_states`: a closed issue on those trackers reads as the first entry. An empty list fails the load, and a reload that empties it, or that breaks any rule in this section, keeps the previous configuration.
+| Field | Rule |
+| --- | --- |
+| `active_states`, `terminal_states` | At least one of the two lists is non-empty. No entry is empty or only white space. |
+| `terminal_states` | Non-empty on `github`, `gitea`, and `gitlab`, where a closed issue reads as the first entry. |
+| `handoff_state` | Not in `active_states`, where the issue would be dispatched again at once. Not in `terminal_states`, because a handoff is not a terminal outcome. |
+| `no_change_state` | Equal to `handoff_state` or a member of `terminal_states`. Requires `handoff_state`, because a run with no handoff path performs no transition. |
+| `in_progress_state` | In `active_states`; otherwise reconciliation would cancel the worker right after the transition. Not in `terminal_states`, and not equal to `handoff_state`. |
+| `handoff_evidence` | `observed`, `strict`, or `off`. |
 
-`handoff_state`, when set, must not appear in `active_states` (causes immediate re-dispatch loop) or `terminal_states` (handoff is not a terminal outcome). Jira handoff requires write permissions on the API token: `write:jira-work` (classic) or `write:issue:jira` (granular).
+An empty `active_states` beside a non-empty `terminal_states` is valid. Sortie then dispatches nothing, and `sortie validate` warns with `tracker.active_states.empty`.
 
-`no_change_state`, when set, requires `handoff_state` to be non-empty: a declared run with no handoff path performs no transition. Compared case-insensitively, its value must equal `handoff_state` or name a member of `terminal_states` as written; any other value is a configuration error.
+When an issue is already in `in_progress_state` at dispatch, Sortie makes no transition call and logs the skip at debug level. When the transition fails, the worker logs a warning and goes on to prepare the workspace.
 
-Unlike its sibling target-state fields, naming a terminal state is exactly the case `no_change_state` exists for (a handoff with no pull request and no diff put in front of a reviewer), so a terminal `no_change_state` is never the default and stays an explicit opt-in.
+Jira requires write permission on the API token for a transition to `handoff_state` or `in_progress_state`: the scope `write:jira-work` (classic) or `write:issue:jira` (granular).
 
-`in_progress_state`, when set, must appear in `active_states` (otherwise reconciliation would immediately cancel the worker after the transition). It must not appear in `terminal_states` or collide with `handoff_state`. If the issue is already in the target state at dispatch time, the transition call is skipped (debug log only). Other transition failures at runtime are non-fatal: the worker logs a warning and continues to workspace preparation. Requires the same write permissions as `handoff_state`.
+#### Workspace cleanup for terminal issues
 
-`handoff_evidence`, when set, must be one of `observed`, `strict`, or `off`. The check is a closed-set comparison that needs no network access, so an invalid value is rejected offline at startup, on dynamic reload, and by `sortie validate`.
+When Sortie removes the workspace of an issue that reached a terminal state depends on what is running:
 
-> [!NOTE]
-> Workspace cleanup for issues that reach a terminal state while no worker is running is handled by a periodic sweep, not by an instant event. The sweep runs every 60 poll cycles: with the default 30-second `polling.interval_ms`, cleanup occurs within approximately 30 minutes; with a 60-second interval, within approximately 60 minutes. When a worker is still running and reconciliation detects a terminal state, cleanup happens on the current poll tick.
->
-> On the same pass, and only after that terminal check, the sweep applies a second removal ground based on workspace age; it is opt-in and off by default (see [`workspace.retention_days`](#workspace)).
->
-> At startup Sortie runs the terminal check alone: it queries the tracker for the states of the workspace directories it finds and removes those reported terminal, and it cleans nothing on that pass if the listing or the tracker read fails.
+- **A worker runs on the issue.** The poll tick that reads the terminal state stops the worker, and Sortie removes the workspace after the worker has exited.
+- **No worker runs on it.** A periodic sweep removes the workspace. The sweep runs every 60 poll cycles, so within about 30 minutes at the default `polling.interval_ms` of 30 seconds, and within about 60 minutes at 60 seconds. It skips a [protected workspace](#protected-workspaces).
+- **Sortie starts.** It asks the tracker for the state of each workspace directory it finds and removes those whose issue is terminal. When the directory listing or the tracker read fails, it removes nothing on that pass.
+
+After its terminal check, the periodic sweep also applies [age-based retention](#age-based-retention) when that is enabled. The pass at startup does not.
 
 ### Tracker comments
 
@@ -438,57 +444,61 @@ Base directory for per-issue workspaces, and the optional age bound on how long 
 | Field            | Type    | Default                           | Description                                                          |
 | ---------------- | ------- | --------------------------------- | -------------------------------------------------------------------- |
 | `root`           | path    | `<system-temp>/sortie_workspaces` | Base directory. Per-issue subdirectories are created under this path. |
-| `retention_days` | integer | `0`                               | Maximum age in days of a workspace's latest recorded activity before the periodic sweep removes it. It also limits how long a pull request fix reaction can stay [held](/reference/reactions/#held-fix-reactions). `0` disables both. |
+| `retention_days` | integer | `0`                               | Days without recorded activity after which the periodic sweep removes a workspace. It also limits how long a [pull request fix can wait](/reference/reactions/#held-fix-reactions) while its issue is on hold. `0` disables both. |
 
 `~` expands to the user's home directory. All `$VAR` and `${VAR}` references are expanded at any position. Issue identifiers are sanitized to `[A-Za-z0-9._-]` for subdirectory names; other characters become `_`.
 
 ### Age-based retention
 
-`retention_days` bounds how long a workspace survives when its issue never reaches a terminal state. It is opt-in and off by default: a deployment that does not set the field behaves exactly as it did before, in every observable respect, with no run-history read and no age comparison on any pass. Terminal-state cleanup stays the primary mechanism and is always on.
+`retention_days` limits how long a workspace stays on disk when its issue never reaches a terminal state. The [periodic sweep](#workspace-cleanup-for-terminal-issues) applies it to every workspace directory under `root` that is not [protected](#protected-workspaces). That includes the workspace of an issue that is:
 
-The age bound is a backstop for what the terminal gate cannot reach: an issue parked in the handoff state with no automation to advance it, an issue moved to a state the configuration does not name, an issue abandoned in an active state after a permanent failure, and an issue deleted from the tracker, which reports no state at all.
+- parked in the handoff state with nothing to move it on;
+- in a state the configuration does not name;
+- left in an active state after a permanent failure;
+- deleted from the tracker, which then reports no state for it.
 
-Accepted values are `0`, which disables the bound, and any integer of `30` or greater, which enables it. A value between `1` and `29` is rejected outright, neither clamped nor rounded up:
+| Value | Effect |
+| --- | --- |
+| `0` | No age limit. |
+| `30` or more | Limit in days. Every other duration in the file is in milliseconds. |
+| `1` to `29` | Refused, not rounded: `config: workspace.retention_days: must be 0 to disable or at least 30 days` |
+| Negative | Refused: `config: workspace.retention_days: must not be negative` |
 
-```
-config: workspace.retention_days: must be 0 to disable or at least 30 days
-```
+A refused value fails the load, and `sortie validate` reports it offline as an error.
 
-A negative value is rejected as well:
+#### Workspace age
 
-```
-config: workspace.retention_days: must not be negative
-```
+Age counts from the later of two recorded times:
 
-Both are configuration-shape checks that need no network access, so `sortie validate` reports them offline, at `error` severity, before a run starts.
+- the latest run completion recorded for the workspace's issue identifier;
+- `pushed_at` in the workspace's `.sortie/scm.json`.
 
-The window is counted in days while every other duration in this file is counted in milliseconds. The departure is deliberate.
+The sweep removes a workspace when that time is older than the limit. The modification time of the directory does not count.
 
-The millisecond fields are poll intervals, timeouts, debounces, and backoff caps, all sub-hour timings where the unit is proportionate to the value. A retention window runs on the order of weeks, and thirty days written in milliseconds is `2592000000`, a figure no operator can read back or check. Drop three digits from it and an intended thirty days becomes forty-three minutes. Days keep a misconfiguration visible on the line where it is written.
+A workspace with neither time is kept. Examples are a run that never completed, and a directory that an operator, a hook, or another program created.
 
-The floor of `30` is fixed by a second window rather than chosen for taste. Pending reaction recovery rebuilds runtime reaction entries after a restart by reading `.sortie/scm.json` out of the workspace directory, and it considers a candidate only when that workspace's latest activity falls inside a thirty-day lookback. The retention window may not be set below the window reaction recovery honors, which makes one invariant true by construction: any workspace the bound may remove is one recovery would already have skipped as stale.
+#### Protected workspaces
 
-Age is measured from the later of two recorded timestamps: the most recent run completion recorded for that workspace's identifier, and the `pushed_at` value in the workspace's `.sortie/scm.json`. A workspace is removable when that anchor is older than the window.
+The sweep never removes these workspaces, whatever their age or size:
 
-Directory modification time is not used, and was rejected deliberately: lifecycle hooks, agent processes, and background tooling inside the checkout all move it, so it reports filesystem activity rather than work.
+- The issue has a running session or a waiting retry.
+- Sortie still watches the issue's pull request for a `ci_failure`, `review_comments`, `bot_review`, `auto_merge`, or `merge_conflicts` [reaction](/reference/reactions/). The protection lasts for the reaction's `watch_window_ms`, by default 24 hours for `ci_failure` and 30 minutes for the others. During a standing escalation, it lasts until the escalation ends.
 
-A workspace with neither timestamp is retained, never removed. Absence of a record is not evidence of age, and that case covers a run that never completed, a directory produced by an operator or a hook, and a directory Sortie did not create.
+`merge_completion` and `label_commands` protect no workspace, not even during an escalation. For where each window is counted from and what extends it, see [retry budgets](/reference/reactions/#retry-budgets).
 
-Two exclusions are absolute. A workspace whose issue holds an entry in the running map or the retry map is never removed, whatever its age and however large the directory. A workspace pinned by an unexpired pending reaction is excluded until that entry expires, a bound set by that reaction kind's `watch_window_ms` (30 minutes by default, up to 24 hours by default for `ci_failure`), counted from the point the [reactions reference](/reference/reactions/#retry-budgets) gives for that kind, or until its standing escalation ends, which no window ages out. A `review_comments` entry whose pull request is [waiting on a required approval](/reference/reactions/#waiting-on-a-required-approval) is held past the window too, and a [held fix reaction](/reference/reactions/#held-fix-reactions) keeps restarting its window; see the [reactions reference](/reference/reactions/#retry-budgets) for which reaction kinds pin a workspace and which do not. Everything else on disk is a candidate.
+#### Effects of a removal
 
-The sweep removes directories and does nothing else. It performs no tracker write, no source-control write, and no change to reaction state, so a workspace removed by age leaves every reaction latch exactly as it found it. Removal runs through the same path as terminal cleanup, so workspace key sanitization, containment under `root`, and the [`before_remove` hook](/guides/setup-workspace-hooks/) all apply unchanged.
+Before it removes a workspace, the sweep runs the [`before_remove` hook](/guides/setup-workspace-hooks/). It writes nothing to the tracker or the source-control host and changes no reaction.
 
-`retention_days` reloads dynamically, with no restart. A change applies on the next sweep pass, and to a held reaction at its next check.
+Workspaces with activity inside the limit stay until their issue reaches a terminal state, so the disk has to hold all of them.
 
-The bound never removes a workspace whose latest activity is inside the window, so a deployment that processes many issues quickly still holds every workspace produced during the last window. Size the disk for that, not for the steady state.
-
-Outside the sweep, the same number of days limits a hold. A fix reaction that stays held for longer, because the issue is parked, over a budget, or outside the handoff state, stops watching its pull request. Sortie applies this at the reaction's next check.
+A changed `retention_days` applies without a restart, from the next sweep. A [held fix reaction](/reference/reactions/#held-fix-reactions), which stops watching its pull request once it has been held for longer than this many days, uses the new value at its next check.
 
 > [!WARNING]
-> Changing `workspace.root` and restarting leaves old workspace directories on disk. Sortie scans only the currently configured root during startup cleanup. Remove old directory contents manually before switching roots.
+> Removal by `retention_days` cannot be undone. It deletes the source checkout, any uncommitted work, and `.sortie/scm.json`. Without a handoff hold or a standing escalation, that file is the only lasting record of the pull request's number, repository, and branch. A workspace kept aside for inspection is removed too once it passes the limit.
 
 > [!WARNING]
-> Removal by `retention_days` is irreversible. A workspace holds a source checkout, any uncommitted work in it, and the `.sortie/scm.json` metadata that is the only durable record of a pull request's coordinates. Nothing restores it. Set the field to a window longer than any workspace you expect to keep aside for inspection.
+> After `workspace.root` changes and Sortie restarts, the workspaces under the old root stay on disk. Cleanup scans only the configured root, so the old directories have to be removed by hand.
 
 ```yaml
 workspace:
@@ -602,38 +612,180 @@ hooks:
 
 ## `agent`
 
-Coding agent adapter, concurrency, timeouts, and retry behavior. These fields control the orchestrator's scheduling decisions, not the agent process itself. Adapter-specific settings use [separate pass-through blocks](#adapter-pass-through-configuration).
+Coding agent adapter, concurrency limits, budgets, timeouts, and retry delays. Settings that belong to one adapter go in its [pass-through block](#adapter-pass-through-configuration).
 
-| Field                            | Type    | Default         | Description                                                                           |
-| -------------------------------- | ------- | --------------- | ------------------------------------------------------------------------------------- |
-| `kind`                           | string  | `claude-code`   | Agent adapter identifier. Built-in adapters: `claude-code`, `codex`, `agent-client-protocol` (a generic kind driving any runtime that speaks the [Agent Client Protocol](/reference/adapter-agent-client-protocol/), named by `command`), and `mock`, which simulates a session for local testing and launches no process. Any other name fails the load. |
-| `command`                        | string or list of strings | the kind's default command | Command that launches the agent, read for the default kind only: `dispatch.default.agent` when set, otherwise `agent.kind`. It applies to kinds that run a local subprocess (`claude-code`, `codex`, `agent-client-protocol`). Every one of them except `agent-client-protocol` has a default command (`claude`, `codex app-server`), so `command` can be left out; `agent-client-protocol` has none and requires it, and it also carries the flag or subcommand that puts the named binary into protocol mode. A kind that a [`dispatch` rule](#dispatch) selects, and that is not the default kind, never reads this field and launches its own default command. Adapters that do not start a local process ignore this field. Written as a string, the value is split on whitespace into an argument vector on a local launch and run without a shell, so shell syntax is not interpreted and `~` and `$VAR` are not expanded. When [`worker.ssh_hosts`](#worker) sends the agent to a remote host, the string reaches the remote shell unsplit, so shell syntax in it is interpreted there. Sortie waits for the agent it starts and talks to it, so a string ending in `&` detaches the agent and the session cannot work. Written as a list, element zero is the program and each later element is one argument, passed exactly as written: a local launch neither splits nor expands it, and over SSH each element reaches the remote shell as one word. Use the list form when the program path or an argument contains a space. A list must not be empty, and every element must be a non-empty string. [`SORTIE_AGENT_COMMAND`](/reference/environment/#agent-variables) sets the string form and replaces a list written in the file. |
-| `max_turns`                      | integer | `20`            | Maximum turns per worker session. The worker re-checks tracker state after each turn. |
-| `max_sessions`                   | integer | `0` (unlimited) | Maximum completed sessions per issue before the orchestrator stops retrying. Must be non-negative. The separate `max_consecutive_absences` governs the consecutive-absence ceiling below. A run that a provider usage limit refused is not counted when the provider reported a future reset time, the run produced no output tokens, no turn made a model request that no token figure covers, and either the run has a token figure or the runtime is known to show every model request it makes. OpenCode is such a runtime while Sortie has its [session titles off](/reference/adapter-agent-client-protocol/#token-accounting). Every other refused run counts. Reaching this ceiling also posts one comment on the issue naming the session budget and `agent.max_sessions` as the setting that raises it. A failed CI check that Sortie queues a fix for counts too, which affects [how far to raise this ceiling](/reference/reactions/#failing-checks-and-agentmax_sessions) for a waiting fix. |
-| `max_tokens`                     | integer | `0` (unlimited) | Cumulative per-issue token ceiling, counted in tokens without prompt-cache reads: for each session, `total_tokens` less `cache_read_tokens`, floored at zero, with cache writes still counted. This holds for every agent kind; a kind that reports no cache reads counts its full `total_tokens`. Sortie sums that count over every completed session of the issue from run history, adds the running session's own, and stops once the sum reaches a non-zero budget. The dashboard, the JSON API, and the `cost_budget` tool report the same count. Three lanes evaluate it: the retry timer and the poll tick's rebuild each block the next dispatch, and Sortie stops the session already running as soon as a usage figure carries the sum to the ceiling. When this cancellation is what ends the session, it is recorded with status `budget_stopped` and increments `sortie_runs_stopped_by_budget_total`. See [how to control agent costs](/guides/control-costs/#cap-tokens-per-issue). Independent of `max_sessions` and `max_cost_usd`; the first ceiling reached wins. A run whose agent reported no token usage contributes nothing to the sum; that case and a failed token-sum query both allow the dispatch with a warning instead of blocking it. On the in-flight lane a failed read leaves the run going, unless the running session's own spend has reached the ceiling by itself, which needs no read to establish. Must be non-negative. Reaching this ceiling also posts one comment on the issue naming the token budget and `agent.max_tokens` as the setting that raises it, and counting the sessions stopped in flight when there were any. `token_warning_percent`, below, warns before this ceiling stops a run. |
-| `max_cost_usd`                   | number  | `0` (unlimited) | Per-issue ceiling on the issue's estimated cost, in US dollars. The figure is the cost recorded with each of the issue's finished runs plus the running session's live estimate, each priced under the rates in force; see [`token_rates`](#token_rates) and [`price_table`](#price_table) for where prices come from. It is Sortie's estimate, not your provider's bill, and can differ from a cost your runtime reports. Unlike `max_tokens`, it counts prompt-cache reads, because they are priced. Three lanes evaluate it, the same three as `max_tokens`: the retry timer and the poll tick's rebuild each block the next dispatch, and Sortie stops the session already running as soon as a usage figure carries the figure to the ceiling. A held issue is recorded with reason `money_budget`; when several ceilings are reached at once, `money_budget` wins over `token_budget`, which wins over `session_budget`. A session stopped in flight is recorded with status `budget_stopped`, its error stating the estimated cost against the ceiling (`Sortie stopped the run because the issue's estimated cost, $12.40, reached its limit of $10.00.`), and increments `sortie_runs_stopped_by_budget_total` with reason `money_budget`. Reaching the ceiling also posts one comment on the issue naming the money budget and `agent.max_cost_usd` as the setting that raises it, stating the estimated cost against the ceiling (prefixed `at least` when the cost is a lower bound), and counting the sessions stopped in flight when there were any. The hold clears on the next poll tick after the ceiling is raised above what the issue has used, or removed. A session stops at the first usage figure after the spend, so a run can pass the ceiling by what the agent spends before that report: about one model request for a kind whose figures arrive during each turn, a whole turn for a kind whose figures arrive when a turn ends. Leave headroom below the amount you cannot afford to exceed. A run Sortie cannot fully price, because no rate prices its model or a token class it spent has no rate, or whose usage was not fully reported, makes the figure a lower bound: the ceiling counts only what was priced, and while that lower bound is below the ceiling Sortie logs `money budget cannot be fully evaluated, allowing dispatch` and dispatches. A failed read of the issue's run history also allows the dispatch, with a warning. On the in-flight lane a failed read leaves the run going, unless the running session's own estimate has reached the ceiling by itself. The ceiling cannot be reached for a kind whose sessions report no token usage, and it holds no issue while no rate source is available. [`sortie validate`](/reference/cli/#validate) and the running service report these as the warnings `agent.max_cost_usd.no_usage_reporting` and `agent.max_cost_usd.no_rate_source`; neither blocks dispatch. The built-in price table is on by default, so runs are priced with no configuration. Must be a finite, non-negative number, written as a number or a quoted number. Overridable through `SORTIE_AGENT_MAX_COST_USD`. `token_warning_percent` applies to `max_tokens` only. While the ceiling is above `0`, the `cost_budget` tool also reports the issue's money figures; see the [agent extensions reference](/reference/agent-extensions/#cost_budget). See [how to control agent costs](/guides/control-costs/#cap-an-issues-spend-in-dollars). |
-| `max_daily_cost_usd`             | number  | `0` (no ceiling) | Instance-wide ceiling on estimated cost, in US dollars, for the current UTC calendar day, across all issues. The day starts at 00:00 UTC. Its spend is the cost recorded with every run that ended in it plus the live estimate of the sessions running now, each priced under the rates in force; see [`token_rates`](#token_rates) and [`price_table`](#price_table). It is Sortie's estimate, not your provider's bill. While the spend is at or above the ceiling, Sortie starts no new agent session. The poll tick dispatches nothing, and each candidate it holds increments `sortie_candidate_holds_total` with reason `daily_spend_ceiling`. A retry that comes due, whether a failure retry, a continuation, or a pull request reaction, is kept, not dispatched: its attempt number, error, and stored entry stay as they were, and it is checked again after `polling.interval_ms`. Sessions already running are not stopped, so the day's total can pass the ceiling by what they spend. Nothing in this setting counts against an issue's own `max_sessions`, `max_tokens`, or `max_cost_usd`. The hold ends on the first poll tick or retry check after the UTC day ends, after the ceiling is raised above the day's spend, or after it is removed, and dispatch resumes only once every reached window (day, week, month) has cleared. A run Sortie cannot fully price, or whose usage was not fully reported, makes the figure a lower bound: the ceiling counts only what was priced, and while that lower bound is below the ceiling Sortie logs `spend ceiling cannot be fully evaluated, allowing dispatch` once for the window and dispatches. A failed read of run history keeps the last result and logs `spend ceiling check failed, keeping the last result`; with no earlier result the window does not hold. [`sortie validate`](/reference/cli/#validate) and the running service warn with `agent.max_daily_cost_usd.no_usage_reporting` for a kind that reports no token usage, which the ceiling cannot count, and `agent.max_daily_cost_usd.no_rate_source` while no price source is available; neither blocks dispatch. A hold shows as the `spend_ceiling_reached` attention item, in the **Budget** card of the **Usage** section of the dashboard's **Overview**, and in the `spend_ceiling` member of `GET /api/v1/state`. Must be a finite, non-negative number, written as a number or a quoted number. Overridable through `SORTIE_AGENT_MAX_DAILY_COST_USD`. See [how to control agent costs](/guides/control-costs/#cap-what-the-whole-instance-spends). |
-| `max_weekly_cost_usd`            | number  | `0` (no ceiling) | The same ceiling for the current UTC week, which runs from Monday 00:00 UTC to the next Monday 00:00 UTC. Everything under `max_daily_cost_usd` applies, with the reason `weekly_spend_ceiling`, the warnings `agent.max_weekly_cost_usd.no_usage_reporting` and `agent.max_weekly_cost_usd.no_rate_source`, and the override `SORTIE_AGENT_MAX_WEEKLY_COST_USD`. A finished run counts in the week that contains the moment it ended, wherever it started: a run that starts on Sunday and ends after midnight counts in the following week. The reset is the next Monday at 00:00 UTC, and the week boundary does not follow the calendar month or year, so a week can span two months. |
-| `max_monthly_cost_usd`           | number  | `0` (no ceiling) | The same ceiling for the current UTC calendar month, which starts at 00:00 UTC on the first. Everything under `max_daily_cost_usd` applies, with the reason `monthly_spend_ceiling`, the warnings `agent.max_monthly_cost_usd.no_usage_reporting` and `agent.max_monthly_cost_usd.no_rate_source`, and the override `SORTIE_AGENT_MAX_MONTHLY_COST_USD`. The three ceilings are independent, and any one of them holds dispatch; each window that has reached its ceiling shows as its own `spend_ceiling_reached` attention item. While several hold, the candidate hold reason is that of the holding window that resets latest, and the longer window on a tie, so `monthly_spend_ceiling` outranks `weekly_spend_ceiling`, which outranks `daily_spend_ceiling`. Dispatch resumes only once every holding window has cleared, so a daily hold that ends while the week still holds changes nothing, and a raised or removed ceiling clears only its own window. |
-| `token_warning_percent`          | integer | `0` (off)       | Warning threshold below `max_tokens`, as a percentage of the ceiling. The threshold in tokens is that percentage of `max_tokens`, rounded up to the nearest whole token. Must be `0` to `99`; an out-of-range value is rejected as a configuration error when the configuration loads. Has no effect while `max_tokens` is `0`; [`sortie validate`](/reference/cli/#validate) reports that combination as an `ineffective_setting` warning. Evaluated on the same live per-issue token sum the ceiling reads: once when a run is dispatched and again on each usage figure while it runs. While set above `0`, the `cost_budget` tool's response always carries `warning_tokens` and `warning_reached`; `warning_reached` turns `true` once the sum reaches the threshold, and Sortie also logs one warning for that run at that point, so the agent can wrap up or hand off before `max_tokens` stops the run. A run warns at most once. See [how to control agent costs](/guides/control-costs/#warn-before-the-ceiling-stops-a-run). |
-| `max_consecutive_absences`       | integer | `3`             | Bounds how many runs in a row may be observed to have produced no evidence of work before the issue is parked. Any run that produces evidence of work resets the count to zero. The separate `max_sessions` governs the total per-issue session budget; the two ceilings are independent. Unlike `max_sessions`, `max_tokens`, and `max_cost_usd`, `0` does not mean unlimited here: `0` and negative values are rejected as a configuration error. |
-| `max_concurrent_agents`          | integer | `10`            | Global concurrency limit across all issues.                                           |
-| `max_concurrent_agents_by_state` | map     | `{}`            | Per-state concurrency limits. Keys are state names, lowercased for matching. Non-positive or non-numeric entries are silently ignored; an entry outside the range an integer setting accepts is rejected when the configuration loads instead. |
-| `turn_timeout_ms`                | integer | `3600000` (1h)  | Total timeout for a single agent turn. When the deadline passes, Sortie cancels the turn and the attempt fails as `turn_timeout`; a turn that completed or failed on its own keeps its own outcome even if it finished after the deadline. Must be positive; a non-positive value is rejected when the configuration loads. Unlike `stall_timeout_ms` below, this bound cannot be disabled. |
-| `read_timeout_ms`                | integer | `5000` (5s)     | Timeout for startup and synchronous operations. A wait that ends only once the model backend has answered, the `agent-client-protocol` `initialize` response, lasts at least 60 seconds whatever this value is. |
-| `stall_timeout_ms`               | integer | `300000` (5m)   | Inactivity timeout. On each poll tick, Sortie stops a running session that has emitted no agent event for longer than this value and schedules a retry with exponential backoff. Silence is measured from the session's latest agent event, one the worker has sent but Sortie has not yet applied included, or, before its first event, from the session's start. `0` or negative disables stall detection. A reloaded value applies from the next poll tick, to sessions already running too. |
-| `stop_grace_ms`                  | integer | `5000` (5s)     | How long an adapter waits for the agent to exit on its own after a graceful termination signal, before it force-terminates the process group. On an SSH worker host the agent gets the same period, rounded up to whole seconds, once its SSH connection closes (see [remote agent shutdown](#remote-agent-shutdown)). Must be positive and no greater than `9223372036854` (about 292 years); any other value is rejected when the configuration loads. An adapter that launches no process, such as `mock`, has no such period. Stopping one session is allowed this value plus a fixed 15 seconds for the output collection and process reaping that follow it, 20 seconds at the default. The force-terminate step itself waits for the process group to report no member left, resending the termination for up to 2 more seconds when a member needs more than one resend to clear, so a session whose process group is slow to tear down can take up to 2 seconds longer than that total. Raising `stop_grace_ms` raises both that bound and the [shutdown worker-drain ceiling](/reference/cli/#signals) by the same amount. |
-| `max_retry_backoff_ms`           | integer | `300000` (5m)   | Maximum delay cap for exponential backoff on retries. A refusal by a provider usage limit that reports when it resets is the exception: the retry waits for that reset, past this cap, for at most 7 days. |
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `kind` | string | `claude-code` | Agent adapter. See [`agent.kind`](#agentkind). |
+| `command` | string or list of strings | the kind's default command | Command that launches the agent. See [`agent.command`](#agentcommand). |
+| `max_turns` | integer | `20` | Most turns in one worker session. Sortie reads the issue's tracker state again after each turn. |
+| `max_sessions` | integer | `0` (unlimited) | Most completed sessions per issue. See [`agent.max_sessions`](#agentmax_sessions). |
+| `max_tokens` | integer | `0` (unlimited) | Most tokens per issue, without prompt-cache reads. See [`agent.max_tokens`](#agentmax_tokens). |
+| `max_cost_usd` | number | `0` (unlimited) | Highest estimated cost per issue, in US dollars. See [`agent.max_cost_usd`](#agentmax_cost_usd). |
+| `max_daily_cost_usd` | number | `0` (no ceiling) | Highest estimated cost of all issues per UTC day, in US dollars. See [instance spend ceilings](#instance-spend-ceilings). |
+| `max_weekly_cost_usd` | number | `0` (no ceiling) | The same per UTC week. |
+| `max_monthly_cost_usd` | number | `0` (no ceiling) | The same per UTC month. |
+| `token_warning_percent` | integer | `0` (off) | Percentage of `max_tokens` at which Sortie warns. See [`agent.token_warning_percent`](#agenttoken_warning_percent). |
+| `max_consecutive_absences` | integer | `3` | Runs in a row without evidence of work before the issue is parked. A run with evidence resets the count. Must be `1` or more; `0` is not unlimited here. |
+| `max_concurrent_agents` | integer | `10` | Most agents running at once, across all issues. |
+| `max_concurrent_agents_by_state` | map | `{}` | Most agents running at once per tracker state. See [per-state limits](#per-state-limits). |
+| `turn_timeout_ms` | integer | `3600000` (1h) | Longest time for one agent turn. See [`agent.turn_timeout_ms`](#agentturn_timeout_ms). |
+| `read_timeout_ms` | integer | `5000` (5s) | Timeout for startup and synchronous operations. The wait for the `initialize` response of `agent-client-protocol` is at least 60 seconds. |
+| `stall_timeout_ms` | integer | `300000` (5m) | Longest silence of a running session. See [`agent.stall_timeout_ms`](#agentstall_timeout_ms). |
+| `stop_grace_ms` | integer | `5000` (5s) | Time an agent gets to exit before it is killed. See [`agent.stop_grace_ms`](#agentstop_grace_ms). |
+| `max_retry_backoff_ms` | integer | `300000` (5m) | Longest exponential backoff delay before a retry. A usage limit that reports its reset time is waited out past this cap, for at most 7 days. |
 
-`max_concurrent_agents`, `max_concurrent_agents_by_state`, `max_retry_backoff_ms`, `max_sessions`, `max_tokens`, `max_cost_usd`, `max_daily_cost_usd`, `max_weekly_cost_usd`, `max_monthly_cost_usd`, `token_warning_percent`, and `max_consecutive_absences` reload dynamically without restart; a reloaded `max_tokens` or `max_cost_usd` reaches the sessions already running from the next poll tick onward, and applies at the next retry evaluation.
+For `max_turns`, `max_concurrent_agents`, `read_timeout_ms`, and `max_retry_backoff_ms`, `0` selects the default.
 
-A reloaded `token_warning_percent` reaches the event loop the same way: a run already in flight that has not yet warned is evaluated against the new threshold from its next usage figure, and a run dispatched after the reload starts under it.
+Every key except `max_concurrent_agents_by_state` has an [environment override](/reference/environment/#configuration-overrides), named `SORTIE_AGENT_` and the key in upper case, such as `SORTIE_AGENT_MAX_COST_USD`. When a changed value takes effect is listed under [dynamic reload](#dynamic-reload-1).
 
-All other fields apply to future dispatches only, except where the per-field Dynamic reload table at the end of this document states a finer-grained answer.
+```yaml
+agent:
+  kind: claude-code
+  command: claude
+  max_turns: 5
+  max_sessions: 3
+  max_tokens: 1500000
+  max_concurrent_agents: 4
+  stall_timeout_ms: 300000
+  max_concurrent_agents_by_state:
+    in progress: 3
+    to do: 1
+```
+
+### `agent.kind`
+
+| Kind | Runs | Default command |
+| --- | --- | --- |
+| `claude-code` | Claude Code | `claude` |
+| `codex` | Codex | `codex app-server` |
+| `agent-client-protocol` | Any runtime that speaks the [Agent Client Protocol](/reference/adapter-agent-client-protocol/), named by `command` | None; `command` is required |
+| `mock` | A simulated session for local testing, with no process | Not applicable |
+
+With any other name, Sortie does not start and `sortie validate` reports an error. When a reload brings in such a name, every poll logs `dispatch preflight failed` and Sortie dispatches nothing until the name is corrected. In a `dispatch` rule or `dispatch.default`, such a name fails the load.
+
+### `agent.command`
+
+The command launches the default kind: `dispatch.default.agent` when set, otherwise `agent.kind`. Any other kind that a [`dispatch` rule](#dispatch) selects launches its own default command and never reads this key. A kind that starts no local process, such as `mock`, ignores it.
+
+For `agent-client-protocol`, the command includes the flag or subcommand that puts the runtime into protocol mode, such as `acp` in `opencode acp`.
+
+| Form | Local launch | Launch over SSH ([`worker.ssh_hosts`](#worker)) |
+| --- | --- | --- |
+| String | Split on white space and run without a shell. Shell syntax, `~`, and `$VAR` are not interpreted. | Reaches the remote shell whole, and that shell interprets any syntax in it. |
+| List | The first element is the program and each later one is an argument. Nothing is split or expanded. | Each element reaches the remote shell as one word. |
+
+A program path or an argument that contains a space needs the list form. A list must not be empty, and each element must be a non-empty string. Over SSH, a string that ends in `&` cuts the agent off from Sortie's input, and the session cannot work. `SORTIE_AGENT_COMMAND` sets the string form and replaces a list written in the file.
+
+### Per-issue budgets
+
+`max_sessions`, `max_tokens`, and `max_cost_usd` are independent budgets of one issue, and the first one reached applies. Each must be `0` or more.
+
+- **Next run.** Sortie does not dispatch an issue that has reached a budget. The hold ends on the next poll tick after the setting is raised above what the issue has used, or is removed.
+- **Running session.** `max_tokens` and `max_cost_usd` also stop a running session, as soon as a usage figure brings the issue to the budget. The run is recorded with the status `budget_stopped` and counted in `sortie_runs_stopped_by_budget_total` with the reason `token_budget` or `money_budget`.
+- **Hold reason.** The reasons are `money_budget`, `token_budget`, and `session_budget`. When an issue has reached several budgets, the first of these in that order is recorded.
+- **Failed read of run history.** The unread budget does not hold a retry, and Sortie logs a warning. A poll tick keeps the issues already held for that budget. A running session goes on unless its own usage alone has reached the budget.
+
+Reaching a budget sends one `budget.held` event. It names the budget, the usage, the setting that raises it, and the number of sessions stopped in flight, if any. By default the event becomes a comment on the issue; once a [`tracker_comment` entry](#the-tracker_comment-destination) exists, that entry has to list `budget.held`. For an issue under a [handoff hold](/reference/reactions/#handoff-hold), Sortie sends no such event to any destination.
+
+An agent can read its remaining budget with the [`cost_budget` tool](/reference/agent-extensions/#cost_budget). To choose values, see [how to control agent costs](/guides/control-costs/).
+
+#### `agent.max_sessions`
+
+Every completed session of the issue counts. So does a failed CI check for which Sortie queues a fix, which affects [how far to raise the setting](/reference/reactions/#failing-checks-and-agentmax_sessions) for a waiting fix.
+
+A run that a provider usage limit refused does not count when all of these hold:
+
+- The provider reported a reset time in the future.
+- The run produced no output tokens.
+- No turn made a model request that lacks a token figure.
+- The run has a token figure, or its runtime is known to show every model request. OpenCode is such a runtime while Sortie has its [session titles off](/reference/adapter-agent-client-protocol/#token-accounting).
+
+#### `agent.max_tokens`
+
+The count is the sum over the issue's completed sessions plus the running one. Each session contributes `total_tokens` less `cache_read_tokens`, and never less than zero. Cache writes count. The dashboard, the JSON API, and the `cost_budget` tool report the same number. A counter that includes prompt-cache reads, as an agent's own may, shows a higher one.
+
+The rule is the same for every agent kind, so a kind that reports no cache reads counts its full `total_tokens`. A run that reported no token usage adds nothing. While the count is below the budget, Sortie then dispatches the issue and warns that the count is incomplete.
+
+#### `agent.max_cost_usd`
+
+The figure is the cost recorded with each finished run of the issue plus the live estimate of the running session. Only the live estimate follows the rates in force; a finished run keeps its recorded cost. Prices come from [`token_rates`](#token_rates) and [`price_table`](#price_table). The figure counts prompt-cache reads, and it can differ from the provider's bill and from a cost the runtime reports.
+
+The value is a finite number, and may be quoted.
+
+**Overshoot.** A session stops at the first usage figure after the spend. The issue can therefore pass the limit by about one model request for a kind with `incremental` [usage reporting](#usage-reporting-by-agent-kind), and by a whole turn for a kind with `turn_end`.
+
+**Incomplete cost.** The figure is a lower bound when a run's usage was not fully reported, or when its model or a token class it spent has no [price](#price_table). The limit counts only what was priced. While that is below the limit, Sortie dispatches and logs `money budget cannot be fully evaluated, allowing dispatch`. A comment about a reached budget shows such a cost as `at least` the amount, or as `unknown` when nothing was priced.
+
+**Stop message.** The error stored for a stopped run reads `money ceiling reached: used $12.40 of $10.00`. Sortie displays it as `Sortie stopped the run because the issue's estimated cost, $12.40, reached its limit of $10.00.`
+
+`sortie validate` reports two cases in which the limit cannot work as intended. Neither blocks dispatch, and the running service does not log them:
+
+- `agent.max_cost_usd.no_usage_reporting`: sessions of the agent kind report no token usage, so they never reach the limit.
+- `agent.max_cost_usd.no_rate_source`: no price source is configured, so no rate prices a new run. Costs already recorded still count and can hold an issue.
+
+### Instance spend ceilings
+
+`max_daily_cost_usd`, `max_weekly_cost_usd`, and `max_monthly_cost_usd` limit the estimated cost of all issues together within a UTC window. Each value is a finite number of `0` or more, and may be quoted.
+
+| Setting | Window | Hold reason |
+| --- | --- | --- |
+| `max_daily_cost_usd` | Calendar day, from 00:00 UTC | `daily_spend_ceiling` |
+| `max_weekly_cost_usd` | Monday 00:00 UTC to the next Monday 00:00 UTC, across month and year boundaries | `weekly_spend_ceiling` |
+| `max_monthly_cost_usd` | Calendar month, from 00:00 UTC on the first | `monthly_spend_ceiling` |
+
+The spend of a window is the recorded cost of every run that ended in it plus the live estimates of the sessions running now. A run that starts on Sunday and ends after midnight counts in the new week. The estimate follows the same rules as [`agent.max_cost_usd`](#agentmax_cost_usd).
+
+#### While a ceiling is reached
+
+Any one ceiling whose spend is at or above its value holds the whole instance:
+
+- No new session starts. Each candidate that could otherwise start increments `sortie_candidate_holds_total` with the hold reason.
+- Running sessions are not stopped, so the spend can pass the ceiling by what they use.
+- A retry, continuation, or pull request reaction that comes due is kept with its attempt number and error, and checked again after `polling.interval_ms`. Under `--once`, Sortie drops its claim on the issue instead.
+- Nothing counts against the [budgets of an issue](#per-issue-budgets).
+
+Each reached window ends its hold when the window ends, or when its own ceiling is raised above the spend or removed. Dispatch resumes on the first poll tick or retry check after every reached window has cleared. While several hold, the recorded reason is that of the window that resets last, and on a tie that of the longer window.
+
+The hold is visible as one `spend_ceiling_reached` attention item per window, in the **Budget** card of the **Usage** section on the dashboard's **Overview**, and in `spend_ceiling` of [`GET /api/v1/state`](/reference/http-api/#get-apiv1state-system-state).
+
+#### Spend that cannot be read or priced
+
+- **Incomplete cost.** A run that is not fully priced or reported makes the spend a lower bound. While that is below the ceiling, Sortie dispatches and logs `spend ceiling cannot be fully evaluated, allowing dispatch` once per window.
+- **Failed read of run history.** Sortie keeps the last result of the same window and logs `spend ceiling check failed, keeping the last result`. Without an earlier result, the window does not hold.
+- **Warnings.** `sortie validate` reports `agent.<setting>.no_usage_reporting` for a kind whose spend the ceiling cannot count, and `agent.<setting>.no_rate_source` when no price source is configured. Here `<setting>` is the name of the ceiling, such as `max_daily_cost_usd`. Neither blocks dispatch.
+
+### `agent.token_warning_percent`
+
+A value from `1` to `99` sets a warning threshold at that percentage of `max_tokens`, rounded up to a whole token. `0` turns the warning off, and any other value fails the load. The setting does not apply to `max_cost_usd`.
+
+Sortie compares the threshold with the [`agent.max_tokens`](#agentmax_tokens) count when it dispatches a run and at each usage figure after that. When the count reaches the threshold, Sortie logs one warning for the run, and `warning_reached` in the `cost_budget` tool becomes `true`. The agent can then finish or hand off before the budget stops it.
+
+While `max_tokens` is `0`, the setting has no effect: `cost_budget` omits `warning_tokens` and `warning_reached`, and `sortie validate` warns with `ineffective_setting`.
+
+### Per-state limits
+
+The keys of `max_concurrent_agents_by_state` are state names in any letter case. An entry that is not a positive number is ignored; Sortie logs nothing, but `sortie validate` warns with `type_mismatch`. A number too large or too small to be stored as an integer fails the load.
+
+### `agent.turn_timeout_ms`
+
+When the time is up, Sortie cancels the turn and the attempt fails as `turn_timeout`. A turn that completed or failed by itself keeps its own outcome, even if it finished after the deadline. The value must be positive, so this timeout cannot be turned off.
+
+### `agent.stall_timeout_ms`
+
+On each poll tick, Sortie stops a session that has sent no agent event for longer than this value, and schedules a retry with exponential backoff. Silence counts from the latest event the worker sent, or from the start of the session before its first event. `0` or a negative value turns the check off.
+
+### `agent.stop_grace_ms`
+
+After a graceful termination signal, the adapter waits this long for the agent to exit, then kills its process group. On an SSH host the period starts when the [SSH connection closes](#remote-agent-shutdown) and is rounded up to whole seconds. A kind that launches no process, such as `mock`, has no such period.
+
+The value must be from `1` to `9223372036854` (about 292 years); any other value fails the load.
+
+Stopping one session may take this value plus 15 seconds, which is 20 seconds at the default. An `agent-client-protocol` session whose processes are slow to end can take up to 2 seconds more. Raising the value raises that limit and the [shutdown worker-drain ceiling](/reference/cli/#signals) by the same amount.
 
 ### Converted agent kinds
 
-A retired agent kind has no adapter, but Sortie converts it onto a replacement kind at load instead of refusing it. The list of retired kinds is empty: every unregistered name fails the load.
+A retired agent kind has no adapter, but Sortie converts it onto a replacement kind at load instead of refusing it. The list of retired kinds is empty: every unregistered name is refused, as described under [`agent.kind`](#agentkind).
 
 When a kind is retired, the conversion covers `agent.kind`, `dispatch.default.agent`, each `dispatch.rules[i].agent`, and the kind's settings blocks. It happens in memory, and Sortie never rewrites `WORKFLOW.md`. Sortie reports one [`agent.kind.retired`](/reference/cli/#advisory-warnings) warning per converted kind, and a setting the conversion cannot carry fails the load. The conversion is temporary: a later release removes it, and the name then fails like any other unknown kind.
 
@@ -693,38 +845,37 @@ See each kind's own adapter reference for the exact mechanism, and the [Agent Cl
 
 ### Usage reporting by agent kind
 
-Every agent kind Sortie ships declares when a session's token figure reaches the orchestrator and what the figure attributes to. Sortie derives the pair from the usage sources the kind attaches, which are the same on a local launch and over SSH, and fixes it for the session at dispatch; neither the kind's own block nor the runtime a command starts changes it. The [JSON API](/reference/http-api/#get-apiv1state-system-state) carries the pair on each running entry as `usage_arrival` and `usage_attribution`, and carries `usage_arrival` for each agent kind the workflow dispatches under `config`. The dashboard prints it under **Usage reporting** in [**Workflow**](/reference/dashboard/#workflow): `<kind>: reports tokens` for `incremental` and `turn_end`, `reports none` for `none`, and `not declared` for any other value. For what a run records about where its figure came from and when it is a lower bound, see [spend measurement](/concepts/spend-measurement/).
+The agent kind decides when the token figures of a session reach Sortie and what they describe. The kind's settings block, the runtime that `command` starts, and a launch over SSH do not change either.
 
-| Agent kind | `usage_arrival` | `usage_attribution` | Where the figure comes from |
+| Agent kind | `usage_arrival` | `usage_attribution` | Source of the figure |
 |---|---|---|---|
-| `claude-code` | `incremental` | `per_model` | Streamed `assistant` events carry a figure for each model request while the turn runs. The turn's `result` events settle it when the process exits, and the session journal settles a turn they do not cover. See [Claude Code adapter reference](/reference/adapter-claude-code/#token-accounting). |
-| `codex` | `incremental` | `per_model` | The app-server's token-usage notification, sent after each model request, carries a total cumulative over the thread, and Sortie takes the run's figure from it by subtracting what the thread held before the run. The thread's rollout file settles a turn the notifications leave unsettled. See [Codex adapter reference](/reference/adapter-codex/#token-accounting). |
-| `agent-client-protocol` | `turn_end` | `session_total` | The usage declaration Sortie selects for the session's runtime: the `usage` member of the `session/prompt` result, the runtime's own records, or both. A turn whose records name the serving model is split by that model. Kiro CLI reports credits and no token figure. See [Agent Client Protocol adapter reference](/reference/adapter-agent-client-protocol/#token-accounting), [Gemini CLI on the Agent Client Protocol](/reference/agent-client-protocol-gemini/), and [Kiro CLI credits](/reference/agent-client-protocol-kiro/#spend-in-credits). |
-| `mock` | `incremental` | `session_total` | Canned figures from a simulated session; the kind launches no process. `mock.report_token_usage` and `mock.model_name` decide whether a session emits figures and which model they name, not the declared pair. |
+| `claude-code` | `incremental` | `per_model` | Streamed events and the session journal. See [token accounting](/reference/adapter-claude-code/#token-accounting). |
+| `codex` | `incremental` | `per_model` | Token-usage notifications and the thread's rollout file. See [token accounting](/reference/adapter-codex/#token-accounting). |
+| `agent-client-protocol` | `turn_end` | `session_total` | The prompt result, the runtime's own records, or both. See [token accounting](/reference/adapter-agent-client-protocol/#token-accounting). |
+| `mock` | `incremental` | `session_total` | Canned figures. `mock.report_token_usage` decides whether a session sends any, and `mock.model_name` which model they name. |
 
-Every kind in the table can carry a token figure on every launch, so none declares `none`. A session can still end with no figure: a Kiro CLI session, a runtime on `agent-client-protocol` that sends no `usage` member, or a `mock` session with `report_token_usage: false`. Sortie records such a run as unmeasured, and with `agent.max_tokens` set it logs `run reported no token usage, token ceiling could not bound it` when the run ends. The run adds nothing to `agent.max_tokens`, and `agent.turn_timeout_ms` still bounds it.
+- **`incremental`**: a figure arrives after each model request, while the turn runs.
+- **`turn_end`**: at most one figure arrives per turn, when its work is over.
+- **`per_model`**: a figure names the model it belongs to.
+- **`session_total`**: a figure counts for the session, and the kind does not guarantee that it names a model. On `agent-client-protocol`, a turn whose records name the serving model is still split by that model.
 
-`agent.token_warning_percent` is checked at dispatch against the issue's completed sessions and then against each figure the running session reports, so a session that reports nothing reaches it only through what the issue's completed sessions add up to. The `cost_budget` tool's `warning_reached` reads `used_tokens`, the issue's completed sessions plus the running session's own figure. See [how to control agent costs](/guides/control-costs/#cap-tokens-per-issue) for what the ceiling does when a session reaches it, and the [logging guide](/guides/monitor-with-logs/#token-ceiling-stops-a-run-in-flight) for the records that surround it.
+The [JSON API](/reference/http-api/#get-apiv1state-system-state) reports both values. The dashboard's [**Workflow**](/reference/dashboard/#workflow) screen shows the arrival under **Usage reporting**: `<kind>: reports tokens` for `incremental` and `turn_end`, `reports none` for `none`, and `not declared` for anything else. No kind in the table declares `none`.
 
-A session's API request count is a count of requests only where figures arrive during each turn, the one arrival that emits a figure per model API request. The API's `api_request_count` carries a number for such a session while no turn has begun or once a figure has arrived. It carries no count for one whose first turn has begun with nothing counted, or for any other session.
+Only an `incremental` session has an API request count. `api_request_count` is a number before the first turn begins and again once a figure has arrived, and `null` otherwise.
 
-[`token_rates`](#token_rates) prices a session from the token figure it reports, so a session that reports none has nothing to price. [`sortie validate`](/reference/cli/#validate) warns with `agent.kind.no_usage_reporting`, `agent.max_cost_usd.no_usage_reporting`, and `agent.kind.no_cost_estimate` only for an agent kind that can carry no token figure on any session the configuration produces, which no kind in the table is. A session that ends with no figure draws none of these warnings.
+#### Sessions without a token figure
 
-```yaml
-agent:
-  kind: claude-code
-  command: claude
-  max_turns: 5
-  max_sessions: 3
-  max_tokens: 1500000
-  max_concurrent_agents: 4
-  stall_timeout_ms: 300000
-  max_concurrent_agents_by_state:
-    in progress: 3
-    to do: 1
-```
+A session can end without a figure although its kind reports usage:
 
-Agents can read the remaining token budget mid-session through the `cost_budget` tool; see the [agent extensions reference](/reference/agent-extensions/) for the tool contract and [how to control agent costs](/guides/control-costs/) for budget strategy.
+- a [Kiro CLI session](/reference/agent-client-protocol-kiro/#spend-in-credits), which reports credits;
+- a session of another `agent-client-protocol` runtime that sends no `usage` member and keeps no records Sortie can read;
+- a `mock` session with `report_token_usage: false`.
+
+Sortie records such a run as unmeasured, and no cost is estimated for it. The run adds nothing to [`agent.max_tokens`](#agentmax_tokens), and with that budget set Sortie logs `run reported no token usage, token ceiling could not bound it` when the run ends. It can reach the `token_warning_percent` threshold only through the issue's completed sessions. `agent.turn_timeout_ms` still limits each of its turns.
+
+`sortie validate` does not warn about such a session. Its checks `agent.kind.no_usage_reporting`, `agent.kind.no_cost_estimate`, and `agent.<setting>.no_usage_reporting`, where `<setting>` is `max_cost_usd` or an [instance spend ceiling](#instance-spend-ceilings), cover a kind that can never report a figure, which is none of the kinds in the table.
+
+For the source and completeness recorded with each run, see [spend measurement](/concepts/spend-measurement/).
 
 ---
 
@@ -1063,19 +1214,31 @@ Entries of [`dispatch.partials`](#partials) follow these path rules too.
 
 ### Partials
 
-`dispatch.partials` lists the files that hold the `define` blocks prompt templates share. The prompt templates of a workflow are the body of WORKFLOW.md, the `dispatch.default.template` file, and each rule `template` file. Each of them calls a shared block with `{{ template "name" . }}`; the syntax is under [Define blocks and calls](#define-blocks-and-calls). A block that a template defines itself is visible to that template only.
+`dispatch.partials` names the files whose `define` blocks the prompt templates of a workflow share. Those templates are the body of WORKFLOW.md, the `dispatch.default.template` file, and each rule `template` file. A template calls a block with `{{ template "name" . }}`; see [define blocks and calls](#define-blocks-and-calls).
 
-| Field      | Type            | Default    | Description |
-| ---------- | --------------- | ---------- | ----------- |
-| `partials` | list of strings | _(absent)_ | Paths or glob patterns, relative to the WORKFLOW.md directory. Absent, `null`, and `[]` select nothing. |
+#### Partial file selection
 
-- **Paths.** An entry follows the rules of [Template paths](#template-paths): an absolute entry, a `~`-prefixed entry, and an entry that leaves the WORKFLOW.md directory tree fail the load. `$VAR` is not expanded. A selected file that resolves outside the tree through a symlink fails the load, and so does a selected file that is not a regular file, a directory included. An entry that is not text, or is empty or only white space, fails the load.
-- **Patterns.** An entry that contains `*`, `?`, `[`, or `\` is a glob pattern and selects every matching file in lexical order; any other entry names one file. Only the entry takes part in the match, so a glob character in the path of the WORKFLOW.md directory changes nothing. `*` and `?` match within one path element and never `/`. `**` has no recursive meaning and matches as `*` does: `partials/**/*.md` selects the `.md` files exactly one directory below `partials`, and none directly in it. Write `/` between path elements on every OS. On Windows `\` also separates path elements; elsewhere it escapes the next character.
-- **Dot files.** A pattern skips a matched file whose name starts with `.`, such as an editor lock file named `.#shared.md`, unless the last element of the entry starts with `.`. An entry that names a file in full always selects it.
-- **No match.** A pattern that matches no file fails the load with `matches no file`, and a malformed pattern with `malformed glob pattern`. An entry without a pattern character that names a missing file fails with the cause the filesystem reports.
-- **Order.** Files load in list order, and in lexical order within one pattern. A file that several entries select loads once, at its first position. Every block of every partial is visible to every prompt template whatever the order; the order decides only which of two files that define one name the error names as the earlier definition.
-- **Content.** A partial carries no front matter. It holds `define` blocks only: white space and comments may stand outside them, and any other text or action outside a block fails the load, a `{{ block }}` action included, because the text of a partial is never rendered by itself. A block may call any block visible to the template that reaches it, including a block that only that template defines. A call that no block answers is reported at its line in the partial and ends with `, reached from <template file>`.
-- **Names.** A name has one source in each template: a partial or the template itself, never two files. Two partials that define one name fail the load with `template "<name>" is already defined in <file>`, reported in the later file and naming the earlier one. A prompt template that defines a name a partial defines fails the same way, in the template; `{{ block }}` defines its name as `{{ define }}` does, so it cannot override a partial. The name `prompt` is reserved and fails with `template name "prompt" is reserved for the prompt template`. Two prompt templates may define the same name, because each compiles with the partials and with its own blocks only.
+Each entry of the list is a path relative to the WORKFLOW.md directory and follows the rules of [template paths](#template-paths). `$VAR` is not expanded.
+
+- **Path.** An entry without a pattern character names one file, which can be a dot file.
+- **Pattern.** An entry that contains `*`, `?`, `[`, or, outside Windows, `\` selects every matching file. It skips a file whose name starts with `.`, such as the editor lock file `.#shared.md`, unless the last element of the entry starts with `.` too.
+
+In a pattern:
+
+- `*` and `?` match within one path element, never `/`.
+- `**` is not recursive and matches as `*` does. `partials/**/*.md` selects the `.md` files exactly one directory below `partials`, and none directly in it.
+- `/` separates path elements on every OS. On Windows `\` is a separator too; elsewhere it escapes the next character.
+- A pattern character in the path of the WORKFLOW.md directory itself has no effect.
+
+Files load in list order, and in lexical order within one pattern. A file that several entries select loads once, at its first position. An entry that selects no file fails the load, and so does one that selects a directory, such as `partials/*` beside a subdirectory.
+
+#### Blocks in a partial
+
+A partial holds `define` blocks. Only white space and comments can stand outside them; front matter, other text, or a `{{ block }}` action there fails the load. A file that begins with `---` counts as having front matter.
+
+- **Visibility.** Every prompt template sees every block of every partial, in whatever order the files load. A block that a prompt template defines is visible to that template only, so two prompt templates can define the same name.
+- **Calls.** A block can call any block visible to the template that reaches it, including one that only that template defines.
+- **Names.** Within one template, a name comes from one file. The load fails when two partials define the same name, or when a prompt template defines a name from a partial, with `define` or with `block`. A template therefore cannot override a partial. The load order decides only which of two partials the error names as the earlier one. The name `prompt` is reserved.
 
 ```yaml
 dispatch:
@@ -1113,13 +1276,13 @@ Fix {{ .issue.identifier }}: {{ .issue.title }}
 
 `prompts/feature.md` is the same with `Build` and its own `verify_step`. The WORKFLOW.md body of this workflow does not call `checklist`; a body that did would need its own `verify_step` too.
 
-For the load and reload behavior of partial files, see [Freeze and reload](#freeze-and-reload); for the error each fault draws, see [Validation](#validation) and [startup and configuration errors](/reference/errors/#startup-and-configuration-errors). `sortie validate` also warns about a block that no template calls; see [advisory warnings](/reference/cli/#advisory-warnings).
+An edited partial applies as described under [freeze and reload](#freeze-and-reload). The message for each fault is in [startup and configuration errors](/reference/errors/#startup-and-configuration-errors), and `sortie validate` also [warns](/reference/cli/#advisory-warnings) about a block that no template calls.
 
 ### Freeze and reload
 
 An issue keeps its agent kind, template, and rule until its claim is released. What the selection contains is read from WORKFLOW.md at the start of every attempt: the first dispatch, each retry, and each reaction continuation.
 
-That covers the settings block (the rule's block laid over the top-level block of the kind, as in [Rule settings blocks](#rule-settings-blocks)), the template text, the `stage` label that hooks receive as `SORTIE_STAGE`, and the `agent.*` timeouts. A change to a settings block, in a rule or at the top level, therefore applies from the next attempt without a restart, including for a claim that is already held. A running session never changes settings.
+That covers the settings block (the rule's block laid over the top-level block of the kind, as in [Rule settings blocks](#rule-settings-blocks)), the template text, the `stage` label that hooks receive as `SORTIE_STAGE`, and the `agent.*` timeouts except `agent.stall_timeout_ms`. A change to a settings block, in a rule or at the top level, therefore applies from the next attempt without a restart, including for a claim that is already held. A running session keeps the settings and the template text that its attempt started with. The exceptions, such as `agent.stall_timeout_ms` and `agent.max_tokens`, are in the [dynamic reload](#dynamic-reload-1) table.
 
 A retry or continuation that resumes a session keeps the session identifier across a change of `model` or `effort` and sends the settings it resolved. A change of settings does not end the session by itself.
 
@@ -1386,51 +1549,9 @@ reactions:
 
 ## `notifications`
 
-The destinations for Sortie's outbound messages. Each entry is one destination, and its `events` list names the event types it receives. Two producers feed the list: the agent, through the `notify_operator` tool (event `agent.message`), and Sortie itself, which produces every other event in the [catalog](#event-catalog). Routing depends only on the configuration and the event type. The agent never chooses a destination, and an event reaches only the entries that list it.
+The destinations for Sortie's outbound messages. The value is a list, and each entry is one destination, so a second channel is a second entry. The `events` of an entry name the event types it receives. The agent produces `agent.message` through the [`notify_operator` tool](/reference/agent-extensions/#notify_operator), and Sortie produces every other event in the [catalog](#event-catalog).
 
-The value is a sequence: a second channel is a second entry. The `notify_operator` tool is registered only when at least one entry receives `agent.message`; otherwise the agent is never offered it. The tool contract (input schema, response shapes, error kinds) lives in the [agent extensions reference](/reference/agent-extensions/#notify_operator). To choose events for a deployment, see [how to route Sortie's events to the issue, Slack, or a webhook](/guides/route-notifications/).
-
-Each entry accepts these typed fields:
-
-| Field             | Type            | Default      | Description |
-| ----------------- | --------------- | ------------ | ----------- |
-| `kind`            | string          | _(required)_ | Destination discriminator. Built-in values: `webhook`, `slack`, `telegram`, `discord`, and the reserved `tracker_comment`. |
-| `events`          | list of strings | `[agent.message]` for `webhook`, `slack`, `telegram`, and `discord`; _(required)_ for `tracker_comment` | The event types the entry receives. Each name must come from the [catalog](#event-catalog), none may repeat, and there is no wildcard. An entry of any of those four kinds that omits the key receives `agent.message` only, which is deprecated. A `tracker_comment` entry must write the key; `[]` means only the comments that deprecated settings enable. |
-| `max_per_session` | integer         | `20`         | Cap on the agent's own `notify_operator` calls for the whole agent run. `0` selects the default (`20`); it never means unlimited. Must be non-negative. It has no effect on an entry that does not receive `agent.message`, and a `tracker_comment` entry rejects it. |
-| `templates`       | map             | _(none)_     | Your own text for an event, in place of Sortie's. Each key is an event type the entry lists. The value is a template string, or for an event with cases, a map from case name to template string. Accepted on `slack`, `telegram`, `discord`, and `tracker_comment`; `webhook` rejects it. An event without a template keeps Sortie's text. `$VAR` references are not resolved in it. Syntax, functions, and variables: [Notification templates](/reference/notification-templates/#where-templates-go). |
-| `locale`          | string          | `en`         | A BCP 47 language tag, such as `en` or `pt-BR`, that selects the plural forms the entry's templates use. Accepted on the same kinds as `templates`; `webhook` rejects it. `$VAR` references are not resolved in it. See [Notification templates](/reference/notification-templates/#where-templates-go). |
-
-Every other key in an entry of those four kinds has `$VAR` and `${VAR}` references resolved on string values, the same mechanism as [adapter pass-through configuration](#adapter-pass-through-configuration). Per-backend fields:
-
-| `kind`    | Field         | Description                                                               |
-| --------- | ------------- | -------------------------------------------------------------------------- |
-| `webhook` | `url`         | Endpoint that receives an HTTP POST of the notification as a JSON object. |
-| `slack`   | `webhook_url` | Slack incoming webhook URL that receives a Slack-shaped JSON body.        |
-| `telegram` | `bot_token` | Required. The bot's token, as a `SORTIE_`-prefixed environment reference. |
-| `telegram` | `chat_id` | Required. The target chat, written as an integer, as a string of digits, or as the `@username` of a public channel or supergroup. A negative id, such as that of a group, is accepted. |
-| `discord` | `webhook_url` | Required. Discord channel webhook URL that receives a JSON body with a `content` field. |
-| `discord` | `allowed_mentions` | Optional. A map with a `users` list and a `roles` list, each of at most 100 ids and each optional. An id is a non-negative integer or a string of ASCII digits. Without the key, no message pings anyone; with it, only the listed users and roles can. See [What each destination receives](#what-each-destination-receives). |
-| `tracker_comment` | _(none)_ | Takes only `kind`, `events`, `templates`, and `locale`. Any other key is rejected. |
-
-The URL is the only setting a `webhook` or `slack` backend has, the URL and `allowed_mentions` are the only settings a `discord` backend has, and the bot token and chat are the only settings a `telegram` backend has. There is no key for headers, authentication, a Slack channel, a message format, or a timeout, and every send is a JSON POST with a fixed 10-second timeout. A key a backend does not read is ignored without an error, and `sortie validate` reports no warning for it, so a misspelled or unsupported key has no effect.
-
-A credential for the endpoint has to be part of the URL: a user and password written into it, such as `https://user:password@host/path`, are sent as HTTP Basic authentication. A `telegram` backend sends to `https://api.telegram.org`, with the bot token as part of the request path. Sortie registers every endpoint URL and the `bot_token` as secrets and masks them in logs, and a failed send is reported by category only (for example `unauthorized (HTTP 403)`, `rate limited (HTTP 429)`, `timeout`), never with the URL or the response body; see [secrets and credential handling](/concepts/security/#secrets-and-credential-handling).
-
-When more than one entry receives `agent.message` and sets `max_per_session`, the effective cap is the maximum non-zero value across those entries, falling back to `20` when every one is `0` or unset. The cap applies to the whole agent run: every turn and every tool server process the run spawns share one count. A retry or a continuation of a resumed session starts a new run and a new count.
-
-Events Sortie produces never count against the cap, and an agent that has used its cap never suppresses one. See the [agent extensions reference](/reference/agent-extensions/#notify_operator) for how calls are counted and what happens when the count cannot be established.
-
-> [!WARNING]
-> Backend secrets must be references to `SORTIE_`-prefixed environment variables (`$SORTIE_NAME` or `${SORTIE_NAME}`). The prefix is required for an entry that receives `agent.message`: the `notify_operator` tool runs in a separate `sortie mcp-server` process that receives only `SORTIE_`-prefixed variables, and a reference without the prefix, or to an unset variable, resolves to the empty string there and surfaces as a fatal sidecar startup error at session start rather than a notification posted nowhere.
->
-> An entry that receives only events Sortie produces is built in the main process alone, where the prefix is not required. Use the prefix on every notification secret anyway, so adding `agent.message` to the entry later does not break it.
-
-`sortie validate` checks the section's shape: a sequence of maps, a non-empty `kind`, a non-negative `max_per_session`, the `events` and `tracker_comment` rules below, and the `templates` and `locale` of every entry. For an entry that receives an event Sortie produces, it also builds the destination, which catches an unknown `kind`, a required secret that resolved to the empty string, and a malformed `allowed_mentions`. It cannot build that destination for an entry that receives only `agent.message`, because the main process never builds that entry.
-
-> [!NOTE]
-> Environment variable overrides for `notifications` fields are not supported. Backend configuration must come from WORKFLOW.md; environment values reach a backend only through `$VAR` references inside its entry.
-
-The `webhook` backend is an outbound POST to an operator-supplied endpoint. Sortie has no inbound webhook receiver of its own (it discovers tracker state only by polling), so this is the only kind of webhook Sortie has.
+The configuration and the event alone decide where a message goes; the agent never chooses a destination. A [`tracker_comment` destination](#the-tracker_comment-destination) can also receive events that no entry lists.
 
 ```yaml
 notifications:
@@ -1444,6 +1565,67 @@ notifications:
     url: $SORTIE_OPS_WEBHOOK_URL
     events: [session.started, session.completed, session.stopped, session.failed]
 ```
+
+To choose events for a deployment, see [how to route Sortie's events to the issue, Slack, or a webhook](/guides/route-notifications/).
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `kind` | string | _(required)_ | Destination type: `webhook`, `slack`, `telegram`, `discord`, or `tracker_comment`. |
+| `events` | list of strings | `[agent.message]`; _(required)_ for `tracker_comment` | Event types the entry receives. See [events of an entry](#events-of-an-entry). |
+| `max_per_session` | integer | `20` | Cap on the agent's own messages in one run. See [message cap](#message-cap). |
+| `templates` | map | _(none)_ | Text for an event in place of Sortie's. See [where templates go](/reference/notification-templates/#where-templates-go). |
+| `locale` | string | `en` | Language tag, such as `pt-BR`, that selects the plural forms in `templates`. |
+
+`slack`, `telegram`, `discord`, and `tracker_comment` accept `templates` and `locale`; `webhook` rejects them. `$VAR` references are not resolved in either.
+
+A `tracker_comment` entry takes `kind`, `events`, `templates`, and `locale`, and rejects any other key. The other kinds also take [backend settings](#backend-settings).
+
+No environment variable overrides a key of this section. A value from the environment reaches a backend only through a `$VAR` reference in its entry.
+
+### Events of an entry
+
+Each name must be in the [catalog](#event-catalog) and may appear once. There is no wildcard.
+
+| `events` | `webhook`, `slack`, `telegram`, `discord` | `tracker_comment` |
+| --- | --- | --- |
+| Absent or `null` | The entry receives `agent.message`. This form is [deprecated](#deprecated-forms). | The load fails. |
+| `[]` | The entry receives nothing. | The entry receives only the events that [deprecated settings](#deprecated-forms) enable. |
+
+### Backend settings
+
+| `kind` | Field | Required | Value |
+| --- | --- | --- | --- |
+| `webhook` | `url` | Yes | Endpoint that receives the notification as a JSON object. |
+| `slack` | `webhook_url` | Yes | Slack incoming webhook URL. |
+| `telegram` | `bot_token` | Yes | Token of the bot. |
+| `telegram` | `chat_id` | Yes | An integer or a string of digits, negative for a group, or the `@username` of a public channel or supergroup. |
+| `discord` | `webhook_url` | Yes | Discord channel webhook URL. |
+| `discord` | `allowed_mentions` | No | Map with the optional lists `users` and `roles`. Without it, no message pings anyone. See [Discord mentions](#discord-mentions). |
+
+String values in these fields resolve `$VAR` and `${VAR}` references, as in [adapter pass-through blocks](#adapter-pass-through-configuration).
+
+A backend has no other settings, so there is no key for headers, authentication, a Slack channel, a message format, or a timeout. Sortie ignores any other key in the entry, and `sortie validate` does not warn about it. Inside `allowed_mentions`, an unknown key is an error.
+
+Every send is a JSON POST with a timeout of 10 seconds. `telegram` sends to `https://api.telegram.org` with the bot token in the request path. An endpoint that needs credentials takes them in the URL: `https://user:password@host/path` sends HTTP Basic authentication.
+
+Sortie masks every endpoint URL and the `bot_token` in its logs. A failed send is reported by category, such as `unauthorized (HTTP 403)`, `rate limited (HTTP 429)`, or `timeout`, without the URL or the response body. See [secrets and credential handling](/concepts/security/#secrets-and-credential-handling).
+
+> [!WARNING]
+> In an entry that receives `agent.message`, a secret has to be a reference to a variable with the `SORTIE_` prefix (`$SORTIE_NAME` or `${SORTIE_NAME}`). The `notify_operator` tool runs in a separate `sortie mcp-server` process that receives only variables with that prefix. Any other reference, or one to an unset variable, is empty there, and the tool server fails when the session starts.
+>
+> An entry that receives only events Sortie produces works without the prefix, until `agent.message` is added to it.
+
+### Message cap
+
+`max_per_session` counts the agent's `notify_operator` calls over a whole run, all turns together. A retry, or a new run that resumes the session, starts a new count. It must be `0` or more, and `0` selects the default, not an unlimited number. The setting has no effect on an entry that does not receive `agent.message`.
+
+When several entries receive `agent.message`, the highest value written in them applies to all. An entry with `0` or without the key is left out of the comparison, and the cap is `20` when no entry sets a value above `0`. Events Sortie produces do not count against the cap, and an entry that lists them still receives them once the cap is used up. For the details of counting, see [how `notify_operator` works](/reference/agent-extensions/#how-it-works-3).
+
+### What `sortie validate` checks in `notifications`
+
+For every entry, the command checks the shape of the list, `kind`, `events`, `max_per_session`, `templates`, `locale`, and the `tracker_comment` rules.
+
+For an entry that receives an event Sortie produces, it also builds the destination. That finds an unknown `kind`, a required value that is missing or resolved to an empty string, and a malformed `allowed_mentions`. For an entry that receives only `agent.message`, these faults stay unreported until the tool server starts. An unknown `kind` is the exception when the entry has `templates` or `locale`.
 
 ### Event catalog
 
@@ -1505,27 +1687,53 @@ The destination follows these rules:
 
 ### What each destination receives
 
-For an event Sortie produces, the `title` is `<issue key>: <event type>`, the `severity` is the catalog severity, and the `body` is the same text the tracker comment carries. A [template](/reference/notification-templates/#where-templates-go) replaces that text for the event it names on `slack`, `telegram`, `discord`, and `tracker_comment`; the `webhook` payload is never templated.
+For an event Sortie produces, the message has these parts:
 
-The `slack` backend posts a Slack incoming-webhook body whose `text` field is the severity in uppercase and the title on one line, then the body. A stop statement follows after a blank line, as written:
+- **Title**: `<issue key>: <event type>`. Where the key alone is ambiguous, it is the qualified form, such as `owner/repo#9`.
+- **Severity**: the one in the [catalog](#event-catalog).
+- **Body**: the text of the [tracker comment](#the-tracker_comment-destination), without the agent's stop statement.
+- **Stop statement**: the agent's own text, when the event carries one.
+
+On `slack`, `telegram`, `discord`, and `tracker_comment`, a [template](/reference/notification-templates/#where-templates-go) replaces the text of the event it names. The `webhook` payload takes no template.
+
+#### Slack, Telegram, and Discord text
+
+These backends send the same text: the severity in uppercase and the title on one line, then the body, then the stop statement after a blank line. A `slack` message looks like this:
 
 ```json
 {"text": "[WARNING] PROJ-42: session.stopped\nSortie session completed (agent signaled: blocked).\nDuration: 12m4s\nTurns: 7\n\nThe ticket asks for both soft and hard delete of invoices.\nWhich one should the API expose?"}
 ```
 
-The `telegram` backend posts the same text as `slack` to the Bot API `sendMessage` method, as plain text with no parse mode, so formatting characters in it are shown literally. The `discord` backend posts the same text as the `content` of the webhook message. Telegram limits a message to 4096 characters and Discord limits `content` to 2000. Both are counted in UTF-16 code units, so a character outside the Basic Multilingual Plane, such as most emoji, counts as two. A longer text is cut at the limit on a character boundary, with no marker appended, and is neither split nor rejected. `slack` and `webhook` cut nothing.
+| Backend | Field that holds the text | Longest text |
+| --- | --- | --- |
+| `slack` | `text` | Sortie cuts nothing. |
+| `telegram` | `text`, beside `chat_id`, in the Bot API method `sendMessage` | 4096 characters |
+| `discord` | `content` | 2000 characters |
 
-```json
-{"chat_id": -1001234567890, "text": "[WARNING] PROJ-42: session.stopped\nSortie session completed (agent signaled: blocked).\nDuration: 12m4s\nTurns: 7\n\nThe ticket asks for both soft and hard delete of invoices.\nWhich one should the API expose?"}
-```
+A longer text is cut at the limit between two characters. It is not split into several messages, and no marker shows the cut. Both limits count UTF-16 code units: most emoji, and any other character outside the Basic Multilingual Plane, count as two.
 
-Every `discord` message carries an `allowed_mentions` member that decides who it can ping, whether the text is Sortie's or a template's. Without the `allowed_mentions` key, or with a value that lists no ids (an empty map, or no `users` and no `roles`), the member is `{"parse": []}`, so the message pings no user, no role, and not `@everyone` or `@here`. With ids, the member holds only the listed `users` and `roles` and no `parse` list: those users and roles can ping, wherever their mention syntax (`<@id>` for a user, `<@&id>` for a role) appears in the text, and nothing else can, including `@everyone` and `@here`. A list written as empty (`users: []`) is sent as an empty list and allows nobody.
+Telegram receives plain text with no parse mode and shows formatting characters literally.
 
-The `webhook` backend posts the same JSON object it posts for an `agent.message`, plus two keys that appear only on an event Sortie produces: `event_type`, the catalog name, and `agent_text`, the stop statement, present only when the event carries one. An `agent.message` payload carries neither key, so an endpoint configured before these keys existed receives the same JSON as before.
+#### Discord mentions
+
+`allowed_mentions` decides whom a `discord` message can ping, in Sortie's text and in a template's.
+
+- **Absent, or with no ids**: nobody. That includes `@everyone` and `@here`.
+- **With ids**: only the listed users and roles, wherever the text contains `<@id>` for a user or `<@&id>` for a role. `@everyone` and `@here` still ping nobody.
+
+Each list holds at most 100 ids. An id is a non-negative integer or a string of ASCII digits. An empty list, such as `users: []`, allows nobody of that type.
+
+#### Webhook payload
+
+The `webhook` backend cuts nothing. It posts the JSON object of an [`agent.message`](/reference/agent-extensions/#what-each-backend-delivers), without `category` and with these additions:
+
+- `event_type`: the catalog name. An `agent.message` does not have this key.
+- `agent_text`: the stop statement, present only when the event carries one.
+- `stage`: details of a [stage hop](#stage-chains), present only on a stage event.
 
 ```json
 {
-  "notification_id": "3f8a2c1d-9b4e-4f6a-8c2d-1e7b5a9d0c3f",
+  "notification_id": "K7QW2ZL5RM3TBX4VHN6YDJAEUC",
   "timestamp": "2026-10-01T14:03:05Z",
   "source": "build-host-01",
   "issue_id": "abc123",
@@ -1542,7 +1750,14 @@ The `webhook` backend posts the same JSON object it posts for an `agent.message`
 }
 ```
 
-A stage event carries the identity of the run whose exit reached the hop decision, and adds a `stage` object that no other payload carries:
+`notification_id` is a random string of 26 letters and digits. An `agent.message` has a UUID there.
+
+Some events have no agent session to name:
+
+- Events from reactions, the budget hold, and a handoff hold carry empty strings in `dispatch_id`, `session_id`, and `agent`, and `null` in `attempt`.
+- `session.started` carries an empty `session_id`, because it is sent before the session exists.
+
+A stage event names the run whose exit led to the hop decision, and never has `agent_text`. Its `stage` object holds:
 
 | Key | Type | Value |
 |---|---|---|
@@ -1551,10 +1766,6 @@ A stage event carries the identity of the run whose exit reached the hop decisio
 | `stage.chain_id` | string | The chain identifier. |
 | `stage.hop_count` | integer | The issue's consecutive hop count once the decision applies: the new count after a hop, the unchanged count otherwise. |
 | `stage.reason` | string | `failed` or `ceiling` on `stage.not_advanced`. Absent on `stage.advanced`. |
-
-A stage event carries no `agent_text`. Only the `webhook` backend carries the `stage` object: the text of every other backend holds the comment body above.
-
-Events from reactions and the budget hold have no run behind them, so their `dispatch_id`, `session_id`, and `agent` are empty strings and `attempt` is `null`. The [agent extensions reference](/reference/agent-extensions/#what-each-backend-delivers) describes every other field.
 
 ### Delivery
 
@@ -1696,38 +1907,41 @@ A lookup that fails for another reason, such as a network error, withholds the c
 
 ### What the agent receives
 
-At the start of every turn, Sortie selects the comments that are in author scope, were not posted by Sortie, and are not already held by the agent's conversation with the same text. That covers the first turn of any run (a poll tick, a retry, the release of a parked issue, a reopen, a stage hop, or a reaction), every continuation turn, and every review and fix turn of [self-review](#self_review). Comments never arrive inside a running turn. A comment written during a turn reaches the agent at the start of its next turn, in the same run or in a later one. A comment does not start a run.
+At the start of every turn, Sortie gives the agent the comments that are from an [author in scope](#who-counts-as-a-member) and that the agent's conversation does not hold yet. This applies to the first turn of any run, whatever started it, to every continuation turn, and to the review and fix turns of [self-review](#self_review).
 
-- **Once per conversation.** A comment the conversation holds is not sent again, including after a restart of Sortie.
-- **New sessions.** A session that does not carry its predecessor's history is a new conversation. That includes a resume the agent runtime replaced with a new session. A new conversation also receives, in a separate group, the comments earlier sessions on the issue were given, at their current text. Its first read covers the issue's full comment list.
-- **Edits.** A comment whose text changed is delivered once more, in full, marked as replacing the earlier version. A change to line endings or to the white space around the text is not an edit.
-- **Deletions.** A deleted comment is ignored. A retraction arrives as an edit or as a new comment.
-- **Comments Sortie posts.** A comment Sortie posts to the issue itself, such as a session or escalation comment through the [`tracker_comment` destination](#the-tracker_comment-destination), is recorded when it is posted and never comes back through the feed.
-- **Comments the agent posts.** A comment the agent posts with its own tracker tools is not Sortie's, so the feed delivers it back to the agent as a new comment. To stop that, list the account the agent posts under in `exclude_authors`. When that account is also a person's own account, the exclusion hides that person's comments too.
-- **A failed read.** The turn goes out without comments, Sortie logs the warning `issue comment feed read failed` with the `turn_number` and the `error`, and the next turn reads again. The feed never fails a turn.
+A comment never arrives inside a running turn. One written during a turn reaches the agent at the start of the next turn, in the same run or a later one. A comment does not start a run.
 
-When a turn delivers comments, Sortie logs `issue comments delivered` with the `turn_number`, `new_comments`, and `earlier_comments`.
+- **Repeats.** A comment the conversation holds is not sent again, also after a restart of Sortie.
+- **New sessions.** A session without its predecessor's history is a new conversation, including one that the runtime opened in place of a resume. It also receives, as a separate group, the comments that earlier sessions on the issue were given, with their current text.
+- **Edits.** A comment whose text changed is sent once more in full. It is marked as a replacement when the conversation holds the earlier version. A change to line endings or to the white space around the text does not count.
+- **Deletions.** The agent is not told that a comment was deleted. A retraction reaches it only as an edit or a new comment.
+- **Comments Sortie posts.** The feed leaves them out. The exception is a comment whose ID Sortie could not store, which it logs as the error `failed to record posted tracker comment`.
+- **Comments the agent posts.** A comment the agent writes with its own tracker tools comes back as a new comment when the account it uses is in author scope. Listing that account in `exclude_authors` prevents this, and hides the comments of a person who uses the same account.
+- **Failed reads.** The turn goes out without comments, and Sortie logs the warning `issue comment feed read failed` with `turn_number` and `error`. The next turn reads again.
+
+A turn that delivers comments logs `issue comments delivered` with `turn_number`, `new_comments`, and `earlier_comments`.
 
 ### Where the comments go in the prompt
 
-When a turn has pending comments, Sortie renders your template twice, once with the `comment_feed` lists empty and once with them filled. It compares the two renders:
+When comments are pending, a template can place them itself; otherwise Sortie appends [the built-in block](#the-built-in-block). To find out which applies, Sortie renders the template twice, once with empty `comment_feed` lists and once with the pending comments, and compares the results:
 
-| Result of the comparison | What Sortie sends |
-| ------------------------ | ----------------- |
-| The renders differ, so the template placed the comments | The filled render, unchanged |
-| The renders are identical, so the template does not place them | The filled render, then the built-in block |
-| The filled render is blank | The filled render, then the built-in block |
-| Sortie replaced the render with a built-in prompt, such as the default continuation prompt or a built-in reaction prompt | The built-in prompt, then the built-in block |
+| Result | What Sortie sends |
+| ------ | ----------------- |
+| The renders differ | The render with comments, without the block |
+| The renders are identical, or the render with comments is blank | The render with comments, then the block |
+| A built-in prompt took the place of the render, such as the default continuation prompt or a reaction prompt | The built-in prompt, then the block |
 
-Self-review prompts have no template of yours, so they always receive the block. Either way, every pending comment counts as given.
+Self-review prompts use no template, so they always get the block. On the first turn of a run, the tool advertisement and the status instructions that Sortie adds come after the block.
 
-The block follows the template's output and comes before the text Sortie adds on the first turn of a run, the tool advertisement and the runtime status line.
+In every case, all pending comments count as given to this conversation. That has these effects on a template:
 
-- **Both views count.** Rendering one of `.comment_feed.new` and `.comment_feed.earlier` marks the comments of the other as given as well, without showing them. A template that renders only `.comment_feed.new` never shows the agent the comments earlier sessions were given, and Sortie does not deliver them later.
-- **Some turns only.** A template that renders the comments on some turns, for example only while `.run.is_continuation` is false, places them on those turns. On the other turns the two renders are identical, so Sortie appends the block there.
-- **Leaving the comments out.** To keep the comments out of the prompt on purpose, render something else in their place when they exist, such as a line that points the agent at its tracker tool: `{{ if or .comment_feed.new .comment_feed.earlier }}A person commented on the issue. Read it with your tracker tool.{{ end }}`. Test both lists: when only earlier comments are pending (a new session in which every pending comment was given to an earlier session), a template that tests only `.comment_feed.new` renders the same in both renders, so Sortie appends the block. With both tested, the renders differ, Sortie sends the prompt unchanged, and every pending comment counts as given. The agent never receives those comments from Sortie. `enabled: false` is the other way to leave them out.
-- **`.issue.comments` does not count.** It is the raw list the tracker returned and is the same in both renders. A template that renders it and does not place `comment_feed` or `.park.comments` receives the block too, so those comments can appear twice.
-- **`.park.comments` places them.** With the feed on, on the first turn of the first run after a person releases a parked issue, `.park.comments` holds the pending comments, so a template that renders it places them. See [`.park`](#park).
+- **One list rendered.** When both lists hold comments and the template renders only `.comment_feed.new`, the earlier comments count as given and the agent does not see them. A later new session receives them again. When only earlier comments are pending, the renders are identical, and Sortie appends the block.
+- **Some turns only.** A template that renders the comments only while `.run.is_continuation` is false places them on those turns. On the others, Sortie appends the block.
+- **Something else in their place.** A template that prints other text when comments are pending keeps the comments out of the prompt. It has to test both lists, because Sortie appends the block when only the untested one holds comments. See [how to leave the comments out](/guides/write-prompt-template/#leave-the-comments-out-on-purpose). `enabled: false` turns the feed off instead.
+- **`.issue.comments`.** This list is the same in both renders, so it does not place the comments. A template that renders it and neither `comment_feed` list nor `.park.comments` gets the block too, and a comment can appear twice.
+- **`.park.comments`.** On the first turn after a [park release](#park), this list holds the pending comments, and rendering it places them.
+
+A template that fails to render with the pending comments, for example because it reads an unknown field of a comment, ends the run with an error.
 
 ### The built-in block
 
@@ -1895,25 +2109,27 @@ claude-code:
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `model` | string | _(API default)_ | Model override, forwarded unchanged. Maps to `model` on `thread/start`. See `codex --help` on your installed version for the accepted values. |
-| `effort` | string | _(API default)_ | Reasoning effort, sent as `effort` on every `turn/start`; see [reasoning effort](#adapter-pass-through-configuration). The names Codex accepts depend on the model. |
-| `approval_policy` | string | `never` | Approval policy for the thread. Maps to `approvalPolicy` on `thread/start`, which governs every turn. `never` is the only value Sortie accepts. See [validate-time checks](/reference/adapter-codex/#validate-time-checks). |
-| `thread_sandbox` | string | `workspaceWrite` | Thread sandbox mode, forwarded unchanged. The default confines writes to the workspace and allows no network access. |
-| `personality` | string | _(none)_ | Personality preset. Maps to `personality` on `thread/start`. |
-| `turn_sandbox_policy` | map | _(none)_ | Per-turn sandbox policy override. Keys such as `networkAccess`, `writableRoots`. |
-| `mcp_config` | string | _(none)_ | Path to an MCP server configuration file, resolved relative to the WORKFLOW.md directory when not absolute. Its servers are merged into the copy Sortie generates for its own tool server; the original is never modified, and a file already declaring `sortie-tools` fails the attempt. Over SSH only the HTTP servers in the file are delivered; see [delivery by agent kind](/reference/agent-extensions/#delivery-by-agent-kind). |
+| `model` | string | _(Codex default)_ | Model, sent unchanged. Codex decides which names it accepts. |
+| `effort` | string | _(Codex default)_ | [Reasoning effort](#adapter-pass-through-configuration). The names Codex accepts depend on the model. |
+| `approval_policy` | string | `never` | Approval policy. Sortie accepts only `never`. |
+| `thread_sandbox` | string | `workspaceWrite` | Sandbox mode. The default allows writes in the workspace only and no network access. |
+| `personality` | string | _(none)_ | Personality preset. |
+| `turn_sandbox_policy` | map | _(none)_ | Sandbox policy of each turn, laid over the default policy key by key. Keys include `networkAccess` and `writableRoots`. |
+| `mcp_config` | string | _(none)_ | Path to an MCP server configuration file. A relative path starts at the WORKFLOW.md directory. |
 
-The Codex adapter uses a persistent subprocess model: the `codex app-server` is launched once, when the session starts, and kept alive across turns. This differs from Claude Code, which spawns a new subprocess per turn.
+A value of the wrong type has one of two effects:
 
-The runtime accepts no MCP configuration path, so instead of handing over the generated file the adapter re-expresses its servers as configuration overrides on the app-server command line. On an SSH launch the same overrides travel on the SSH session's standard input and name HTTP servers only. See the [Codex adapter reference](/reference/adapter-codex/) for the full lifecycle and [MCP](/reference/adapter-codex/#mcp) for the delivery detail.
+- In `model`, `effort`, `approval_policy`, `thread_sandbox`, or `personality`, it is the error `codex.<key>.wrong_type`, and no session starts.
+- In `turn_sandbox_policy`, it is ignored without a message, and the default policy applies.
+
+**Approval policy.** An unattended run has nobody to answer an approval request. Sortie therefore refuses `untrusted`, `on-request`, and every other string with the error `codex.approval_policy.interactive`, before a run starts. The object form that Codex offers, a `granular` member with a boolean for each approval category, is refused as a wrong type. For a request that arrives anyway, see [approval policy and sandbox](/reference/adapter-codex/#approval-policy-and-sandbox).
+
+**Sandbox.** `thread_sandbox` accepts either spelling of a Codex mode, such as `workspaceWrite` or `workspace-write`, and Sortie sends the one each request needs. Other values pass unchanged. A `writableRoots` in `turn_sandbox_policy` replaces the workspace entry instead of adding to it.
+
+**MCP servers.** Sortie merges the servers of `mcp_config` into a generated copy that also holds its own tool server, and never changes the original file. A file that already declares `sortie-tools` fails the attempt. Over SSH, only the HTTP servers in the file are delivered; see [delivery by agent kind](/reference/agent-extensions/#delivery-by-agent-kind).
 
 > [!WARNING]
-> `approval_policy: never` allows arbitrary command execution within the sandbox boundary. Use only in sandboxed environments. The default `thread_sandbox: workspaceWrite` restricts writes to the workspace path with no network access.
-
-> [!WARNING]
-> Keep `approval_policy` at its default. `untrusted`, `on-request`, and any other non-`never` string value let the app-server stop and ask for a decision an unattended run has nobody to give, so all of them are refused with the `codex.approval_policy.interactive` error before any run starts, and the app-server never sees the value.
->
-> Codex accepts an object form of this policy too, a `granular` member whose booleans decide each approval category, but this field is read as a string, so a map value is dropped and the thread starts under `never`. What the adapter does when an approval request arrives anyway is described in the [Codex adapter reference](/reference/adapter-codex/#approval-policy-and-sandbox).
+> Under `approval_policy: never`, Codex runs any command the sandbox permits without asking.
 
 ```yaml
 codex:
@@ -1925,6 +2141,8 @@ codex:
   turn_sandbox_policy:
     networkAccess: true
 ```
+
+For the session lifecycle, see the [Codex adapter reference](/reference/adapter-codex/).
 
 ### `agent-client-protocol`
 
@@ -2210,14 +2428,14 @@ Rate overrides for cost estimation on the [dashboard](/reference/dashboard/#how-
 | `token_rates` | map | _(absent)_ | Top-level extension key. A key that names a registered agent kind is a [kind entry](#kind-entries); any other key is a [model entry](#model-entries). |
 | `token_rates.<key>.input_per_mtok` | number | _(not set)_ | USD per million fresh input tokens. A kind entry needs it, with `output_per_mtok`, to price anything. |
 | `token_rates.<key>.output_per_mtok` | number | _(not set)_ | USD per million output tokens. A kind entry needs it, with `input_per_mtok`, to price anything. |
-| `token_rates.<key>.cache_read_per_mtok` | number | _(not set)_ | USD per million cache-read tokens. Unset in a kind entry, cache reads are priced at `input_per_mtok`. Unset in a model entry, the rate comes from the price table that lists the model, and the class is not priced when no table does. |
+| `token_rates.<key>.cache_read_per_mtok` | number | _(not set)_ | USD per million cache-read tokens. What an unset rate means differs between [kind entries](#kind-entries) and [model entries](#model-entries). |
 | `token_rates.<key>.cache_write_per_mtok` | number | _(not set)_ | USD per million cache-write tokens, unset under the same rule as `cache_read_per_mtok`. |
 
 A zero rate is valid. Sortie prices fresh input, cache reads, cache writes, and output as disjoint buckets. Fresh input is `input_tokens - cache_read_tokens - cache_write_tokens`, floored at zero. This prevents cache tokens, which are already included in `input_tokens`, from being charged twice.
 
 #### Kind entries
 
-A kind entry prices every model of its agent kind alike, and takes precedence over every price table and every model entry for that kind. It must set both `input_per_mtok` and `output_per_mtok`; an entry that lacks either prices nothing, and a run of that kind reads as unpriced, because the price tables are not consulted for a kind that has an entry. Cache rates are optional: an omitted cache-read or cache-write rate falls back to `input_per_mtok`.
+A kind entry prices every model of its agent kind alike, and takes precedence over every price table and every model entry for that kind. It must set both `input_per_mtok` and `output_per_mtok`; an entry that lacks either prices nothing, and the price tables are not consulted for a kind that has an entry. Its runs are then priced only from US-dollar amounts the agent reported, and read as unpriced without them. Cache rates are optional: an omitted cache-read or cache-write rate falls back to `input_per_mtok`.
 
 A kind entry turns off per-model pricing for its kind, so [`sortie validate`](/reference/cli/#validate) warns about it under the check `token_rates.per_kind`. Use a model entry to price one model without giving up per-model pricing for the rest.
 
@@ -2225,33 +2443,17 @@ Every agent kind Sortie ships can carry a token figure on a local launch and ove
 
 #### Model entries
 
-A model entry prices one model. It matches a model name that:
+A model entry prices one model. It applies to a model name that:
 
-1. equals the entry's key;
+1. equals the key of the entry;
 2. maps to the same price table entry as the key does, so `anthropic/claude-sonnet-4-5` takes the entry keyed `claude-sonnet-4-5`; or
-3. for a model that no price table in force lists, equals the key once letter case and a dot or hyphen between two digits are set aside, so `My-Local-Model` takes the entry keyed `my-local-model`.
+3. is in no price table in force, and equals the key when letter case is ignored and a dot and a hyphen between two digits count as equal. `My-Local-Model` takes the entry keyed `my-local-model`.
 
-When two entries match a name only by the second or third rule, neither prices it. A name that is only a prefix of a key never matches.
+When two entries match a name only by the second or third rule, neither applies. A name that is only the beginning of a key never matches.
 
-For a model that a price table in force lists, a model entry may set any subset of the four rates, and Sortie takes each rate it leaves unset from the table. For a model that no table lists, the entry should set all four rates. An entry that leaves one unset draws the warning `token_rates.model_incomplete`, which names the unset rates and does not fail the load. The entry prices the token classes it sets, and a run that spends an unset class is recorded as partial: its cost is a lower bound.
+For a model that a table in force lists, the entry can set any of the four rates, and the unset ones come from the table. For any other model, the entry needs all four rates, because an unset one leaves its token class without a price.
 
-A model entry prices each of a run's models separately and the run's cost is the sum. Outside a kind entry no rate is ever substituted for another: a class that has tokens and no rate adds nothing.
-
-Validation rules:
-
-- `token_rates` must be a map when present. Non-map values produce a warning (not a fatal error).
-- Each entry value must be a map. A different type produces a warning, and the entry prices nothing.
-- Rate values must be finite, non-negative numbers. Invalid values produce a warning and are treated as not configured.
-- Unknown keys inside an entry produce a warning and are ignored.
-- A kind entry missing `input_per_mtok` or `output_per_mtok` produces a warning and prices nothing.
-- An entry keyed to the empty string is dropped with a warning. It prices nothing.
-- On a reload, a `token_rates` that is not a map keeps every entry in force, and an entry that is not a map or holds an invalid rate keeps the rates it had before the reload. An entry the reload adds is read as at startup.
-
-These warnings are configuration advisories under the `token_rates` check, and the two further advisories above are `token_rates.per_kind` and `token_rates.model_incomplete`. They appear in `sortie validate` without changing `valid` or the exit status, in a dry run, and once per applicable configuration in the running orchestrator's log.
-
-Sortie prices a finished run once, when it records the run, under the rates in force then, and stores the cost with it, together with the price source of each model's share (`operator` for `token_rates` and a table of your own, `fetched`, or `embedded`) and the version of the rates that priced it. A recorded cost never changes: editing `token_rates` or restarting leaves the cost of past runs as it was on the dashboard, in the JSON API, in `sortie stats`, and in `GET /api/v1/stats`. Runs recorded by a release that did not store costs are priced once, at the first start of a release that does, under the rates in force at that start. A start that fails to price them logs the error and starts anyway, and they read as unpriced until a later start prices them.
-
-`token_rates` reloads with the rest of WORKFLOW.md, without a restart. New rates apply to the estimate of running sessions from the next poll tick, to every run that finishes after the reload, and to `config.token_rates` of [`GET /api/v1/state`](/reference/http-api/#get-apiv1state-system-state). An edit that gives an entry an invalid value keeps that entry's previous rates, as the validation rules above state.
+A run's cost is the sum over its models. When the run spent tokens in a class without a rate, no other rate takes its place: the class adds nothing, and the cost is recorded as partial, a lower bound.
 
 ```yaml
 token_rates:
@@ -2270,36 +2472,95 @@ token_rates:
     cache_write_per_mtok: 0.25
 ```
 
-See [how to control agent costs](/guides/control-costs/) for operational guidance on cost monitoring.
+#### Rate checks
+
+A fault in `token_rates` draws a warning and never fails the load:
+
+| Fault | Effect |
+| --- | --- |
+| `token_rates` is not a map | No entry applies. |
+| An entry is not a map | The entry prices nothing. |
+| A rate is not a finite number of `0` or more, or is quoted | The rate counts as not set. |
+| An unknown key in an entry | The key is ignored. |
+| A kind entry without `input_per_mtok` or `output_per_mtok` | The entry prices nothing. |
+| An empty string as the key of an entry | The entry is dropped. |
+
+On a reload, a `token_rates` that is not a map keeps every entry in force. An entry that is not a map or holds an invalid rate keeps all its earlier rates; one that the reload adds is read as at startup.
+
+These warnings have the check name `token_rates`. There are also:
+
+- `token_rates.per_kind` reports a [kind entry](#kind-entries).
+- `token_rates.model_incomplete` names the unset rates of an entry for an unlisted model. It looks only in `price_table.replace_file` or, without that file, in the built-in table while `price_table.embedded` is `true`, so it also reports a model that only a download lists.
+
+They appear in a dry run and in `sortie validate`, without changing `valid` or the exit status. The running service logs each one when a configuration first draws it.
+
+#### Recorded costs
+
+Sortie prices a finished run once, when it records the run, under the rates in force then. An edit to `token_rates` or a restart does not change that cost in the dashboard, the JSON API, or `sortie stats`.
+
+With the cost, Sortie stores the version of the rates and the price source of each model's share:
+
+- `operator`: `token_rates`, or a [price table](#price_table) of your own
+- `fetched`: the downloaded shared table
+- `embedded`: the built-in table
+- `agent`: the US-dollar amount the agent reported, for a model that no rate prices
+
+Runs from a release that stored no costs are priced once, at the first start of a release that does, under the rates in force then. If that fails, Sortie logs the error and starts anyway, and a later start prices them. Until then they read as unpriced.
+
+`token_rates` reloads without a restart. New rates apply to every run that finishes after the reload, to the estimates of running sessions from the next poll tick, and to `config.token_rates` of [`GET /api/v1/state`](/reference/http-api/#get-apiv1state-system-state).
+
+To monitor costs, see [how to control agent costs](/guides/control-costs/).
 
 ### `price_table`
 
-The price tables that price runs when `token_rates` does not. Sortie ships one inside the binary: a snapshot of the public LiteLLM `model_prices_and_context_window.json` price list, listing models with their input, output, cache-read, and cache-write rates. It works offline and needs no configuration. By default Sortie also downloads the current copy of that list while it runs.
-
-**Where prices come from.** A run's tokens are split by model, and each model is priced from the first of these sources that has rates for it:
-
-1. A [`token_rates`](#token_rates) entry. An entry keyed by an agent kind prices every model of the kind alike and comes before everything else. An entry keyed by a model name overrides the rate of each token class it sets, and the classes it leaves unset come from the table below.
-2. The shared table downloaded at run time, once a download has been accepted and while `price_table.fetch` is on.
-3. The table embedded in the binary, while `price_table.embedded` is `true`.
-
-A table of your own takes the place of sources 2 and 3: one named by `price_table.replace_file` from its first load, and one named by `price_table.replace_url` once a download of it has passed validation, with sources 2 and 3 pricing until then. `token_rates` still comes first. A deployment with no `token_rates` entry and no network access is priced from the embedded table. The dashboard's [Prices screen](/reference/dashboard/#prices) shows which source prices each model and the state of each download.
-
-The figure is an estimate from four rates per model, not the provider's bill. The rates do not express long-context price tiers, the separate price of one-hour cache writes, batch, flex, and priority service tiers, data-residency surcharges, negotiated discounts, subscription plans, or fees for tools such as web search, so the figure can differ from what the provider charges. Sortie never uses a cost figure an agent runtime reports on its own.
-
-A model that no source lists, and that no `token_rates` entry prices, is unpriced. A model whose table entry lacks a rate for a token class the run spent is priced for the other classes and recorded as partial, a lower bound. One `token_rates` line for the model fixes either case; see [model entries](#model-entries).
+Selects the price tables behind the cost estimates. The binary contains one: a snapshot of the public LiteLLM list `model_prices_and_context_window.json`, with input, output, cache-read, and cache-write rates per model. It works offline and without configuration. By default, Sortie also downloads the current copy of that list, the shared table, while it runs.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `price_table` | map | _(absent)_ | Top-level extension key. A value that is not a map fails the load. |
-| `price_table.embedded` | boolean | `true` | `false` removes the built-in table from the rates in force. A value that is not a boolean fails the load. |
-| `price_table.fetch` | boolean | `true` | Downloads the shared price table at startup and every 24 hours. `false` stops the request; the built-in table and `token_rates` keep pricing runs. Overridden by [`SORTIE_PRICE_TABLE_FETCH`](/reference/environment/). A value that is not a boolean fails the load. |
-| `price_table.fetch_url` | string | `https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json` | Address of the shared price table. An empty value takes the default. A value that is not a string fails the load. |
-| `price_table.replace_file` | path | _(not set)_ | A price table of your own that replaces the shared and built-in tables. Supports `$VAR` and `~` expansion. A relative path is read from the directory of WORKFLOW.md. A value that is not a string fails the load. |
-| `price_table.replace_url` | string | _(not set)_ | The address of a price table of your own that replaces the shared and built-in tables once a download of it has passed validation; they price until then. It is downloaded whenever it is set, whatever `price_table.fetch` says. Set at most one of `replace_file` and `replace_url`. A value that is not a string fails the load. |
+| `price_table.embedded` | boolean | `true` | `false` stops using the built-in table. |
+| `price_table.fetch` | boolean | `true` | `false` stops the [download](#runtime-download) of the shared table. Overridden by [`SORTIE_PRICE_TABLE_FETCH`](/reference/environment/#configuration-overrides). |
+| `price_table.fetch_url` | string | the LiteLLM list on GitHub | Address of the shared table. An empty value selects the default. |
+| `price_table.replace_file` | path | _(not set)_ | File with a table of your own. `~` and `$VAR` expand. A relative path starts at the WORKFLOW.md directory. |
+| `price_table.replace_url` | string | _(not set)_ | Address of a table of your own. It is downloaded whatever `price_table.fetch` says. |
 
-A [kind entry](#kind-entries) of a run's agent kind prices the run first. Otherwise each model is priced from the first table in force that lists it, and a [model entry](#model-entries) for the model overrides that table's rate for each class the entry sets. With `replace_file` set, your file is the only table; neither the shared nor the built-in table is consulted, and a model your file does not list is unpriced unless a model entry prices it. `replace_url` works the same once its table has been downloaded; until the first download is accepted, and when no copy of it is kept, the shared and built-in tables price runs. A table that fails to load never falls back to another table.
+The default of `fetch_url` is `https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json`. At most one of `replace_file` and `replace_url` can be set.
 
-The file is a JSON object keyed by model name, in the format of the LiteLLM price list. Each entry is an object whose rates are in USD per token, not per million:
+#### Price sources
+
+A [kind entry](#kind-entries) in `token_rates` for the run's agent kind prices the whole run, if it sets both required rates. An incomplete one leaves only the amounts of the third source. Without a kind entry, Sortie splits the run's tokens by model and takes each model's rates in this order:
+
+1. The rates that a [model entry](#model-entries) in `token_rates` sets.
+2. The first table in force that lists the model.
+3. For a model that no rate prices, the US-dollar amount the agent itself reported for it.
+
+Which tables are in force depends on whether you name your own:
+
+| Setting | Tables in force |
+| --- | --- |
+| Neither `replace_file` nor `replace_url` | The shared table once a download is accepted and while `fetch` is on, then the built-in table while `embedded` is `true`. |
+| `replace_file` | Your file alone, from its first load. |
+| `replace_url` | Your table alone, once a download is accepted or a copy kept from an earlier run is loaded. Before that, the tables of the first row. |
+
+A model missing from your own table is not looked up in the shared or built-in one.
+
+A model without any source is unpriced. A model whose source has no rate for a token class the run spent is priced for the other classes, and its cost is recorded as partial, a lower bound. A model entry supplies the missing rates.
+
+The dashboard's [**Prices** screen](/reference/dashboard/#prices) shows the source of each model's price and the state of each download.
+
+#### Limits of the estimate
+
+The estimate uses four flat rates per model and can differ from the provider's bill. It does not account for:
+
+- long-context price tiers;
+- the separate price of one-hour cache writes;
+- batch, flex, and priority service tiers;
+- data-residency surcharges;
+- negotiated discounts and subscription plans;
+- fees for tools such as web search.
+
+#### Price table format
+
+A table is a JSON object keyed by model name, in the format of the LiteLLM list. Each entry is an object, and each of its fields is optional. Rates are in USD per token, not per million.
 
 | Entry field | Meaning |
 |---|---|
@@ -2309,20 +2570,34 @@ The file is a JSON object keyed by model name, in the format of the LiteLLM pric
 | `cache_creation_input_token_cost` | Rate for cache-write tokens. |
 | `litellm_provider` | Provider of the model, used to match names of the form `provider/model`. |
 
-Every field is optional. A class an entry has no rate for is not priced. A name is matched to a key by equality, then by equality once letter case and a dot or hyphen between two digits are set aside (`claude-opus-4.6` matches `claude-opus-4-6`), then, for a name of the form `provider/model`, by the one entry listed for `model` under that provider. A name that matches two keys, a name that is only a prefix of a key, and a placeholder written between angle brackets match none.
+Sortie matches a model name to a key in this order:
 
-Validation rules:
+1. The two are equal.
+2. They are equal when letter case is ignored and a dot and a hyphen between two digits count as equal, so `claude-opus-4.6` matches `claude-opus-4-6`.
+3. The name has the form `provider/model`, and exactly one entry lists `model` under that provider.
 
-- The file must be readable and a JSON object, every rate must be a finite, non-negative number, and at least one entry must carry a rate. Otherwise the load fails under the check `price_table.replace_file`.
-- A `replace_file` set through a `$VAR` that resolves to an empty string fails the load under the same check. A `fetch_url` or `replace_url` that resolves to an empty string through a `$VAR` fails the load under the check of the same name.
-- `price_table.fetch` must be a boolean, and `price_table.fetch_url` and `price_table.replace_url` must be strings.
-- Setting both `replace_file` and `replace_url` fails the load under the check `price_table.replace_conflict`.
-- The load does not check the shape of `fetch_url` or `replace_url`. An address that cannot be requested fails each download try with a warning in the log.
-- When the load fails at startup, Sortie does not start. On a reload, it keeps the previous configuration and rates, and the workflow health in [`GET /api/v1/state`](/reference/http-api/#get-apiv1state-system-state) reports the failed load.
+A name that matches two keys by the second or third rule matches none. Neither does a name that is only the beginning of a key, or a placeholder in angle brackets.
 
-No rate source is available when no price table is in force and `token_rates` holds no entry. A table is in force when `price_table.embedded` is `true`, when `replace_file` is set, or when a download has been accepted. With `price_table.embedded: false`, no `replace_file`, and no `token_rates` entry, that is the case until the first download is accepted, and permanently with `price_table.fetch: false` and no `replace_url`. The dashboard then shows no cost, its **History** and **Analytics** screens show tokens with no [**Tokens** and **Cost** switch](/reference/dashboard/#tokens-and-cost-switch), `GET /api/v1/state` omits `active_estimated_cost_usd` and `cost_unpriced_running`, and every finished run that spent tokens is recorded as unpriced.
+#### Price table checks
 
-`price_table` reloads with the rest of WORKFLOW.md, and `replace_file` is read again on every load, so an edited file applies from the next load. A reload that changes `fetch`, `fetch_url`, or `replace_url` starts the download of a newly named address at once and stops one no longer named. A cost already recorded never changes.
+These faults fail the load. Sortie then does not start; on a reload it keeps the previous configuration and rates, and the workflow health in [`GET /api/v1/state`](/reference/http-api/#get-apiv1state-system-state) reports the failure.
+
+- A value of the wrong type. A `price_table` that is not a map is accepted only when `SORTIE_PRICE_TABLE_FETCH` is set, which replaces the section and draws the warning `env_override.section_replaced`.
+- `replace_file` and `replace_url` both set (`price_table.replace_conflict`).
+- A `replace_file`, `fetch_url`, or `replace_url` whose `$VAR` resolves to an empty string (`price_table.<field>`).
+- A `replace_file` that cannot be read, is not a JSON object, holds a rate that is not a finite number of `0` or more, or holds no rate at all (`price_table.replace_file`).
+
+The load does not check whether `fetch_url` and `replace_url` are usable addresses. A download from an unusable one fails each time with a warning in the log.
+
+#### No price source
+
+No rate is available when `token_rates` has no entry and no table is in force. That is the case with `embedded: false` and no `replace_file` until the first download is accepted or a kept copy is loaded, and for good when `fetch` is `false` and no `replace_url` is set.
+
+The dashboard then shows no cost, and its **History** and **Analytics** screens show tokens without the [**Tokens** and **Cost** switch](/reference/dashboard/#tokens-and-cost-switch). `GET /api/v1/state` omits `active_estimated_cost_usd` and `cost_unpriced_running`. A finished run that spent tokens is recorded as unpriced, unless its agent reported a US-dollar amount.
+
+#### Price table reload
+
+`price_table` reloads without a restart. Sortie reads `replace_file` again on every load, so an edit to the file applies at the next poll tick. A changed `fetch`, `fetch_url`, or `replace_url` starts the download of a newly named address at once and stops one that is no longer named. [Recorded costs](#recorded-costs) do not change.
 
 #### Runtime download
 
@@ -2413,13 +2688,19 @@ worker:
 
 ## Prompt template
 
-The markdown body after the closing `---` is a Go `text/template` rendered per issue. The template engine runs in strict mode (`missingkey=error`): referencing an undefined variable or function fails rendering immediately.
+The Markdown body after the closing `---` is the workflow's default prompt template, a Go `text/template`. A [dispatch rule](#dispatch) can name another file. An undefined variable fails the render (`missingkey=error`), and an undefined function fails the load of the workflow.
 
-The template receives the core top-level variables `.issue`, `.attempt`, `.run`, `.stage`, `.park`, and `.comment_feed` on every render, plus reaction continuation variables that are `nil` except on every turn of the matching reaction run (`.review_comments` and `.bot_review_comments` are also set on the first turn of a new run, as described under each): `.ci_failure`, `.review_comments`, `.bot_review_comments`, `.merge_conflict`, `.label_review`, and `.label_fix`. Every continuation variable defaults to `nil` so a template referencing it renders under `missingkey=error` even when the corresponding reaction is never configured. `.park` is `nil` the same way, except on the first turn of the first run after a person releases a parked issue.
+| Variables | Value |
+| --- | --- |
+| `.issue`, `.attempt`, `.run`, `.stage`, `.comment_feed` | Set on every render. |
+| `.park` | `nil`, except on the first turn after a [park release](#park). |
+| `.ci_failure`, `.review_comments`, `.bot_review_comments`, `.merge_conflict`, `.label_review`, `.label_fix` | `nil`, except in a run of the matching reaction. |
+
+`.review_comments` and `.bot_review_comments` can also be set on the first turn of a new run. A template can test a `nil` variable even when its reaction is not configured.
 
 ### `.issue`
 
-Normalized issue object. All fields are present regardless of the underlying tracker system.
+The issue, in the same form for every tracker. All fields are always present.
 
 | Field                | Type            | Description                                                                        |
 | -------------------- | --------------- | ---------------------------------------------------------------------------------- |
@@ -2436,10 +2717,20 @@ Normalized issue object. All fields are present regardless of the underlying tra
 | `.issue.issue_type`  | string          | Tracker-defined type (Bug, Story, Task, Epic). Empty string when absent.           |
 | `.issue.branch_name` | string          | Tracker-provided branch metadata. Empty string when absent.                        |
 | `.issue.parent`      | object or nil   | Parent issue reference. `nil` when no parent. Has `.id` and `.identifier`.         |
-| `.issue.comments`    | list or nil     | Comment records, oldest first. `nil` means not fetched; empty list means no comments exist. Each comment has `.id`, `.author`, `.body`, and `.created_at`. Sortie fetches every comment of the issue for the first run after a person releases a parked issue, see [`.park`](#park). A run the poll tick starts otherwise leaves it `nil`. The list is the raw tracker read: every author, Sortie's own comments included, whether or not the [comment feed](#comment_feed) delivers them. With the feed on, rendering it does not place the feed's comments, and a template that renders it and does not place `comment_feed` or `.park.comments` receives the feed's block too, so a comment can appear twice. |
-| `.issue.blocked_by`  | list of objects | Blocker references, each with `.id`, `.identifier`, `.state`, and `.display_id`. Non-nil empty list when no blockers. Sortie holds an issue out of dispatch until this list is resolved, so it is always authoritative by the time a session starts. `.display_id` is the qualified form when the tracker's own identifier is ambiguous (for example GitHub's `owner/repo#5` against an `identifier` of `5`), and empty otherwise. |
+| `.issue.comments`    | list or nil     | Comments, oldest first, each with `.id`, `.author`, `.body`, and `.created_at`. `nil` means not fetched; an empty list means none exist. See [when the list is filled](#issue-comments). |
+| `.issue.blocked_by`  | list of objects | Blockers, each with `.id`, `.identifier`, `.state`, and `.display_id`. Non-nil empty list when none. See [blockers](#issue-blockers). |
 | `.issue.created_at`  | string          | ISO-8601 creation timestamp. Empty string when absent.                             |
 | `.issue.updated_at`  | string          | ISO-8601 last-update timestamp. Empty string when absent.                          |
+
+#### Issue comments
+
+Sortie fills `.issue.comments` in a retry, a continuation run, a reaction run, and the first run after a person releases a [parked issue](#park). In any other run that a poll tick starts, the list is `nil`.
+
+The list holds the comments of every author, Sortie's own included, whether or not the [comment feed](#comment_feed) delivers them. Rendering it does not [place the feed's comments](#where-the-comments-go-in-the-prompt), so a comment can appear twice.
+
+#### Issue blockers
+
+Sortie dispatches an issue only after it has resolved `.issue.blocked_by`, so the list is complete when the session starts. `.display_id` is the qualified form of an identifier that is ambiguous alone, such as `owner/repo#5` for the GitHub issue `5`, and otherwise empty.
 
 ### `.attempt`
 
@@ -2471,22 +2762,20 @@ Present on every render, first and continuation turns alike, and never `nil`, so
 
 ### `.park`
 
-Present on every render, so `{{ .park }}` and `{{ if .park }}` work in every template. It is set only on the first turn of the first run after a person releases a parked issue, by removing the parking label or moving the issue to another tracker state. It is `nil` on later turns of that run and on every other run, including retries, reaction runs, and a run after a park that lifted because an earlier run produced observable work.
+Describes a park that a person released, by removing the parking label or by moving the issue to another tracker state. It is set on the first turn of the first run after the release.
 
-| Field               | Type   | Description |
-| ------------------- | ------ | ----------- |
-| `.park.reason`      | string | `agent_blocked` when the agent wrote `blocked`, `handoff_absence` when `agent.max_consecutive_absences` consecutive runs showed no evidence of work, `turn_token_limit` when a run stopped at a token limit of the model, or one of `agent_refused`, `input_required`, and `outcome_unknown` for a [run that waits for a person](/reference/state-machine/#runs-that-wait-for-a-person). |
-| `.park.statement`   | string | The stop statement of the run the park follows. Empty when that run gave none. A run parked for `turn_token_limit`, `agent_refused`, `input_required`, or `outcome_unknown` ends before the agent declares a stop, so it is empty then too. |
-| `.park.parked_at`   | string | When the park was recorded, RFC 3339 in UTC, whole seconds. |
+On every other turn and run it is `nil`, including retries, reaction runs, and a run after a park that Sortie lifted because an earlier run produced observable work. `{{ .park }}` and `{{ if .park }}` work in every template.
+
+With the [comment feed](#comment_feed) off, Sortie adds no comments to the prompt by itself. The template then has to print `.park.comments`, or the person's answer is missing from the prompt.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `.park.reason` | string | Why the issue was parked. See [park reasons](#park-reasons). |
+| `.park.statement` | string | Stop statement of the run the park follows. Empty when that run gave none. |
+| `.park.parked_at` | string | When the park was recorded: RFC 3339, UTC, whole seconds. |
 | `.park.released_at` | string | When Sortie observed the release, in the same form. |
-| `.park.gesture`     | string | `label_removed` or `state_changed`. |
-| `.park.comments`    | list   | With the [comment feed](#comment_feed) off: the comments written since the parked run sent its last prompt, oldest first. With the feed on: the comments the agent has not seen yet from the authors the feed delivers, oldest first. Each element has `.id`, `.author`, `.body`, and `.created_at`. An empty list when there are none. |
-
-With the [comment feed](#comment_feed) off, a comment is in `.park.comments` when its creation time is at or after the second in which the parked run sent its last prompt, that second included. The window keeps a comment written while the parked run's last turn was running, which is often the answer the park waits for. A park that recorded no last prompt starts the window at the park time, truncated to the whole second. A comment whose time Sortie cannot read is included, and when no start time exists every comment is. Every comment Sortie posted is left out whatever its time, so the stop comment Sortie posts to the tracker is not in the list and the statement reaches the run once, through `.park.statement`. Comments the agent posted with its own tracker tools are included. `.issue.comments` carries every comment of the issue, Sortie's own included.
-
-With the feed on, `.park.comments` holds the comments the feed delivers on that turn: the comments the agent's conversation has not been given, from the authors in scope. In a new session the list starts with the comments earlier sessions on the issue were given, ahead of the person's reply. The split between those and the new comments, and the mark on an edited comment, are in `.comment_feed.earlier` and `.comment_feed.new`, not in `.park.comments`. A template that renders `.park.comments` places those comments and receives no block for them; a template that does not render it receives them in the built-in block ([where the comments go](#where-the-comments-go-in-the-prompt)).
-
-The run continues the agent's earlier session when the agent kind supports resuming, the parked run was an ordinary run that ended normally, and the dispatch still selects the same agent kind and prompt template. Otherwise the run starts a new session, and `.park.statement`, when the earlier run gave one, says why it stopped. After a `turn_token_limit` park the session is always new and the statement is empty, so `.park.reason` is what names the cause. Sortie reads the issue's comments, and the record of the comments it posted itself, before it starts the run, with the feed on or off. When either read fails, no run starts, the issue shows under **Not dispatched** with the reason `park_comments_unread`, and the next poll reads again.
+| `.park.gesture` | string | `label_removed` or `state_changed`. |
+| `.park.comments` | list | Comments for the agent, each with `.id`, `.author`, `.body`, and `.created_at`. Empty list when none. See [park comments](#park-comments). |
 
 ```
 {{ if .park }}A person released this issue ({{ .park.gesture }}), parked as {{ .park.reason }}.
@@ -2494,6 +2783,40 @@ The run continues the agent's earlier session when the agent kind supports resum
 {{ range .park.comments }}{{ .author }}: {{ .body }}
 {{ end }}{{ end }}
 ```
+
+#### Park reasons
+
+| Reason | Cause |
+| --- | --- |
+| `agent_blocked` | The agent wrote `blocked`. |
+| `handoff_absence` | `agent.max_consecutive_absences` runs in a row showed no evidence of work. |
+| `turn_token_limit` | A run stopped at a token limit of the model. |
+| `agent_refused`, `input_required`, `outcome_unknown` | A run [waits for a person](/reference/state-machine/#runs-that-wait-for-a-person). |
+
+In the last two rows, the run ends before the agent can declare a stop, so `.park.statement` is empty and the reason alone names the cause.
+
+#### Park comments
+
+The [comment feed](#comment_feed) decides what `.park.comments` holds.
+
+**Feed on.** The list holds the comments from authors in scope that the agent's conversation has not been given. In a new session, the comments that earlier sessions were given come first, then the new ones; each group is oldest first. Only `.comment_feed.earlier` and `.comment_feed.new` show which group a comment is in, and whether it is an edit that replaces a version the agent was given. A template that renders `.park.comments` [places the comments](#where-the-comments-go-in-the-prompt).
+
+**Feed off.** The list holds the comments written since the parked run sent its last prompt, oldest first:
+
+- The list starts with the second in which that prompt was sent, so it includes comments written during the last turn. When no prompt time was recorded, it starts with the second of the park.
+- A comment whose time Sortie cannot read is included. Without any start time, every comment is.
+- Comments Sortie posted are left out, its stop comment included, so the statement reaches the run only through `.park.statement`.
+- Comments the agent posted with its own tracker tools are included.
+
+#### The run after a release
+
+The run continues the agent's earlier session when all of these hold; otherwise it starts a new one:
+
+- The agent kind supports resuming.
+- The parked run was not a reaction run, and it ended normally. A run that wrote `blocked`, or whose handoff was withheld for lack of evidence, counts as normal. A run parked for `turn_token_limit`, `agent_refused`, `input_required`, or `outcome_unknown` does not.
+- The dispatch selects the same agent kind and prompt template.
+
+With the feed on or off, Sortie reads the issue's comments and its own record of posted comments before the run. When either read fails, no run starts. The issue is listed under **Not dispatched** with the reason `park_comments_unread`, and the next poll tries again.
 
 ### `.comment_feed`
 
@@ -2733,6 +3056,7 @@ Sortie watches `WORKFLOW.md` for filesystem changes and re-applies configuration
 | Field                                  | When it takes effect                   |
 | -------------------------------------- | -------------------------------------- |
 | `polling.interval_ms`                  | Next tick.                             |
+| `workspace.retention_days`             | Next periodic sweep; for a held fix reaction, its next check. |
 | `agent.max_concurrent_agents`          | Next dispatch decision.                |
 | `agent.max_concurrent_agents_by_state` | Next dispatch decision.                |
 | `agent.max_retry_backoff_ms`           | Next retry schedule.                   |
@@ -2777,4 +3101,4 @@ Sortie watches `WORKFLOW.md` for filesystem changes and re-applies configuration
 | `logging.format`                       | Requires restart.                      |
 | `token_rates.*`, `price_table.*`       | Next poll tick for the estimate of a running session; the next run that finishes for its recorded cost. A newly named download starts at once. A cost already recorded never changes. A `price_table.replace_file` that fails to load keeps the previous configuration. |
 
-An in-flight agent session keeps its agent and prompt template frozen at first dispatch. The exception is exit-time behavior: the destinations of the session events a worker exit produces, including those enabled by `tracker.comments.on_completion` and `tracker.comments.on_failure`, are selected against the active configuration when the worker exits, so a reload during a session can change whether it posts a completion or failure comment.
+An in-flight issue keeps the agent kind and the prompt template selected at its first dispatch. The text of that template and the settings are read when an attempt starts and stay the same until it ends, except for the settings that the table applies to running sessions. Exit-time behavior is another exception: the destinations of the session events a worker exit produces, including those enabled by `tracker.comments.on_completion` and `tracker.comments.on_failure`, are selected against the active configuration when the worker exits, so a reload during a session can change whether it posts a completion or failure comment.
