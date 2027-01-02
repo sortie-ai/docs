@@ -1673,7 +1673,7 @@ Chain: <chain id>
 
 The `stage.advanced` headline is `Sortie advanced the issue to the next stage.` and carries no `Reason` line. For reason `failed` the line reads `Reason: the next stage's label could not be added to the issue`. The chain identifier is a random value that ties together the runs of one pass through a chain.
 
-No comment carries the agent session ID, the agent kind, or the error text. The cause of a failure is in the log, the run history, and the dashboard. The stop statement is the one piece of agent-written text a comment can carry. Sortie masks the secrets it knows in the statement and removes control characters from it, and the comment carries it as written. Every other destination receives the full notification, including session and dispatch identity.
+No comment carries the agent session ID, the agent kind, or the error text. The cause of a failure is in the log, the run history, and the dashboard. The stop statement is the agent's own text: Sortie masks the secrets it knows in it and removes control characters, and the comment carries the rest as written. Other comments can contain text that the agent influences, such as the branch in a review escalation and the check names in a CI escalation, and Sortie prints these without masking. Every other destination receives the full notification, including session and dispatch identity.
 
 Comment failures are non-fatal. A failed comment logs WARN and never blocks dispatch, completion, retry, or handoff.
 
@@ -1915,7 +1915,7 @@ A comment never arrives inside a running turn. One written during a turn reaches
 - **New sessions.** A session without its predecessor's history is a new conversation, including one that the runtime opened in place of a resume. It also receives, as a separate group, the comments that earlier sessions on the issue were given, with their current text.
 - **Edits.** A comment whose text changed is sent once more in full. It is marked as a replacement when the conversation holds the earlier version. A change to line endings or to the white space around the text does not count.
 - **Deletions.** The agent is not told that a comment was deleted. A retraction reaches it only as an edit or a new comment.
-- **Comments Sortie posts.** The feed leaves them out. The exception is a comment whose ID Sortie could not store, which it logs as the error `failed to record posted tracker comment`.
+- **Comments Sortie posts.** The feed leaves out those whose ID is stored in the database. One without a stored ID can come back if its author is in scope, such as a comment from a release before 1.32.0, one recorded in another database, or one whose ID Sortie could not store, which it logs as the error `failed to record posted tracker comment`.
 - **Comments the agent posts.** A comment the agent writes with its own tracker tools comes back as a new comment when the account it uses is in author scope. Listing that account in `exclude_authors` prevents this, and hides the comments of a person who uses the same account.
 - **Failed reads.** The turn goes out without comments, and Sortie logs the warning `issue comment feed read failed` with `turn_number` and `error`. The next turn reads again.
 
