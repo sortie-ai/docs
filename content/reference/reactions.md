@@ -27,36 +27,77 @@ Reactions are opt-in: a kind is inactive until its `provider` is set, and omitti
 
 ## Reaction lifecycle
 
-Every reaction kind moves through the same pipeline. The orchestrator records a *pending reaction* for an issue when a worker exits normally and SCM metadata is available, and it reconstructs eligible pending reactions at startup, with the escalations that stood when the process stopped, so feedback survives a restart. The *fix reactions*, `ci_failure`, `review_comments`, `bot_review`, and `merge_conflicts`, start fix runs, and they also [watch again after their own fix run ends](#fix-runs-and-the-watch). On each reconcile tick, after tracker-state refresh, the orchestrator runs the pipeline for each pending reaction in a fixed order: CI failure first, then review comments, then bot review, then merge conflict, then auto-merge, and merge completion last.
+When a run exits normally, Sortie adds a *pending reaction* for each configured kind, provided that the workspace's `.sortie/scm.json` names the pull request. It adds none when the run made a [stage hop](/reference/state-machine/#stage-hop) or the issue is terminal. An ordinary run also adds none when it stopped `blocked`, or when the issue was outside the active states at its end. All kinds need `pr_number`, `owner`, `repo`, and `branch` in that file, except `merge_completion` and the review label command, which need no `branch`.
 
-1. **Poll.** The orchestrator queries the kind's provider for the current signal, throttled by the kind's `poll_interval_ms`. A transient fetch error re-enqueues the entry for the next tick.
-2. **Fingerprint.** `review_comments`, `bot_review`, `merge_conflicts`, and `auto_merge` hash their salient state into a SHA-256 fingerprint stored in the `reaction_fingerprints` SQLite table. The review fingerprint is the sorted set of actionable comment IDs; the bot-review fingerprint is the sorted set of actionable bot comment IDs under its own kind row; the merge-conflict fingerprint is the PR head SHA; the merge fingerprint is the PR head SHA combined with the review decision. `merge_completion` also occupies a row of its own, but stores the merge commit identifier reported by the forge verbatim rather than hashing anything. `ci_failure` occupies a row too, and like `merge_completion` stores its value verbatim rather than hashing it. What it stores is the pull request's head as resolved on that pass, never a recorded SHA and never a branch name.
-3. **Deduplicate.** When the fingerprint matches the last value already marked dispatched, the tick takes no action. For the hashing kinds, a new push or a changed comment set produces a new fingerprint and clears the dispatched mark. For `review_comments` and `bot_review`, a changed set must then pass the [already-given check](#comments-already-given) before it dispatches. `merge_completion` is the exception on the far side: its dispatched row is retained after the transition rather than cleared, so the same merge is never observed as new. `ci_failure` runs both mechanisms: the head fingerprint dedups a head that has already dispatched, and that fingerprint moves with the pull request, so a commit landing on the pull request re-arms the reaction. A `pending` status re-enqueues under backoff. A `passing` status clears the attempt counter and ends a standing CI escalation, and the reaction keeps watching. For the fix reactions, a dispatched mark stops deciding after a fix run of that kind ends; see [another fix for the same problem](#another-fix-for-the-same-problem).
-4. **Dispatch.** The reaction action runs. Where the kind carries a [`triage` block](#triage-command), an operator-owned command runs first and can close the subject or hand it to a person instead, in which case none of the actions in this step happen. For `ci_failure`, `review_comments`, `bot_review`, and `merge_conflicts` the orchestrator schedules a fix continuation turn, injecting the signal into the prompt through a continuation context variable. An issue holds at most one queued continuation at a time, so a kind that finds one already queued defers and re-checks on a later tick rather than replacing it; the queued work is never discarded, and the deferring kind takes none of the other actions in this step on that tick. For `auto_merge` the orchestrator merges the pull request directly, since no code change is needed. For `merge_completion` it calls the tracker transition directly, for the same reason. Each dispatch increments the per-issue, per-kind attempt counter and uses a fixed 1-second delay rather than exponential backoff.
-5. **Escalate.** When the attempt counter reaches the kind's retry budget, and when a triage command answers `escalate`, the orchestrator applies the configured `escalation` action once for the subject it judged and records a [standing escalation](#standing-escalations). The entry stays pending, dispatches nothing, and keeps watching the pull request until a fact it observes ends the escalation. `review_comments` and `ci_failure` release the claim unless a worker is running for the issue. `auto_merge`, `bot_review`, and `merge_conflicts` keep the claim. When a worker is running, its exit decides the claim. For `review_comments` and `bot_review`, a spent budget escalates only when a new comment arrives; see [retry budgets](#retry-budgets).
+Pending reactions live in memory. After a restart, Sortie restores [standing escalations](#standing-escalations) and rebuilds the other entries under the conditions of [startup recovery](/reference/state-machine/#recovery-at-startup), for at most 200 issues.
+
+`ci_failure`, `review_comments`, `bot_review`, and `merge_conflicts` are the *fix reactions*: they start agent runs, called fix runs, and accept a [triage command](#triage-command).
+
+On each poll tick, after the tracker states are refreshed, Sortie checks the reactions that are due, in this order: `ci_failure`, `review_comments`, `bot_review`, `merge_conflicts`, `auto_merge`, the [label commands](/reference/label-commands/), `merge_completion`. With [`--once`](/reference/cli/#--once), no reaction runs.
+
+A check goes through these steps:
+
+1. **Poll.** Sortie reads the signal from the forge, at the kind's [check interval](#check-intervals).
+2. **Compare.** It stops here when the signal is [not new](#what-counts-as-new).
+3. **Act.** It takes the [action of the kind](#actions-by-kind) and adds one to the kind's attempt counter for the issue. In a fix reaction with a `triage` block, the triage command runs first and can make the action unnecessary.
+4. **Escalate.** When the [limit](#limits-by-kind) is used up, or for [another trigger](#standing-escalations), it applies the [`escalation` action](#escalation-actions) instead. The entry stays pending and keeps reading the pull request until [the escalation ends](#how-a-standing-escalation-ends).
 
 ```mermaid
 flowchart TD
-    EX[Normal worker exit] --> PE[Pending reaction recorded]
-    PE --> PL{Poll provider}
+    EX[Normal run exit] --> PE[Pending reaction recorded]
+    PE --> PL{Poll the forge}
     PL -->|signal not actionable| PL
     PL -->|actionable| FP{Something new to act on?}
     FP -->|no| PL
-    FP -->|yes| BUD{Within retry budget?}
-    BUD -->|yes| DI[Dispatch: continuation turn or merge]
-    DI --> PL
-    BUD -->|no| ES([Escalate])
+    FP -->|yes| BUD{Within the limit?}
+    BUD -->|yes| DI[Act: fix run, merge, or issue move]
+    DI -->|problem remains| PL
+    BUD -->|no| ES[Escalate]
+    ES -->|escalation ends| PL
 
     classDef start fill:#dbeafe,stroke:#3b82f6,color:#1e3a5f
     classDef decision fill:#fef3c7,stroke:#d97706,color:#78350f
     classDef action fill:#d1fae5,stroke:#059669,color:#064e3b,stroke-width:2px
-    classDef terminal fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
+    classDef escalation fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
 
     class EX,PE start
     class PL,FP,BUD decision
     class DI action
-    class ES terminal
+    class ES escalation
 ```
+
+### Check intervals
+
+| Kind | Time between checks | Wait after a failure |
+| ---- | ------------------- | -------------------- |
+| `ci_failure` | Twice `polling.interval_ms`, then doubling up to 5 minutes. A new head commit starts the sequence again. | The same sequence. |
+| `review_comments`, `bot_review`, `merge_conflicts`, `auto_merge`, `merge_completion` | The kind's `poll_interval_ms`. | 20 seconds, doubled with each failure of the same watch up to 5 minutes, but never less than `poll_interval_ms`. A successful check does not reset it. |
+
+A failed read starts nothing and does not count as a try.
+
+### What counts as new
+
+Sortie stores a fingerprint of the signal and marks it once it has acted. A marked fingerprint starts nothing again, except that a fix reaction can start [another fix for the same problem](#another-fix-for-the-same-problem) after its fix run ends. A merge call or an issue move that failed leaves no mark, so Sortie tries it again, up to the [limit](#limits-by-kind).
+
+| Kind | New when | Fingerprint |
+| ---- | -------- | ----------- |
+| `ci_failure` | The pull request has another head commit. | The head commit SHA. |
+| `review_comments`, `bot_review` | The set of comments changed and holds one that [no run was given](#comments-already-given). | SHA-256 of the sorted comment IDs. |
+| `merge_conflicts` | The pull request conflicts on another head commit, or again after a check read it without a conflict. | SHA-256 of the head commit SHA. |
+| `auto_merge` | The head commit or the review decision changed. | SHA-256 of both. |
+| `merge_completion` | The forge reports another merge commit. | The merge commit SHA. |
+
+### Actions by kind
+
+| Kind | Action | Waits while |
+| ---- | ------ | ----------- |
+| `ci_failure`, `review_comments`, `bot_review`, `merge_conflicts` | Queues a fix run whose prompt carries the signal. | A continuation or retry of the issue is queued, or, with `tracker.handoff_state` set, a run of it is active. |
+| `auto_merge` | Merges the pull request in the same check. | With `tracker.handoff_state` set, a run that can push is active. |
+| `merge_completion` | Moves the issue in the same check. | Sortie has the issue claimed, for a run or a retry. |
+
+An issue has at most one queued continuation. A fix reaction that finds one leaves it in place, runs no triage command, uses no try, and does not escalate. A [hold](#held-fix-reactions) can delay it too. `auto_merge` does not look at the queue, so it can merge while a fix or a retry is queued.
+
+Whether an escalation releases the issue's claim [depends on the kind](#cross-kind-isolation). While a run is active, the end of that run decides.
 
 ### Fix runs and the watch
 
@@ -88,17 +129,39 @@ A restart resets the try counts, except those stored with a [standing escalation
 
 ### Retry budgets
 
-The attempt counter is tracked per issue and per kind. It is cleared when the issue reaches a terminal tracker state, and it is held in memory, so a restart clears it. Sortie stores two counters and restores them at startup, that of a kind with a standing escalation and the `ci_failure` counter of an issue under a [handoff hold](#handoff-hold). A person returning the issue to work ends that escalation and clears the counter; see [how a standing escalation ends](#how-a-standing-escalation-ends). Dropping an entry at the end of its watch window also clears it, except for a spent `review_comments` or `bot_review` budget (see below). Dropping a watch that was [held too long](#held-fix-reactions) does the same. `auto_merge` clears it too when it finds its pull request already merged (see [`reactions.auto_merge`](#reactionsauto_merge)). `ci_failure` also clears it, while the entry keeps watching, when CI returns to `passing`.
+The attempt counter is tracked per issue and per kind. It is held in memory, so a restart clears it. Sortie stores two counters and restores them at startup, that of a kind with a standing escalation and the `ci_failure` counter of an issue under a [handoff hold](#handoff-hold).
+
+The counter is also cleared in these cases:
+
+- The issue reaches a terminal tracker state.
+- A person returns the issue to work, which ends a standing escalation; see [how a standing escalation ends](#how-a-standing-escalation-ends).
+- The entry is dropped at the end of its [watch window](#watch-window), or after it was [held too long](#held-fix-reactions). A spent `review_comments` or `bot_review` budget survives both (see below).
+- `auto_merge` finds its pull request already merged (see [`reactions.auto_merge`](#reactionsauto_merge)).
+- CI returns to `passing`, for `ci_failure`, whose entry keeps watching.
 
 The budget field differs by kind: `ci_failure` and `auto_merge` use `max_retries` (default `2`), `review_comments` uses `max_continuation_turns` (default `3`) as its hard cap, and `bot_review` uses `max_continuation_turns` (default `5`) as its hard cap. `merge_conflicts` uses `max_retries` (default `1`), the lowest of the kinds, and its counter is episodic, resetting when the conflict clears.
 
 A budget of `0` escalates `ci_failure` and `merge_conflicts` on the first actionable signal with no fix attempt. `auto_merge` is the exception: its escalation check requires `max_retries` greater than zero, so a budget of `0` turns count-based escalation off entirely instead of making it immediate.
 
-Polling is bounded, for every kind, by `watch_window_ms`, a shared and configurable field: once it elapses, the orchestrator drops the entry and logs a warning instead of escalating, so the reaction goes silent with no tracker-visible signal. The window never drops an entry that holds a [standing escalation](#standing-escalations), and never drops a `review_comments` entry whose pull request is [waiting on a required approval](#waiting-on-a-required-approval). `review_comments`, `bot_review`, `merge_conflicts`, and `auto_merge` default to thirty minutes. For `auto_merge` the window is measured from the entry's creation. For the other three it is measured from the entry's latest watch restart, or from its creation when it has had none. A wait for the issue's retry slot restarts the watch from the time of that wait, and so does the [return of a watch](#fix-runs-and-the-watch) after a dropped fix. A [hold](#held-fix-reactions) restarts it from the next check the hold schedules.
+#### Watch window
 
-The window does not apply to `ci_failure` while its issue is under a [handoff hold](#handoff-hold), which `hold_timeout_ms` bounds instead.
+`ci_failure`, `review_comments`, `bot_review`, `merge_conflicts`, and `auto_merge` bound their polling with `watch_window_ms`, a shared and configurable field. Once it elapses, the orchestrator drops the entry and logs a warning instead of escalating, so the reaction goes silent with no tracker-visible signal. [`merge_completion`](#reactionsmerge_completion) and the label commands carry no expiry.
 
-`ci_failure` defaults instead to twenty-four hours, measured from the last recorded head change, or from the entry's creation while it has recorded none. It is measured from the return of the watch after a dropped fix, or from the next check a hold scheduled, when that is later. A wait for the retry slot does not restart it. Every kind's value must be non-negative and must not exceed `9223372036854` (about 292 years); `0` removes the bound entirely, and where the bound does apply, the entry drops with the same silent warning and no escalation. A pending reaction's `watch_ends_at` in the [HTTP API](/reference/http-api/#field-notes) reports when its window ends.
+The window never drops these entries:
+
+- An entry that holds a [standing escalation](#standing-escalations).
+- A `review_comments` entry whose pull request is [waiting on a required approval](#waiting-on-a-required-approval).
+- Any entry of an issue under a [handoff hold](#handoff-hold), which `hold_timeout_ms` bounds instead. Each check during the hold restarts the window.
+
+| Kind | Default window | Measured from | What else restarts it |
+| ---- | -------------- | ------------- | --------------------- |
+| `ci_failure` | Twenty-four hours | The last recorded head change, or the entry's creation while it has recorded none. | The return of the watch after a dropped fix, or the next check a [hold](#held-fix-reactions) scheduled, counts instead when it is later. A wait for the retry slot does not restart it. |
+| `review_comments`, `bot_review`, `merge_conflicts` | Thirty minutes | The entry's latest watch restart, or its creation when it has had none. | A wait for the issue's retry slot, from the time of that wait. The [return of a watch](#fix-runs-and-the-watch) after a dropped fix. A [hold](#held-fix-reactions), from the next check it schedules. |
+| `auto_merge` | Thirty minutes | The entry's latest watch restart, or its creation when it has had none. | With `tracker.handoff_state` set, a check that finds an active run of the issue that can push. A label review run does not count. |
+
+The value must be non-negative and must not exceed `9223372036854` (about 292 years); `0` removes the bound. A pending reaction's `watch_ends_at` in the [HTTP API](/reference/http-api/#field-notes) reports when its window ends.
+
+#### Used-up budget
 
 An authentication-class or payload-class merge error still escalates `auto_merge` immediately regardless of the budget. To get near-immediate escalation on a failed merge, set `auto_merge.max_retries: 1`, the lowest budget its count-based check honors, which escalates after the first failed attempt.
 
@@ -111,46 +174,61 @@ A poll that finds only comments a run was already given, or finds the review res
 
 While turns remain, nothing changes: a summary-only bot re-review still dispatches a continuation turn, and a [triage command](#triage-command) that answers `handled` is the way to keep a re-review known to be clean from spending one.
 
-A value that fails these bounds is not caught the same way for every kind. `reactions.ci_failure.watch_window_ms` is validated while `WORKFLOW.md` itself is loaded, so an out-of-range edit fails a dynamic reload outright: the previous configuration remains active, and the failure is logged.
+#### Invalid window values
+
+A `watch_window_ms` outside its bounds is not caught the same way for every kind. `reactions.ci_failure.watch_window_ms` is validated while `WORKFLOW.md` itself is loaded, so an out-of-range edit fails a dynamic reload outright: the previous configuration remains active, and the failure is logged.
 
 `watch_window_ms` for `review_comments`, `bot_review`, `merge_conflicts`, and `auto_merge` is validated only when the orchestrator builds those reactions, which happens once at startup and is not repeated by a reload; an out-of-range edit to one of them is accepted by a reload with no error and simply has no effect, same as any other change to those blocks, until the next restart. At that restart, and in `sortie validate` run ahead of one, the same value fails at startup and the process exits `1`.
+
+#### Kinds without a watch window
 
 `merge_completion` uses `max_retries` (default `2`) to bound retryable transition failures, and a budget of `0` escalates on the first failed transition rather than turning the count-based check off, which is what the same value does for `auto_merge`.
 
 Its pending entry carries no time-to-live at all. It is bounded instead by the issue leaving the configured handoff state, because a merge waits on human review for an unbounded time, and by a fixed 30-minute grace period that starts only once the forge reports the pull request merged without a merge commit identifier. `max_retries` does not bound that grace period.
 
-A pending entry also keeps its issue's workspace from being swept, but only when the entry's kind carries an expiry. The five kinds that carry an expiry pin the workspace: `ci`, `review`, `bot-review`, `merge`, and `merge-conflict`. The kinds that carry no expiry do not pin: `label-review`, `label-fix`, and `merge-completion`.
+A pending entry also keeps its issue's workspace from being swept, but only when the entry's kind carries an expiry. The kinds that carry an expiry pin the workspace: `ci`, `review`, `bot-review`, `merge`, and `merge-conflict`. The kinds that carry no expiry do not pin: `label-review`, `label-fix`, and `merge-completion`.
 
 A kind that waits on a human gesture keeps its entry indefinitely, and an entry that never expires would exclude its workspace from every bound in the system. See the [`workspace` configuration](/reference/workflow-config/#workspace) for the age bound a pin defers.
 
 ### Comments already given
 
-`review_comments` and `bot_review` start a continuation turn only for a set that holds a comment no earlier run of the issue was given. A fingerprint change alone does not start one.
+`review_comments` and `bot_review` start a continuation turn only when the pull request holds a comment that no earlier run of the issue was given. A changed set of comments is not enough: a fix can make some outdated, a reviewer can dismiss a review, or an earlier set can return. Such a check starts no turn, uses none of `max_continuation_turns`, and escalates nothing, and the entry keeps polling.
 
-When a poll finds a changed set whose comments were all given before, because a fix made some of them outdated or a review was dismissed, or because the set matches one seen earlier, the pass starts no turn, spends none of `max_continuation_turns`, runs no [triage command](#triage-command), and escalates nothing. The entry keeps polling at `poll_interval_ms`.
+A comment that the agent received but did not address is not sent again on its own. It goes along with the next new comment, because a turn carries every remaining comment, except an [outdated](#outdated-comments) one that a run was already given.
 
-A comment the agent received but left unaddressed is not sent again when its siblings go away; unless it is [outdated](#outdated-comments), it comes back with the next new comment. A turn that does start carries every remaining comment, the ones the agent already has included, except an outdated one that a run was already given.
+#### When a comment counts as given
 
-**What counts as given.** A review-fix run is given every comment it carries, whether its prompt comes from the template or from the [built-in prompt](/reference/workflow-config/#built-in-reaction-prompts). A new run is given the comments its first prompt shows. That prompt shows them when rendering it without the kind's template variable changes the text, so a template that never prints `review_comments` (or `bot_review_comments`) hands a new run nothing and the same comments can start a later turn. Either way, Sortie records the comments when the run exits normally. A run that fails or is cancelled records nothing. A `review_comments` or `bot_review` fix run that stops `blocked`, or whose handoff is withheld, records none of its own kind's comments either.
+A comment counts as given once a run that was given it exits normally.
 
-**What else is not new.** A comment carried by the issue's turn that is still running is not new. For `bot_review`, a comment an earlier spent-budget pass or triage escalation already reported to a person is not new either; that record is forgotten together with the kind's attempt counter (see [retry budgets](#retry-budgets)) and is never stored, so a restart clears it.
+| Run | Comments it is given |
+| --- | -------------------- |
+| A `review_comments` or `bot_review` fix run | Every comment it carries, with a custom template or the [built-in prompt](/reference/workflow-config/#built-in-reaction-prompts). |
+| A new run of the issue | The comments its first prompt shows. A template that never prints `review_comments` or `bot_review_comments` gives it none. |
 
-**Storage.** The record is the `reaction_handoffs` SQLite table, one row per issue, kind (`review` or `bot-review`), and comment ID. It survives restarts, so a restart starts no turn that only repeats earlier comments. Rows are only added: an escalation, an elapsed watch window, and a terminal tracker state leave them in place. A database upgraded to this table starts with it empty, so a comment given before the upgrade can be given once more.
+These comments do not count as given, so they can start another turn while the limit allows:
 
-**Fingerprint and failures.** When the stored record already covers every comment in a set, the fingerprint is marked dispatched. A set covered only by the running turn stays unmarked and is judged again once that run has exited. When the record cannot be read, the pass logs a warning, waits one poll interval, and dispatches, escalates, and marks nothing.
+- Those of a run that failed or was canceled. If it was a fix run, it has used its try.
+- Those of a `review_comments` or `bot_review` fix run that stopped `blocked` or whose handoff was withheld. Only the comments of the run's own kind are affected.
 
-**Budget.** With `max_continuation_turns` spent, `review_comments` escalates when a new comment arrives, and `bot_review` escalates only when the new comment is on the code. A set with no new comment does nothing. While turns remain, a new review summary from a bot still starts a `bot_review` turn.
+Two more groups are not new:
 
-**A new run of an issue.** A new run whose issue already has a pull request is given the comments no run was given, so the first turn does not have to wait for a later poll. The orchestrator fetches them just before it dispatches, when all of these hold:
+- Comments that an active run carries. Sortie judges them again when that run ends.
+- For `bot_review`, comments that Sortie already found while the limit was used up, or already reported in a triage escalation. Sortie forgets this when it clears the attempt counter, and at a restart.
 
-- The dispatch comes from the poll candidate pass, not from a reaction or a retry. A reopened issue is one case.
-- The kind is configured and has no [`triage` block](#triage-command), since triage decides whether an agent receives the comments.
+The record of given comments survives a restart, an escalation, the end of the watch window, and a terminal issue. It starts empty when an upgrade adds it to a database, so a comment given before that upgrade can be given once more. When Sortie cannot read the record, it logs a warning, does nothing, and checks again after `poll_interval_ms`.
+
+#### Comments in a new run
+
+A new run of an issue that already has a pull request, such as a reopened issue, gets the comments on its first turn when all of these are true:
+
+- The run starts from the regular poll for issues, not from a reaction or a retry.
+- The kind is configured and has no [`triage` block](#triage-command).
 - The workspace's `.sortie/scm.json` holds `pr_number` above zero and non-empty `owner`, `repo`, and `branch`.
-- The pull request holds at least one comment no run was given.
+- The pull request holds at least one comment that no run was given.
 
-The run then receives every actionable comment through `review_comments` or `bot_review_comments` on its first turn. The comments are used only when the prompt rendered with them contains every line of the prompt rendered without them, in the same order. A template that swaps its text when the variable is set therefore renders its normal prompt, and nothing is recorded as given.
+The prompt then carries every actionable comment in `review_comments` or `bot_review_comments`. The template may only add text for them, for example in an `if` block of its own. If it changes, drops, or reorders any line of the normal prompt, the run gets the normal prompt without the comments, and no comment counts as given. [Configure review feedback](/guides/configure-review-feedback/#what-the-agent-sees) shows such a template.
 
-A fetch or record-read failure logs the warning `fresh run not given review comments` with the kind and the error, and the run starts with its normal prompt. The failure concerns only the kind that failed, and the pass after the run handles the comments as usual. To write a template that takes the comments, see [what the agent sees](/guides/configure-review-feedback/#what-the-agent-sees).
+When Sortie cannot fetch the comments of a kind or read their record, it logs the warning `fresh run not given review comments` and starts the run without them. The check after the run handles them as usual.
 
 ### Outdated comments
 
@@ -196,7 +274,7 @@ A fix reaction starts no fix run while the issue is on hold. The reaction stays 
 
 Under `parked` and `budget`, a check waits only when it finds something to start a run for. Under `issue_state`, the check reads nothing from the forge and comes due again after `polling.interval_ms`. A held check runs no [triage command](#triage-command), starts no fix, and escalates nothing, and it logs `issue on hold, deferring` at debug level. A [standing escalation](#standing-escalations) is judged as it is without a hold.
 
-`auto_merge` and `merge_completion` are not held, so an approved, mergeable pull request of a parked issue can still merge. A park does not hold the [label commands](/reference/label-commands/), but a spent budget does. A handoff hold holds no reaction here, and it changes only [how `ci_failure` is judged](#while-a-handoff-is-held).
+`auto_merge` and `merge_completion` are not held, so an approved, mergeable pull request of a parked issue can still merge. A park does not hold the [label commands](/reference/label-commands/), but a spent budget does. A handoff hold holds no reaction here. It keeps [watch windows from running out](#retry-budgets) and changes [how `ci_failure` is judged](#while-a-handoff-is-held).
 
 **When the fix starts.** A held reaction does not start at the release. It starts on the first poll tick at or after its next check, the `next_poll_at` of its row. `ci_failure` checks back off, so that can be five minutes away. The other fix reactions under `parked` or `budget` check again after their `poll_interval_ms`. A [check reaction now request](/reference/http-api/#post-apiv1reactionsidentifierkindcheck-check-a-pending-reaction-now) brings the check forward.
 
@@ -207,7 +285,9 @@ Under `parked` and `budget`, a check waits only when it finds something to start
 
 [`workspace.retention_days`](/reference/workflow-config/#workspace) also limits a hold. When it is above `0` and a reaction stays held for longer than that many days, Sortie logs `reaction hold outlasted the workspace retention, dropping` and stops watching, because the workspace with the pull request's branch can be gone by then. It drops the try count too, except a `review_comments` or `bot_review` count that has reached `max_continuation_turns`.
 
-**After a park.** When a fix run ends in a park, Sortie removes the record that the run was given the head or the comments, so the same problem gets a run after the release. A run that stopped `blocked` gets the same fix again while the problem remains. A run that stopped at a model token limit has used its try, so the release starts the next one. The same is true of a fix run on an issue in an active state that ended in an `agent.max_consecutive_absences` park. For `merge_conflicts` at `max_retries: 1`, that next step is the escalation.
+**After a park.** When a fix run ends in a park, Sortie removes the record that the run was given the head or the comments, so the same problem gets a run after the release. A run that stopped `blocked` gets the same fix again while the problem remains.
+
+A run that stopped at a model token limit has used its try, so the release starts the next one. The same is true of a fix run on an issue in an active state that ended in an `agent.max_consecutive_absences` park. For `merge_conflicts` at `max_retries: 1`, that next step is the escalation.
 
 **Budget holds.** A `budget` wait is an ordinary budget hold. It emits `budget.held` and lists an attention item until the ceiling is raised or removed, the issue leaves both the active states and `tracker.handoff_state`, or, in the handoff state, no fix reaction of the issue is left.
 
@@ -275,42 +355,96 @@ The subject is what the escalation judged. An escalation applies its action once
 
 ### How a standing escalation ends
 
-An escalation ends when any of these holds, and on no other fact:
+An escalation of any kind ends when one of these is true:
 
-- The pull request merges, closes, or no longer exists. A `pull_request_closed` escalation does not end when the pull request is read closed, which is the fact it reports. For `merge_completion` the pull request has already merged, so only a pull request that no longer exists ends it.
-- The issue reaches a terminal tracker state.
-- A person answers it by moving the issue out of `tracker.handoff_state`, or by releasing its park so Sortie runs the issue again. This ends the escalation of every kind that stands on the issue, drops the entries and their attempt counters, and lets the next run start the reaction with a fresh budget. Sortie acts on this only when no run, retry, claim, or park of its own holds the issue, and only after a direct read of the issue shows a state that is neither the handoff state nor terminal; a search that trails Sortie's own handoff write ends nothing. An issue the tracker reads with no state ends the escalations at the second reading in a row. Without `tracker.handoff_state` set, no state marks a person's answer.
-- A fact of the kind itself, in the table below.
+- **The pull request is over.** It was merged, was closed, or no longer exists. `merge_completion` ends only when the pull request no longer exists, and a `pull_request_closed` escalation does not end because the pull request is closed.
+- **The issue is terminal.**
+- **A person takes the issue back.** See [returning an escalated issue to work](#returning-an-escalated-issue-to-work).
+- **The kind is gone at startup.** The reaction is no longer configured, or the issue has no successful run on record.
 
-| Kind | The escalation also ends when |
-| ---- | ----------------------------- |
-| `ci_failure` | A check of the pull request passes, or a new commit lands on it. A `commit_missing` escalation from a handoff hold does not end on a passing check. With `hold_handoff` on, passing means the required checks passed. A deleted issue ends a `pull_request_closed` escalation. For a `budget_exhausted` escalation, a reloaded `max_retries` rises above the CI fixes used. |
-| `review_comments`, `bot_review` | The pull request holds no actionable comment. For a `triage` escalation, the set of comments changes. For a `budget_exhausted` escalation, no comment is left that no run was given (for `bot_review`, on the code), or a restart finds `max_continuation_turns` above the turns used. A comment that arrives while a budget escalation stands joins it. |
-| `merge_conflicts` | A check finds no merge conflict, or a conflict appears on a different head. For a `budget_exhausted` escalation, a restart finds `max_retries` above the rebases used. |
-| `auto_merge` | For a `budget_exhausted` escalation, a restart finds `max_retries` above the merge calls made, or at `0`. |
-| `merge_completion` | For `missing_merge_commit`, the forge reports the merge commit. For a `budget_exhausted` escalation, a restart finds `max_retries` at or above the failed transitions. |
+It also ends on a fact of its own kind:
 
-Only `ci_failure` is re-read on every tick, so a raised CI budget ends its escalation at the next failing check, and every other budget change takes effect at the next restart, as the [configuration note](#common-fields) describes.
+| Kind | With any trigger | With `budget_exhausted` only |
+| ---- | ---------------- | ---------------------------- |
+| `ci_failure` | CI passes, or the pull request has a new head commit. A new [handoff hold](#handoff-hold), or the normal exit of a held run, ends it too. | CI still fails at the next check, and `max_retries` is now above the fixes used. A reload is enough. |
+| `review_comments`, `bot_review` | No actionable comment is left. | Every remaining comment was given to a run (for `bot_review`, every comment on the code), or a restart finds `max_continuation_turns` above the turns used. |
+| `merge_conflicts` | A check reads `clean`, `unstable`, or `blocked`, or finds the conflict on another head commit. | A restart finds `max_retries` above the rebases used. |
+| `auto_merge` | None. | A restart finds `max_retries` above the merge calls made, or at `0`. |
+| `merge_completion` | The one transition call after a restart succeeds, or finds that the issue no longer exists. | A restart finds `max_retries` at or above the failed transitions. |
 
----
+Some triggers have their own rule:
+
+- `triage` on `review_comments` and `bot_review` ends when the set of comments changes.
+- `missing_merge_commit` ends when the forge reports the merge commit.
+- `handoff_hold` with the reason `commit_missing` does not end when CI passes.
+- `pull_request_closed` ends when the issue is deleted.
+
+With `hold_handoff` on, CI passes when the [required checks](#which-checks-count) passed. A comment that arrives during a `budget_exhausted` escalation joins it and causes no second action.
+
+When the escalation of `review_comments` ends, its attempt counter starts at zero. The counter of `bot_review` keeps its value, unless a person took the issue back. If it is still used up, the next bot comment on the code that no run was given escalates again without a fix, until the issue is terminal or Sortie restarts.
+
+#### Returning an escalated issue to work
+
+To answer an escalation, a person moves the issue out of `tracker.handoff_state` to a state that is not terminal. This ends every escalation of the issue and clears the attempt counters of those kinds, so the next run starts them with a full limit. Only an active state gets the issue an ordinary run.
+
+Sortie acts on the move after a direct read of the issue confirms it, and only while it does not run, retry, claim, park, or [hold](#handoff-hold) the issue itself. An issue that the tracker returns without a state has to read that way twice in a row. Without `tracker.handoff_state` set, moving the issue to a state that is not terminal ends nothing.
+
+The escalation label is only a notice: removing it ends nothing, and leaving it on does not block the move. Sortie does not remove it when the escalation ends, except for a label that a [handoff hold](#after-the-handoff) added.
+
+A [parked](/reference/state-machine/#candidate-eligibility) issue is a different case with the same default label. Sortie parks an issue when its runs cannot go on, for example after one stopped `blocked`, and there the label does hold the issue.
+
+| Aspect | Escalated reaction | Parked issue |
+| --- | --- | --- |
+| Shown in the [HTTP API](/reference/http-api/#field-notes) | `escalated_at` is set on a row of `pending_reactions`. | The issue's `parked` field is set. |
+| Shown on the dashboard | The attention item names the reaction, such as ["CI escalated"](/reference/dashboard/#escalated-reactions). | The attention item starts with ["Parked:"](/reference/dashboard/#parked-issues). |
+| Label name | `escalation_label` of the reaction. | `escalation_label` of `review_comments`, or `needs-human`. |
+| Removing the label | Does nothing. | Releases the park, once Sortie has seen the label on the issue. |
+| Moving the issue | Ends the escalation, as described here. | Releases the park. |
+
+An issue can be both. Releasing its park ends the escalations only when Sortie then runs the issue from a state other than the handoff state.
 
 ## Common fields
 
-Every reaction kind shares these four fields.
+| Field | Type | Default | Description |
+| ----- | ---- | ------- | ----------- |
+| `provider` | string | _(none)_ | Turns the kind on and names its forge: `github`, `gitea`, or `gitlab`. Absent or empty leaves the kind off. |
+| `max_retries` | integer | `2`, or `1` for `merge_conflicts` | The limit before escalation, [by kind](#limits-by-kind). `review_comments` and `bot_review` do not use it. Must be non-negative. |
+| `escalation` | string | `label` | What an escalation does: `label`, `none`, or the deprecated `comment`. See [escalation actions](#escalation-actions). |
+| `escalation_label` | string | `needs-human` | The label that `escalation: label` adds to the tracker issue, not to the pull request. |
 
-| Field              | Type    | Default       | Description                                                                                     |
-| ------------------ | ------- | ------------- | ----------------------------------------------------------------------------------------------- |
-| `provider`         | string  | _(required)_  | SCM or CI adapter kind that activates the reaction: `github`, `gitea`, or `gitlab`. Must match a registered adapter. Absent or empty disables the kind, and all other fields in the sub-object are ignored. |
-| `max_retries`      | integer | `2`           | Fix continuation dispatches per issue before escalation. Must be non-negative.                  |
-| `escalation`       | string  | `label`       | Action taken when the kind hands the subject to a person, either because the budget is spent or because a [triage command](#triage-command) answered `escalate`. One of `label`, `none`, or the deprecated `comment`. See [escalation actions](#escalation-actions). |
-| `escalation_label` | string  | `needs-human` | Label applied to the tracker issue when `escalation` is `label`.                                |
+The fix reactions also share the [`triage` block](#triage-command). Of the fields in the table, `label_commands` takes only `provider`. Every other field is listed under its kind.
 
-Keys other than these four are kind-specific and listed under each kind below.
+An unknown `provider` stops Sortie at startup with exit code `1`. `sortie validate` reports it under `scm_adapter`, and for `ci_failure` also under `ci_provider`.
 
-> [!NOTE]
-> Environment variable overrides for `reactions` fields are not supported. Reaction configuration comes from `WORKFLOW.md`, and it is captured once when the orchestrator starts. A dynamic reload does not rebuild it: changing any field of any kind, or adding or removing a kind's block, takes effect only on the next restart. The one exception is `ci_failure`, which is folded into the CI feedback configuration and re-read on every tick.
->
-> Three things sit outside that exception and still need a restart: `provider`, which selects the CI provider built at process start (a reload leaves the running provider in use, and neither adds nor removes CI feedback), `max_log_lines`, because the CI provider is constructed with it, and the `triage` block, which every kind that offers it freezes at process start.
+Without a `provider`, Sortie ignores the fields that only some kinds have, such as `watch_window_ms`. It still checks `max_retries`, `escalation`, `escalation_label`, and `triage`.
+
+### Limits by kind
+
+| Kind | Limit (default) | What counts | Escalates |
+| ---- | --------------- | ----------- | --------- |
+| `ci_failure` | `max_retries` (`2`) | Fix runs queued. | When another fix is due. At `0`, on the first failure. |
+| `review_comments` | `max_continuation_turns` (`3`) | Fix runs queued. | When a comment is left that [no run was given](#comments-already-given). |
+| `bot_review` | `max_continuation_turns` (`5`) | Fix runs queued. | When such a comment is left on the code. |
+| `merge_conflicts` | `max_retries` (`1`) | Rebase runs queued. | When another rebase is due. At `0`, on the first conflict. |
+| `auto_merge` | `max_retries` (`2`) | Merge calls made. | After that many calls. At `0`, never because of the count. |
+| `merge_completion` | `max_retries` (`2`) | Failed issue moves. | On the failure after that many, by default the third. At `0`, on the first. |
+
+What clears a count is under [retry budgets](#retry-budgets).
+
+### When a change applies
+
+Reaction settings come from `WORKFLOW.md`. No environment variable overrides them.
+
+| Setting | A change applies |
+| ------- | ---------------- |
+| `provider`, `max_log_lines`, and `triage` of `ci_failure` | At the next restart. |
+| Every other field of `ci_failure` | At the next poll tick after the reload. |
+| Any field of another kind, and adding or removing its block | At the next restart. |
+
+An invalid `max_retries`, `escalation`, `escalation_label`, or `triage` under any kind rejects the whole reload, and the previous configuration stays in force. So does any invalid field of an active `ci_failure`.
+
+> [!WARNING]
+> Removing `ci_failure`, or its `provider`, does not turn it off until the restart. Until then, the next failing check escalates without a fix and without a label.
 
 ---
 
@@ -342,7 +476,7 @@ reactions:
 
 ### Execution environment
 
-The command runs with the per-issue workspace directory as its working directory, through the same machinery as a [workspace hook](/guides/setup-workspace-hooks/): `sh -c` on POSIX and `cmd.exe /C` on Windows, the same restricted environment, and the same 8 KiB captured output tail. It receives the variables every hook receives and three of its own. See the [hook subprocess environment](/reference/environment/#hook-subprocess-environment) for the allowlist and the [triage command variables](/reference/environment/#reaction-triage-command-variables) for the three.
+The command runs with the per-issue workspace directory as its working directory, through the same machinery as a [workspace hook](/guides/setup-workspace-hooks/): `sh -c` on POSIX and `cmd.exe /C` on Windows, the same restricted environment, and the same 8 KiB captured output tail. It receives the variables every hook receives, the [dispatch rule variables](/reference/environment/#dispatch-rule-variables) of the run the reaction follows, and the [triage command variables](/reference/environment/#reaction-triage-command-variables). See the [hook subprocess environment](/reference/environment/#hook-subprocess-environment) for the allowlist.
 
 Sortie terminates every process still in the command's process group whenever the command ends: on a timeout, on a superseding fingerprint, when the episode ends, when Sortie shuts down, or when the command exits on its own with any status. A command that exits on its own and leaves such a process behind logs one INFO record, `leftover processes terminated after the command exited`, carrying `reaction_kind`. See [hook process lifetime](/reference/workflow-config/#hook-process-lifetime) for the routes a process meant to outlive the command can use instead.
 
@@ -374,16 +508,16 @@ Sortie never creates the workspace directory for a triage run. A directory that 
 | Key              | Type    | Value                                                                                                  |
 | ---------------- | ------- | -------------------------------------------------------------------------------------------------------- |
 | `schema_version` | integer | Version of this document's shape. `1` today. |
-| `reaction_kind`  | string  | Runtime kind of the reaction that armed: `ci`, `review`, `bot-review`, or `merge-conflict`. Same value as `SORTIE_REACTION_KIND`. |
+| `reaction_kind`  | string  | Runtime kind of the reaction: `ci`, `review`, `bot-review`, or `merge-conflict`. Same value as `SORTIE_REACTION_KIND`. |
 | `issue`          | object  | `id`, `identifier`, and `display_id` for the tracker issue. |
 | `attempt`        | integer | The issue's run attempt number, the same value as `SORTIE_ATTEMPT`. |
 | `workspace`      | string  | Absolute path to the per-issue workspace, the same value as `SORTIE_WORKSPACE`. |
-| `fingerprint`    | string  | The value this kind stores for the current subject, as described under that kind above. |
+| `fingerprint`    | string  | The value this kind stores for the current subject. See [what counts as new](#what-counts-as-new). |
 | `attempts_used`  | integer | The kind's attempt counter for this issue at the moment the run starts. |
 | `max_attempts`   | integer | The kind's budget field: `max_continuation_turns` for `review_comments` and `bot_review`, `max_retries` for `ci_failure` and `merge_conflicts`. |
 | `subject`        | object or array | The same value the continuation prompt template receives for this kind, so the command sees what the agent would have seen. |
 
-`subject` is the `.ci_failure` map for `ci`, an array of `.review_comments` maps for `review`, an array of `.bot_review_comments` maps for `bot-review`, and the `.merge_conflict` map for `merge-conflict`. Each is described under its kind above and in the [continuation context variables](/reference/workflow-config/#ci_failure).
+`subject` is the `.ci_failure` map for `ci`, an array of `.review_comments` maps for `review`, an array of `.bot_review_comments` maps for `bot-review`, and the `.merge_conflict` map for `merge-conflict`. The [continuation context variables](/reference/workflow-config/#ci_failure) describe each of them.
 
 ### Result document
 
@@ -426,7 +560,7 @@ A run is killed, with its whole process group, when `timeout_ms` elapses, when a
 
 A run in flight at restart is lost, and the subject is triaged again from scratch. The answers Sortie applied before the restart stay recorded, but a recorded answer is never replayed: a subject whose deduplication mark never landed is triaged again.
 
-`review_comments` and `bot_review` test their continuation-turn cap before the command runs, so a subject arriving on a spent budget never invokes it: the reaction escalates when the subject carries a new comment (see [retry budgets](#retry-budgets)) and otherwise keeps polling. A set that holds no comment an earlier run was given never invokes it either, whatever the budget. `ci_failure` and `merge_conflicts` test their retry budget after, so the command runs first and the budget escalation follows only on a `dispatch-agent` answer.
+`review_comments` and `bot_review` test their continuation-turn cap before the command runs, so a subject arriving on a spent budget never invokes it: the reaction escalates when the subject carries a new comment (see [retry budgets](#retry-budgets)) and otherwise keeps polling. A set whose comments were all given to earlier runs never invokes it either, whatever the budget. `ci_failure` and `merge_conflicts` test their retry budget after, so the command runs first and the budget escalation follows only on a `dispatch-agent` answer.
 
 ---
 
@@ -450,7 +584,7 @@ No adapter is obliged to produce every state, and two of them do not. Which plat
 | `gitea`  | `clean`, `blocked`, `unknown`                      |
 | `gitlab` | `clean`, `blocked`, `dirty`, `unknown`             |
 
-Two consequences follow, each restated under the kind it affects. `merge_conflicts` arms on `dirty` alone, so it never arms on `gitea`. `auto_merge` proceeds on `clean` or `unstable`, so its `unstable` arm is reachable on `github` alone and the mergeability precondition is effectively `clean` on the other two.
+`merge_conflicts` starts a rebase only on `dirty`, so it works on `github` and `gitlab` and never on `gitea`. `auto_merge` merges on `clean` or `unstable`. Only `github` reports `unstable`, so on `gitea` and `gitlab` the state must be `clean`.
 
 ---
 
@@ -458,31 +592,49 @@ Two consequences follow, each restated under the kind it affects. `merge_conflic
 
 ### `reactions.ci_failure`
 
-Polls CI status for Sortie-created branches and dispatches a continuation turn when CI fails.
+Reads the CI status of the pull request's head commit and starts a fix run when a check fails.
 
-**Fields** (beyond the common fields):
+**Fields** (beyond the [common fields](#common-fields)):
 
-| Field              | Type    | Default      | Description                                                       |
-| ------------------ | ------- | ------------ | ----------------------------------------------------------------- |
-| `max_log_lines`     | integer | `50`         | Maximum number of log lines in the CI failure excerpt injected into the prompt. The `[sortie]` lines described under the excerpt format below are not counted, so the excerpt holds at most this value plus three lines. `0` disables log injection. |
-| `watch_window_ms`   | integer | `86400000`   | Milliseconds the watch keeps following a pull request counted from the last recorded head change, or from a later [watch restart](#retry-budgets) (twenty-four hours by default). Must be non-negative and must not exceed `9223372036854` (about 292 years). `0` removes the bound. A standing escalation is never aged out. |
-| `hold_handoff`      | boolean | `false`      | Holds the handoff until the pull request's checks finish. See [handoff hold](#handoff-hold). |
-| `hold_timeout_ms`   | integer | `7200000`    | How long a handoff is held (two hours by default). See [time limit](#time-limit). |
-| `ignore_checks`     | list of strings | _(empty)_ | Check names that Sortie leaves out, both when it holds a handoff and when it decides whether to start a CI fix. Names match exactly. Auto-merge's CI condition does not use the list. |
+| Field | Type | Default | Description |
+| ----- | ---- | ------- | ----------- |
+| `max_log_lines` | integer | `50` | Most log lines in the [failure excerpt](#failure-excerpt) of the prompt. `0` leaves the excerpt out. Must be non-negative. |
+| `watch_window_ms` | integer | `86400000` | How long the watch goes on without a new head commit (twenty-four hours by default). `0` removes the bound. See [watch window](#watch-window). |
+| `hold_handoff` | boolean | `false` | Holds the handoff until the pull request's checks finish. See [handoff hold](#handoff-hold). |
+| `hold_timeout_ms` | integer | `7200000` | How long a handoff is held (two hours by default). See [time limit](#time-limit). |
+| `ignore_checks` | list of strings | _(empty)_ | Checks that neither hold a handoff nor start a fix. Names match exactly, including case. `auto_merge` does not use the list. |
 
-**Activation:** active when `provider` names a registered CI status provider and an SCM adapter is also configured. `provider` must match the provider named by every other active SCM reaction; a mismatch fails startup and is reported by `sortie validate` under the `reactions.scm_provider_conflict` check.
+**Activation:** `provider` alone turns the kind on. It must match the `provider` of every other active SCM reaction (see [validation rules](#validation-rules)).
 
-The agent or an `after_run` hook must write `pr_number` (positive integer), `owner`, `repo`, and `branch` (all non-empty) to `.sortie/scm.json` in the workspace; all four are required, and a workspace whose metadata names a branch but no pull request seeds no CI watch. The CI status read targets that `owner` and `repo`, not `tracker.project`. The orchestrator resolves the pull request's head live through the SCM adapter on every due pass rather than reading a ref once when the pending entry is recorded.
+The agent or an `after_run` hook must write `pr_number` (above zero), `owner`, `repo`, and `branch` to `.sortie/scm.json` in the workspace. Without them Sortie starts no watch. When `branch` is there and another of them is missing, it logs the debug line `ci watch not seeded: workspace metadata missing pull request identity`. Sortie reads the checks of that `owner` and `repo`, not of `tracker.project`.
 
-**Behavior:** the reconcile loop resolves the pull request's current head live on every due tick, through the SCM adapter, and fetches CI status for that head; no ref is captured once and held for later polls. Two check conclusions are failing, `failure` and `timed_out`; a completed check that concludes `cancelled` withholds a passing verdict without asserting a failing one, holding the aggregate at pending rather than passing or failing.
+**Behavior:** each check at the [check interval](#check-intervals) ends in one of these results:
 
-With `hold_handoff` on, only a failed required check turns the status failing, and a canceled optional check counts as finished (see [which checks count](#which-checks-count)).
+| CI status | When | Effect |
+| --------- | ---- | ------ |
+| Failing | A check concluded `failure` or `timed_out`. | A fix run starts. When `max_retries` fixes are used up, the reaction escalates instead. |
+| Pending | No check failed, and one is unfinished or `cancelled`, or the commit has no checks. | None. |
+| Passing | Every check finished, and none failed or was `cancelled`. | The attempt counter returns to zero, and a [standing escalation ends](#how-a-standing-escalation-ends), except after `commit_missing`. The watch goes on. |
 
-A `pending` status re-enqueues under capped exponential backoff. A `passing` status clears the attempt counter and ends a standing escalation, and the reaction keeps watching, so a commit pushed to the pull request afterward is still observed. A `failing` status dispatches a continuation turn carrying the failing checks through the `.ci_failure` template variable and increments the attempt counter, while the counter is below `max_retries`. A head that is still red after the fix run ends gets [another fix](#another-fix-for-the-same-problem). At `max_retries` the reaction escalates instead and the counter stays there, so the count the escalation reports is the number of fixes dispatched.
+With `hold_handoff` on, [other rules](#which-checks-count) decide. While the handoff is held, any failed check starts a fix. After the handoff, only a failed required check does. How a forge's own results map to these conclusions is in the [GitHub](/reference/adapter-github/#ci-status-provider), [GitLab](/reference/adapter-gitlab/#ci-status-provider), and [Gitea](/reference/adapter-gitea/#ci-status-provider) adapter references.
 
-The reaction keeps watching after it escalates and records a [standing escalation](#standing-escalations) on the head. A recheck of a head that stays red dispatches nothing, repeats nothing, keeps the time the escalation began, and records no further `ci_failed` run, which would count against [`agent.max_sessions`](/reference/workflow-config/#agent). A passing check or a new head ends the escalation, with the exceptions under [how a standing escalation ends](#how-a-standing-escalation-ends). The action applies once per head: a later escalation of the same head records a new time and applies no second action.
+The prompt of the fix run gets the checks in the [`.ci_failure` template variable](/reference/workflow-config/#ci_failure).
 
-The watch ends on merge, on close without merging, when the pull request is not found on the forge, when the watch window elapses (never while an escalation stands), when a [hold](#held-fix-reactions) outlasts `workspace.retention_days`, or when the tracker issue enters a `tracker.terminal_states` state; the end of a CI fix run, a later normal worker exit for the same issue, or [startup recovery](/guides/resume-sessions-across-restarts/#what-happens-to-handoff-stage-prs) rebuilding the entry from the workspace metadata, begins a fresh watch. See the [`.ci_failure` template variable](/reference/workflow-config/#ci_failure) for its schema.
+**Count of fixes:** a new head commit ends a standing escalation, but normally keeps the count. The count starts again only when Sortie can tell that the commit is not its own work. For that, it must have seen the previous head commit arrive during this watch, no run of the issue may have finished since, and none may be active or queued.
+
+After a fix run that pushed nothing, the next commit therefore keeps the count, also when a person pushed it, unless Sortie restarted during the escalation. During a handoff hold the count never starts again on a new commit.
+
+Each fix, and each escalation on an exhausted budget outside a handoff hold, adds a `ci_failed` run that [counts against `agent.max_sessions`](#failing-checks-and-agentmax_sessions). A triage escalation adds none, and neither do later checks of an escalated commit, which also keep its `escalated_at`.
+
+**End of the watch:** the watch ends when one of these happens:
+
+- The pull request is merged, or the forge no longer has it.
+- The pull request is closed without a merge, unless a `pull_request_closed` escalation stands.
+- The watch window elapses. It does not end a watch with a standing escalation.
+- A [hold](#held-fix-reactions) outlasts `workspace.retention_days`.
+- The issue becomes terminal.
+
+A new watch begins when a [CI fix run ends](#fix-runs-and-the-watch), when another run of the issue exits normally, or at [startup recovery](/guides/resume-sessions-across-restarts/#what-happens-to-handoff-stage-prs).
 
 **Example:**
 
@@ -497,22 +649,34 @@ reactions:
     escalation_label: needs-human
 ```
 
-**Excerpt format:** `.ci_failure.log_excerpt` holds the output of the failing step of the first failing check. When Sortie cannot find that step, it holds the end of the job log instead. An excerpt built from a job log opens with one `[sortie]` line that says which case applies. The step name in the first two forms is the step's name on GitHub and the runner stage's name on GitLab.
+#### Failure excerpt
+
+`.ci_failure.log_excerpt` holds the output of the failing step, taken from the first failing check that has a job log. On GitHub that is a GitHub Actions job, and on GitLab a pipeline job. With `hold_handoff` on, required checks come first.
+
+The excerpt is empty when `max_log_lines` is `0`, when no failing check has a job log, or when the log is empty or cannot be read. The fix run starts all the same.
+
+An excerpt from a job log opens with a `[sortie]` line that says what follows. `<name>` is the name of the step on GitHub and of the runner stage on GitLab.
 
 | Opening line | Case |
 | --- | --- |
 | `[sortie] Output of the failing step "<name>"; output from the rest of the job is left out.` | The step was found. |
-| `[sortie] Output of the failing step "<name>", mixed with output from steps that ran at the same time; output from the rest of the job is left out.` | The step was found, and other steps ran at the same time, so their lines are interleaved. |
+| `[sortie] Output of the failing step "<name>", mixed with output from steps that ran at the same time; output from the rest of the job is left out.` | The step was found, and the lines of parallel steps are mixed in. GitHub only. |
 | `[sortie] The failing step could not be located, so these are the last lines of the job log.` | The step was not found. |
-| `[sortie] The failing step could not be located and the job log was not read to its end, so these are the last lines that were read.` | The step was not found and the read stopped before the end of the log. |
+| `[sortie] The failing step could not be located and the job log was not read to its end, so these are the last lines that were read.` | The step was not found, and the read stopped before the end of the log. |
 
-A found step longer than `max_log_lines` shows its opening lines, which carry the command the step ran, followed by its last lines. The opening lines take at most one fifth of `max_log_lines`, rounded down.
+A step longer than `max_log_lines` is shortened:
 
-Each span left out is replaced by `[sortie] N lines omitted.` (`[sortie] 1 line omitted.` for a single line), so the excerpt holds at most two such lines. A step without opening lines, such as one that ran at the same time as others, shows one omission line followed by its last lines.
+- Its opening lines, which carry the command, come first. They take at most one fifth of `max_log_lines`, rounded down, so a value below `5` shows none.
+- Its last lines fill the rest. A step that ran at the same time as others has no opening lines and shows only these.
+- `[sortie] N lines omitted.` or `[sortie] 1 line omitted.` replaces each part left out, at most twice.
 
-Every line is cleaned before it is counted. Escape sequences and control characters are removed, trailing spaces and tabs are trimmed, and a line left empty is dropped. A line longer than 4096 bytes as the forge delivers it is cut and ends with `[sortie: line cut]`. Sortie reads at most 16 MiB of a log.
+`max_log_lines` does not count the `[sortie]` lines, so an excerpt has at most three lines more.
 
-A Gitea excerpt is the status description and has no `[sortie]` line. How each provider finds the failing step is described in the [GitHub](/reference/adapter-github/#ci-status-provider), [GitLab](/reference/adapter-gitlab/#ci-status-provider), and [Gitea](/reference/adapter-gitea/#ci-status-provider) adapter references. See [Configure CI feedback](/guides/configure-ci-feedback/#what-the-agent-sees) for an example of what the agent receives.
+Before counting, Sortie removes escape sequences, control characters, and trailing spaces and tabs, and drops lines that are then empty. A line over 4096 bytes is cut and ends with `[sortie: line cut]`. Sortie reads at most 16 MiB of a log.
+
+On Gitea, the excerpt is the description of the first failing status and its target URL on the next line, or the URL alone. It keeps the last `max_log_lines` lines and has no opening line.
+
+[Configure CI feedback](/guides/configure-ci-feedback/#what-the-agent-sees) shows an example of what the agent receives.
 
 ### `reactions.review_comments`
 
@@ -533,7 +697,7 @@ Bot-authored comments are excluded when the forge marks their author as a bot ac
 
 **Behavior:** comments newer than `debounce_ms` defer dispatch until the reviewer's batch settles. The fingerprint is the SHA-256 of the sorted actionable comment IDs, which can include [outdated comments](#outdated-comments); a continuation starts only when the set holds a comment no earlier run was given (see [comments already given](#comments-already-given)). Dispatch injects the comments through the `.review_comments` template variable (a list of maps with keys `id`, `file`, `start_line`, `end_line`, `reviewer`, `body`, `outdated`).
 
-Escalation fires when the attempt counter has reached `max_continuation_turns` and a comment arrives that no earlier run was given; see [retry budgets](#retry-budgets). The entry then stays pending under a [standing escalation](#standing-escalations) and ends it when the review is resolved, as described there. See the [`.review_comments` template variable](/reference/workflow-config/#review_comments) for its schema.
+Escalation fires when the attempt counter has reached `max_continuation_turns` and the pull request holds a comment that no earlier run was given; see [retry budgets](#retry-budgets). The entry then stays pending under a [standing escalation](#standing-escalations) and ends it when the review is resolved, as described there. See the [`.review_comments` template variable](/reference/workflow-config/#review_comments) for its schema.
 
 **Example:**
 
@@ -541,7 +705,6 @@ Escalation fires when the attempt counter has reached `max_continuation_turns` a
 reactions:
   review_comments:
     provider: github
-    max_retries: 2
     escalation: label
     escalation_label: needs-human
     poll_interval_ms: 120000
@@ -581,39 +744,39 @@ An operator sees the wait on the dashboard as the "waiting on approval" reading 
 
 ### `reactions.bot_review`
 
-Polls comments authored by automated review tools (linters, static analyzers, security scanners, and AI reviewers) on Sortie-created PRs and dispatches a continuation turn so the agent can address them. This is the complement of `review_comments`: that kind routes comments from human reviewers requesting changes and excludes bot-authored ones, while `bot_review` routes the bot-authored ones. The runtime and persisted kind value for this reaction is `bot-review`, not `bot_review`.
+Reads the comments of automated review tools, such as linters, security scanners, and AI reviewers, and starts a fix run for them. Comments of people who request changes belong to [`review_comments`](#reactionsreview_comments). The runtime kind is `bot-review`.
 
-**Fields** (beyond the common fields):
+**Fields** (beyond the [common fields](#common-fields)):
 
-| Field                    | Type            | Default   | Description                                                                                                                                                  |
-| ------------------------ | --------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `poll_interval_ms`       | integer         | `60000`   | Minimum interval between bot-comment polls per issue. Minimum: `30000`. Tighter than `review_comments` (`120000`) because bot comments arrive in bulk right after a push rather than at reviewer pace. |
-| `max_continuation_turns` | integer         | `5`       | Hard cap on bot-review continuations per PR. Must be positive. Higher than `review_comments` (`3`) because bot fixes are mechanical.                          |
-| `bot_usernames`          | list of strings | _(empty)_ | Allowlist of bot logins, matched case-insensitively. Extends classification to review tools that comment under a regular user account. Empty by default, so only accounts the forge marks as bots match, and on `gitea` nothing matches. |
-| `watch_window_ms`        | integer         | `1800000` | Milliseconds a pending entry is kept (thirty minutes by default), measured from the entry's latest [watch restart](#retry-budgets), or from its creation when it has had none. Must be non-negative and must not exceed `9223372036854` (about 292 years). `0` removes the bound. A standing escalation is never aged out. |
+| Field | Type | Default | Description |
+| ----- | ---- | ------- | ----------- |
+| `poll_interval_ms` | integer | `60000` | Shortest time between checks of an issue. Minimum: `30000`. |
+| `max_continuation_turns` | integer | `5` | Fix runs per issue before escalation. Must be positive. [Retry budgets](#retry-budgets) lists what clears the count. |
+| `bot_usernames` | list of strings | _(empty)_ | Logins to treat as bots, in addition to the accounts the forge marks as bots. Case does not matter. |
+| `watch_window_ms` | integer | `1800000` | How long the watch goes on (thirty minutes by default). `0` removes the bound. See [watch window](#watch-window). |
 
-**Activation:** active when `provider` names a registered SCM adapter, on its own, with no other `reactions` block required. The agent or an `after_run` hook must write `pr_number` (positive integer), `owner`, `repo`, and `branch` (all non-empty) to `.sortie/scm.json` in the workspace. When any field is missing or zero, bot-review polling is skipped for that workspace with no error.
+**Activation:** `provider` alone turns the kind on. The agent or an `after_run` hook must write `pr_number` (above zero), `owner`, `repo`, and `branch` to `.sortie/scm.json` in the workspace. Without them Sortie starts no watch and reports no error.
 
-**Classification:** bot authorship is deterministic author metadata, not comment content. A comment is selected when the forge marks its author as a bot account, or when its author login matches a `bot_usernames` entry (case-insensitive). No changes-requested review state is required, because review bots commonly post comment-only reviews.
+**Selected comments:** the author decides, not the text or the review state. A comment is selected when the forge marks its author as a bot account or `bot_usernames` names the login. Sortie has no built-in list of bots. While `bot_review` is active, `review_comments` leaves out the logins in `bot_usernames`.
 
-The `bot_usernames` allowlist covers review tools that comment under a regular user account rather than a bot account. Sortie ships no built-in list of such logins: an account that the forge does not mark as a bot matches only when it is named here.
+| Provider | Accounts marked as bots | Comments read |
+| -------- | ----------------------- | ------------- |
+| `github` | Accounts of type `Bot`. | Reviews and their code comments. An ordinary pull request comment is not read. |
+| `gitlab` | Accounts with the bot flag. | Every note on the merge request, except system notes. |
+| `gitea` | None. | Reviews that are not dismissed, and their code comments. An ordinary pull request comment is not read. |
 
 > [!WARNING]
-> On the `gitea` provider, `bot_usernames` is the only classification signal there is. Gitea accounts carry no bot marker, so an empty allowlist selects nothing and this kind routes no comments at all. Name every bot account in `bot_usernames` to make it fire. `sortie validate` accepts the empty allowlist, because the shape is valid. See the [Gitea adapter reference](/reference/adapter-gitea/#bot-classification).
+> On `gitea`, an empty `bot_usernames` selects nothing, and `sortie validate` does not report it. Name every bot account there and restart Sortie, because this block is read only at startup. The bot must comment as part of a review: its ordinary pull request comments are not read. See the [Gitea adapter reference](/reference/adapter-gitea/#bot-classification).
 
-**No debounce:** bot comments dispatch on the tick they are detected. There is no `debounce_ms` field. This differs from `review_comments`, which waits out `debounce_ms` so a reviewer's batch settles; bot comments arrive in bulk on a push, so there is nothing to wait for.
+**Behavior:** a fix run starts when the pull request holds a comment that [no run was given](#comments-already-given). There is no `debounce_ms`: Sortie queues the run at the check that finds the comment, unless the kind [waits for another run](#actions-by-kind) or a [hold](#held-fix-reactions), or a triage command runs first. `review_comments` and `bot_review` keep separate counts, but one [waits](#actions-by-kind) while a fix of the other is queued.
 
-**Fingerprint and dedup:** the fingerprint is the SHA-256 of the sorted actionable comment IDs, which can include [outdated comments](#outdated-comments), stored in `reaction_fingerprints` under a kind distinct from `review_comments`. A push that changes the bot comment-ID set produces a new fingerprint, and a continuation starts when the set holds a comment no earlier run was given (see [comments already given](#comments-already-given)). Sortie marks the fingerprint when the fix run starts.
+The prompt gets the comments in the [`.bot_review_comments` template variable](/reference/workflow-config/#bot_review_comments), which has the same shape as `.review_comments`.
 
-**Continuation context:** dispatch injects the comments through the `.bot_review_comments` template variable, a list of maps with keys `id`, `file`, `start_line`, `end_line`, `reviewer`, `body`, and `outdated`, where `reviewer` is the login of the bot that authored the comment. This is the same shape as `.review_comments`.
+Merging or closing the pull request does not end the watch, unless an escalation stands. The watch ends with `watch_window_ms` or when the issue becomes terminal.
 
-**Cross-kind isolation:** `bot_review` and `review_comments` never interfere on the same PR. Each owns its own pending entry, fingerprint row, and attempt counter.
+**Escalation:** with `max_continuation_turns` used up, a comment on the code that no run was given escalates. A comment without a file, such as a review summary, [does not](#used-up-budget). When an escalation ends and another set of comments escalates later, the action is applied again. On a long-lived pull request, `escalation: comment` or a `tracker_comment` subscription to `escalation.bot_review` can therefore post many comments, while `label` leaves one label.
 
-**Escalation:** fires when the attempt counter has reached `max_continuation_turns` and a bot adds a comment on the code that no earlier run was given; see [retry budgets](#retry-budgets). The action is `label` (default), `none`, or the deprecated `comment`, with `escalation_label` defaulting to `needs-human`.
-
-The escalation is scoped to the `bot-review` kind and does not release the issue claim. The entry stays pending under a [standing escalation](#standing-escalations) and keeps its attempt counter. It dispatches nothing and applies no second action while the escalation stands, and it ends when the pull request ends, when no comment on the code is left that no run was given, or on the other facts under [how a standing escalation ends](#how-a-standing-escalation-ends). A new bot comment on the code that arrives while it stands joins it. If the escalation ends and a different set of comments escalates later, that escalation applies its action again, so a comment on the issue, whether from `escalation: comment` or from a `tracker_comment` subscription to `escalation.bot_review`, can accumulate on a long-lived PR; prefer `label`.
-
-Bot-review checks and escalations are recorded by the `sortie_bot_review_checks_total{result}` and `sortie_bot_review_escalations_total{action}` counters when the HTTP server is enabled; see the [Prometheus metrics reference](/reference/prometheus-metrics/).
+The [Prometheus metrics reference](/reference/prometheus-metrics/#counters) lists the counters of this kind.
 
 **Example:**
 
@@ -631,43 +794,42 @@ reactions:
 
 ### `reactions.merge_conflicts`
 
-Polls the mergeability of open Sortie-managed PRs on every reconcile cycle. When a PR conflicts, the orchestrator dispatches a rebase-and-resolve continuation turn, and further ones, up to `max_retries`, while the conflict remains. A return to no-conflict is not required between attempts.
+Reads whether the pull request conflicts with its base branch and starts a run that rebases and resolves the conflict. The runtime kind is `merge-conflict`, and the template variable is `.merge_conflict`.
 
-The turn runs on the existing workspace and carries the PR's real base branch, read live from the PR object on the tick, so the agent rebases the head branch onto the PR's current target rather than an assumed default branch.
+**Fields** (beyond the [common fields](#common-fields)):
 
-The WORKFLOW.md key is `merge_conflicts` (plural); the runtime and persisted kind value is `merge-conflict` (singular, hyphenated); and the continuation context variable is `.merge_conflict` (singular).
+| Field | Type | Default | Description |
+| ----- | ---- | ------- | ----------- |
+| `poll_interval_ms` | integer | `60000` | Shortest time between checks of an issue. Minimum: `30000`. |
+| `watch_window_ms` | integer | `1800000` | How long the watch goes on (thirty minutes by default). `0` removes the bound. See [watch window](#watch-window). |
 
-**Fields** (beyond the common fields):
+`max_retries` defaults to `1` here. `max_retries: 0` does not turn the kind off: it escalates on the first conflict without a rebase.
 
-| Field              | Type    | Default | Description                                                                |
-| ------------------ | ------- | ------- | -------------------------------------------------------------------------- |
-| `poll_interval_ms` | integer | `60000` | Minimum interval between mergeability checks per issue. Minimum: `30000`.   |
-| `watch_window_ms`  | integer | `1800000` | Milliseconds a pending entry is kept (thirty minutes by default), measured from the entry's latest [watch restart](#retry-budgets), or from its creation when it has had none. Must be non-negative and must not exceed `9223372036854` (about 292 years). `0` removes the bound. A standing escalation is never aged out. |
+**Activation:** `provider` alone turns the kind on. The agent or an `after_run` hook must write `pr_number` (above zero), `owner`, `repo`, and `branch` to `.sortie/scm.json` in the workspace. Without them Sortie starts no watch and reports no error.
 
-Two common fields take kind-specific defaults here. `max_retries` defaults to `1`, not the common `2`, because a conflict that survives one rebase is unlikely to clear on a retry. `max_retries: 0` does not disable the kind; it escalates on the first detected conflict with no rebase attempt. To disable merge-conflict handling, omit the `merge_conflicts` block.
+**Behavior:** the [normalized mergeability state](#normalized-mergeability-states) decides:
 
-**Activation:** active when `provider` names a registered SCM adapter, on its own, with no other `reactions` block required. The agent or an `after_run` hook must write `pr_number` (positive integer), `owner`, `repo`, and `branch` (all non-empty) to `.sortie/scm.json` in the workspace. When any field is missing or zero, merge-conflict polling is skipped for that workspace with no error.
+| State | Effect |
+| ----- | ------ |
+| `dirty` | A rebase run starts. When `max_retries` rebases are used up, the reaction escalates instead. |
+| `clean`, `unstable`, `blocked` | The attempt counter returns to zero, and a standing escalation ends. |
+| `unknown` | None. Sortie logs `merge conflict deferred: mergeability unknown` at debug level and checks again after `poll_interval_ms`. |
 
-**Episodic retry:** the attempt counter is per episode. A resolved conflict (the PR returns to a non-conflicted state) resets the counter, so a later independent conflict opens a fresh episode and starts from zero rather than counting against the earlier budget. A new head that still conflicts normally keeps the count, a person's push included. The exception follows a `budget_exhausted` escalation. If no run of the issue is in progress or queued, and none has finished since the escalation, Sortie counts the new head as someone else's work, restarts the count, and can start a rebase again. This holds after a restart too. The default `max_retries` of `1` is the lowest of any kind for that reason.
+The run works in the existing workspace. It gets the base branch that the pull request has at that check, so a retargeted pull request is rebased on its new base. The [`.merge_conflict` template variable](/reference/workflow-config/#merge_conflict) carries it.
 
-**Detection:** conflict detection reads the [normalized mergeability state](#normalized-mergeability-states). Only `dirty` is a conflict and arms a rebase turn. `clean`, `unstable`, and `blocked` each close the episode and reset the counter, and `unknown` defers to the next tick, logging `merge conflict deferred: mergeability unknown`, while the provider finishes computing mergeability.
+A check that finds no conflict does not extend the watch window. By default, a conflict that first appears more than thirty minutes after the watch began, or last restarted, starts nothing. Merging or closing the pull request does not end the watch, unless an escalation stands.
 
 > [!WARNING]
-> This kind never arms on the `gitea` provider. Gitea reports mergeability as a single boolean with no conflict value, so its adapter classifies a conflicted pull request as `unknown`, never `dirty`. The entry defers on every tick until `watch_window_ms` (thirty minutes by default) drops it with a warning and no escalation, so the operator gets no rebase turn and no tracker-visible signal. `sortie validate` accepts `provider: gitea` here, because the shape is valid. Resolve conflicts on Gitea manually, and see the [Gitea adapter reference](/reference/adapter-gitea/#mergeability).
+> On `gitea`, this kind never starts a rebase. Gitea does not report conflicts, so a conflicted pull request reads `unknown` until `watch_window_ms` ends the watch with a warning in the log, no label, and no comment. `sortie validate` does not report it. Conflicts on Gitea need a person. See the [Gitea adapter reference](/reference/adapter-gitea/#mergeability).
 
-**Fingerprint and dedup:** the fingerprint is the SHA-256 of the PR head SHA, stored in `reaction_fingerprints` under a kind distinct from the other reactions. Sortie marks a head when the rebase run for it starts. When that run ends and the same head still conflicts, [another rebase](#another-fix-for-the-same-problem) follows while tries remain. A conflicting new head yields a new fingerprint and takes a try too, bounded by `max_retries`. When the conflict clears, the row is deleted, so a later conflict takes a try again.
+**What uses up a try:** every rebase run that starts uses one, unless it stops `blocked`. That includes a run that:
 
-**What uses up a try:** a rebase that worked counts too. If the pull request conflicts again before any check reads it mergeable, Sortie escalates once `max_retries` rebases are used, which by default is after one. A busy merge queue can call for a higher `max_retries`. A rebase cut off because a person or an automation moved the issue counts too, so at `max_retries: 1` an issue that returns to `tracker.handoff_state` with the conflict still there is escalated.
+- Resolved the conflict. If the pull request conflicts again before a check reads it without a conflict, the count goes on. By default that second conflict escalates, so a busy base branch can need a higher `max_retries`.
+- Was cut off because someone moved the issue. At `max_retries: 1`, an issue that returns to `tracker.handoff_state` with the conflict still there is escalated.
 
-**Continuation context:** dispatch injects the `.merge_conflict` template variable, a map with keys `pr_number`, `branch` (the PR head branch the agent rebases), `head_sha` (the latest commit SHA on the head), and `base` (the PR's real target branch, read live, the rebase target).
+A new head commit that still conflicts keeps the count, also when a person pushed it. The exception is a push after a `budget_exhausted` escalation, while no run of the issue is active or queued and none has finished since. It starts the count again, also after a restart.
 
-**Coexistence with auto-merge:** `merge_conflicts` and `auto_merge` run independently on the same PR. Auto-merge defers while the PR is conflicted, merge-conflict drives the resolution on a provider that reports `dirty`, and once the PR is clean and approved auto-merge proceeds.
-
-**Cross-kind isolation:** merge-conflict detection runs independently of every other reaction kind. Each owns its own pending entry, fingerprint row, and attempt counter.
-
-**Escalation:** fires when another rebase is due and would take the episode's attempt count over `max_retries`. The action is `label` (default), `none`, or the deprecated `comment`, with `escalation_label` defaulting to `needs-human`. The escalation is scoped to the `merge-conflict` kind: it removes the fingerprint, keeps the pending entry under a [standing escalation](#standing-escalations) with the counter at the rebases dispatched, and does not release the issue claim. Other reaction kinds on the same issue are preserved. The entry dispatches nothing while the escalation stands, and `watch_window_ms` never drops it. A check that finds no conflict ends it, as does a conflict on a different head, which then proceeds as a new head.
-
-Merge-conflict checks and escalations are recorded by the `sortie_merge_conflict_checks_total{result}` and `sortie_merge_conflict_escalations_total{action}` counters when the HTTP server is enabled; see the [Prometheus metrics reference](/reference/prometheus-metrics/).
+The [Prometheus metrics reference](/reference/prometheus-metrics/#counters) lists the counters of this kind.
 
 **Example:**
 
@@ -693,7 +855,7 @@ Polls merge preconditions on Sortie-created PRs and merges directly through the 
 | `require_ci`       | boolean | `true`   | When `true`, every CI check must pass before the merge. When `false`, CI is advisory only.           |
 | `delete_branch`    | boolean | `true`   | When `true`, the PR head branch is deleted after a successful merge. A delete failure does not roll back the merge. |
 | `poll_interval_ms` | integer | `60000`  | Minimum interval between precondition checks per issue. Minimum: `30000`.                            |
-| `watch_window_ms`  | integer | `1800000` | Milliseconds a pending entry is kept, measured from the entry's creation (thirty minutes by default). Must be non-negative and must not exceed `9223372036854` (about 292 years). `0` removes the bound. A standing escalation is never aged out. |
+| `watch_window_ms`  | integer | `1800000` | Milliseconds a pending entry is kept (thirty minutes by default), measured from the entry's latest [watch restart](#retry-budgets), or from its creation when it has had none. Must be non-negative and must not exceed `9223372036854` (about 292 years). `0` removes the bound. A standing escalation is never aged out. |
 
 **Activation:** active when `provider` names a registered SCM adapter. The agent or an `after_run` hook must write `pr_number`, `owner`, `repo`, and `branch` (all non-empty) to `.sortie/scm.json`.
 
@@ -714,15 +876,19 @@ An auth-class scope failure disables auto-merge for the process lifetime; a tran
 | CI             | The CI conclusion is `success` when `require_ci` is `true`; ignored when `false`.   |
 | Agent          | With `tracker.handoff_state` set, no run of the issue that can push is active. A label review run does not count. |
 
-The `unstable` arm of the mergeability precondition is reachable on `github` alone. Neither `gitea` nor `gitlab` ever reports `unstable`, so on those two providers this precondition is effectively `clean`. The arm also does not decide the merge on its own: the CI precondition is evaluated separately from mergeability, so `require_ci: true` can still hold a merge that `unstable` let past. An `unknown` state defers the entry rather than failing it, and on `gitea` that is where a merge conflict lands as well.
+Only `github` reports `unstable`, so on `gitea` and `gitlab` the state must be `clean`. An `unstable` state also does not decide the merge on its own: the CI precondition is evaluated separately from mergeability, so `require_ci: true` can still hold a merge that `unstable` let past. An `unknown` state defers the entry rather than failing it, and on `gitea` that is where a merge conflict lands as well.
 
 **Behavior:** a read that finds the pull request already merged, whoever merged it, ends the watch at once: the entry is dropped without waiting for `watch_window_ms`, and the attempt counter and fingerprint are cleared. Sortie records the merge as the issue's [outcome](/reference/http-api/#issue-outcome). The drop posts no tracker comment and deletes no branch.
 
-For a pull request not yet merged, the merge fingerprint is the SHA-256 of the PR head SHA combined with the review decision, so a new push or a change in review decision allows a fresh attempt. The merge call is made with the expected head SHA to close the time-of-check to time-of-use window between the precondition read and the merge.
+For a pull request not yet merged, the merge fingerprint is the SHA-256 of the PR head SHA combined with the review decision, and it is marked only after a successful merge. A failed merge call is therefore tried again on the same commit, up to the [limit](#limits-by-kind). The merge call is made with the expected head SHA to close the time-of-check to time-of-use window between the precondition read and the merge.
 
 A rejection from the merge endpoint sends the adapter back to re-read the pull request, and only a re-read confirming the pull request merged is dispatched as success. No adapter matches the provider's rejection wording, so a reworded response does not change the outcome.
 
-Escalation fires when the attempt counter reaches `max_retries`, but only when `max_retries` is greater than zero: a `max_retries` of `0` disables the count-based check instead of making it immediate. The entry then stays pending under a [standing escalation](#standing-escalations): it makes no further merge call and applies no second action, and it ends when the pull request merges, closes, or no longer exists, or on the other facts under [how a standing escalation ends](#how-a-standing-escalation-ends). Without an escalation, the pending reaction expires after `watch_window_ms` (thirty minutes by default, measured from the entry's creation, configurable up to `9223372036854` milliseconds or removed with `0`); when it does, the orchestrator drops the entry and logs a warning rather than escalating, so the reaction goes silent with no tracker-visible signal. The window never drops an escalated entry, and an escalated entry keeps reading the pull request after the auto-merge preflight has failed.
+Escalation fires when the attempt counter reaches `max_retries`, but only when `max_retries` is greater than zero: a `max_retries` of `0` disables the count-based check instead of making it immediate. The entry then stays pending under a [standing escalation](#standing-escalations): it makes no further merge call and applies no second action, and it ends when the pull request merges, closes, or no longer exists, or on the other facts under [how a standing escalation ends](#how-a-standing-escalation-ends).
+
+Without an escalation, the pending reaction expires after `watch_window_ms`, thirty minutes by default, configurable up to `9223372036854` milliseconds or removed with `0`. The time counts from the entry's latest [watch restart](#retry-budgets), or from its creation when it has had none. When the window elapses, the orchestrator drops the entry and logs a warning rather than escalating, so the reaction goes silent with no tracker-visible signal.
+
+The window never drops an escalated entry, and an escalated entry keeps reading the pull request after the auto-merge preflight has failed.
 
 An authentication-class or payload-class merge error still escalates immediately regardless of the budget, with the trigger `refused`.
 
@@ -749,96 +915,32 @@ reactions:
 
 ### `reactions.merge_completion`
 
-Observes the merge state of Sortie-managed pull requests and transitions the linked tracker issue to a single configured terminal state, exactly once per merge. It is the only reaction kind whose action is a tracker write: it never calls an SCM write method, never merges or pushes anything, and never dispatches a continuation turn.
+Moves the tracker issue to one configured terminal state after its pull request is merged. It writes only to the tracker: it does not merge, push, or start a run. The runtime kind is `merge-completion`.
 
-It is off by default and activates on `provider` alone, so a deployment that omits the block behaves exactly as it did before. The runtime and persisted kind value for this reaction is `merge-completion`, distinct from `merge` (auto-merge) and `merge-conflict`.
+The merge can come from a person, a forge automation, or [`auto_merge`](#reactionsauto_merge), which does not have to be configured. An issue without a pull request, or whose pull request is closed without a merge, stays in the handoff state.
 
-**Fields** (beyond the common fields):
+**Fields** (beyond the [common fields](#common-fields)):
 
-| Field              | Type    | Default      | Description                                                                                          |
-| ------------------ | ------- | ------------ | ------------------------------------------------------------------------------------------------------ |
-| `target_state`     | string  | _(required)_ | The single terminal state the linked issue moves to once its pull request merges. It has no default and is never inferred from `tracker.terminal_states`. |
-| `poll_interval_ms` | integer | `60000`      | Minimum interval between merge-observation polls per issue. Minimum: `30000`. A lower value is rejected, not clamped. |
+| Field | Type | Default | Description |
+| ----- | ---- | ------- | ----------- |
+| `target_state` | string | _(required)_ | The state the issue moves to, passed to the tracker as written. Sortie does not derive it from `tracker.terminal_states`. |
+| `poll_interval_ms` | integer | `60000` | Shortest time between checks of an issue. Minimum: `30000`. A lower value is an error and is not raised to the minimum. |
 
-One common field behaves differently here. `max_retries` keeps its default of `2` and bounds retryable transition failures, but `max_retries: 0` escalates on the first failed transition rather than turning the count-based check off, which is what the same value does for `auto_merge`. `escalation` and `escalation_label` carry their usual defaults.
+**Activation:** `provider` turns the kind on. Startup then also requires `target_state`, `tracker.handoff_state`, and a `tracker.terminal_states` list written in the front matter. `target_state` must be one of the terminal states and neither the handoff state nor an active state. `sortie validate` reports the first broken rule under `reactions.merge_completion`; see [validation rules](#validation-rules).
 
-**Tracker prerequisites:** two `tracker` fields must be set whenever this block is active, each reported as its own configuration error when it is missing. `tracker.handoff_state` must be non-empty: it is the state a merge waits in, and the reaction stops re-enqueueing an entry once the issue leaves it. `tracker.terminal_states` must be written out in front matter, because the reconcile pass reads the list exactly as configured and no tracker supplies a default.
-
-**Activation:** active when `provider` names a registered SCM adapter, on its own, with no other `reactions` block required. `provider` must match the provider named by every other active SCM reaction; a mismatch is reported by `sortie validate` under the `reactions.scm_provider_conflict` check. The agent or an `after_run` hook must write `pr_number` (positive integer), `owner`, and `repo` to `.sortie/scm.json` in the workspace. Unlike the checkout-bearing kinds, no `branch` is required, because this reaction performs no checkout and reads no branch.
-
-**Any merge, by anyone:** the pass reads the pull request live from the forge on every due tick and acts on the forge's own merged flag. It consults no record of a merge Sortie performed, and it does not require `reactions.auto_merge` to be configured. A merge performed by a person in the forge UI, by a forge automation rule, or by Sortie's own auto-merge all reach the same transition.
-
-The pending entry carries only the pull request number, the owner, and the repository; the merge commit is observed live rather than taken from a value stored when the entry was created. On GitHub that identifier is read through the GraphQL API, so the configured token must be able to reach it; see the [GitHub adapter reference](/reference/adapter-github/#merge-commit-identifier).
-
-**Target-state rule:** the issue moves to the state named by `target_state`, applied verbatim. The target is never derived from `tracker.terminal_states`, because a terminal list routinely mixes a completion state with one or more abandonment states, and neither the ordering nor the vocabulary carries a guaranteed meaning. Three rules constrain the value, all compared case-insensitively and evaluated in this order:
-
-1. It must not equal `tracker.handoff_state`.
-2. It must not be a member of `tracker.active_states` as written.
-3. It must be a member of `tracker.terminal_states` as written.
-
-The order decides what you are told: a value that is both the handoff state and non-terminal is reported against the first rule, not the third. All three are configuration-shape checks that need no network access, so `sortie validate` reports them offline under the check name `reactions.merge_completion`, at `error` severity, which fails validation and exits non-zero.
-
-No validator catches the mistake that matters most. Naming an abandonment state where a completion state was meant is valid configuration and closes finished work under the wrong label. That is a judgement about the issue rather than a configuration shape, and the orchestrator does not reverse the transition.
-
-**Idempotency latch:** the fingerprint row for this kind, keyed by the issue and the kind `merge-completion` in the `reaction_fingerprints` table, holds the merge commit identifier reported by the provider, not the pull request number. A pull request reported as merged with no commit identifier never latches this row, and no sentinel, pull request number, or branch is written in its place; that condition is bounded on its own clock, described next.
-
-Before transitioning, the pass writes the observed commit into the row; when the stored value already equals the observed one and is marked dispatched, the transition is skipped, which dedups the same merge across repeated poll ticks and across a process restart between them. A different commit identifier, meaning the issue produced a second managed merge, re-arms the latch for exactly one further transition.
-
-On a successful transition the row is marked dispatched and retained, never deleted, because deleting it would let the next tick observe the same merge as new. That is the opposite of what the sibling kinds do with their fingerprint rows.
-
-**Merge reported with no commit identifier:** a forge that reports the pull request merged while supplying no merge commit identifier does not latch the row above, and the entry that observes it is not polled indefinitely. The first tick that sees this condition on a given pull request starts a fixed 30-minute grace period, which is not configurable and which `max_retries` does not bound.
-
-The condition is recorded as a second row in `reaction_fingerprints`, under the kind `merge-completion-missing-sha`, holding the normalized `owner/repo#number` identity and the time that identity was first seen in this state. Re-seeing the same pull request preserves both values; a different pull request replaces them and starts a fresh observation.
-
-During the grace period the entry re-enqueues under exponential backoff floored at `poll_interval_ms`, and each tick logs a warning naming the repository, the pull request, how long it has waited, and the grace period it is waiting against. The row is persisted, so a restart does not restart the clock.
-
-Expiry is evaluated on the first tick at or after the deadline. If a real identifier arrives before then, the normal latch and transition run unchanged, and the observation row is cleared once that transition is latched. If the identifier is still absent, Sortie begins a `missing_merge_commit` [standing escalation](#standing-escalations): the entry stays pending and keeps polling at `poll_interval_ms`, the configured escalation is applied, and the escalation is logged at `error` level. No transition is attempted and no merge fingerprint is written while the commit is missing, so the issue stays in the handoff state until the forge reports the commit, which ends the escalation and runs the normal transition, or until a person moves the issue.
-
-A comment on the issue, from the deprecated `comment` posture or from a `tracker_comment` subscription to `escalation.merge_completion`, names the repository, the pull request, the elapsed wait, the reason, and the configured target state; the `label` posture adds `escalation_label` instead, and the escalation log carries the same identifying and manual-action context under every posture.
-
-Delivery is recorded only after both the tracker write and the follow-up write that marks it delivered succeed, and the two share one 30-second deadline.
-
-The tracker write is the label under `label`, and the comment on the issue under `comment` or under `none` with a `tracker_comment` subscription to the event. Under `none` with no such subscription there is no tracker write to confirm, so delivery is recorded at once. A Slack or webhook send never confirms delivery and never blocks it, so it never suppresses the retry of a failed tracker write.
-
-A failure in either leaves the observation recorded as undelivered, and the escalation keeps standing. The first pass after a restart, or a fresh pending entry that a later worker exit or startup recovery seeds, retries delivery once without restarting the grace period or the polling loop. When only the marker write failed, the notification already reached the tracker, so that retry delivers a second time. `label` repeats harmlessly, because re-applying a present label is a no-op; a comment posts a duplicate.
-
-Once delivery is marked, a later pass keeps watching without repeating the signal. The observation row is also cleared whenever the issue is missing from the tracker's state response, is already terminal, or has left the handoff state, and when the pull request is gone from the forge.
-
-**No expiry:** the pending entry carries no time-to-live. `review_comments`, `bot_review`, `merge_conflicts`, and `auto_merge` each bound their entry with `watch_window_ms`, defaulting to thirty minutes, and `ci_failure` bounds its own with the same field, defaulting instead to twenty-four hours, because each waits on a signal that either arrives shortly after the agent finishes or does not arrive at all. The one exception is a `review_comments` entry [waiting on a required approval](#waiting-on-a-required-approval), which the window does not drop.
-
-A merge waits on human review for an unbounded time, so this kind takes the same posture as the label commands and carries no expiry.
-
-The entry is bounded another way: it stops being re-enqueued once the issue leaves the configured handoff state, and it is dropped outright when the issue is already terminal, when the issue is missing from the tracker's state response, or when the pull request is gone from the forge. A missing issue or one outside the handoff state ends the entry only after a direct read of the issue confirms it, because a listing can trail Sortie's own handoff write. Under a [handoff hold](#handoff-hold), this kind starts at the handoff. One post-merge condition carries a clock of its own: a pull request reported merged with no commit identifier escalates after 30 minutes and keeps watching, as described above.
-
-**Failure matrix:** a failed transition is routed to one of four dispositions.
-
-| Transition outcome                                        | Posture                                                                                    |
-| --------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| Transport failure, API failure, or an unclassified error   | Retry with backoff, bounded by `max_retries`, then escalate. An unclassified error routes here, the non-destructive default. |
-| Authentication failure                                     | Escalate immediately, no retry.                                                              |
-| Payload failure, such as a target state the tracker will not accept | Escalate immediately, no retry.                                                     |
-| Issue not found                                            | Stop. Mark the latch dispatched, drop the entry, and log a warning, with no escalation, because no issue is left for a later attempt to reach. |
-
-The retry bound is a strict over-limit comparison against a per-issue counter scoped to this kind. The counter is incremented after every transition call regardless of outcome, so the attempt count an operator reads in a `comment` escalation is truthful even on the two paths that escalate immediately.
-
-**Escalation:** the postures are the ones the sibling kinds already use. `label` (default) adds `escalation_label` (default `needs-human`) to the tracker issue. `none` applies no label.
-
-The comment, from the deprecated `comment` or from a `tracker_comment` subscription to `escalation.merge_completion`, is plain text naming the number of attempts, the target state, the pull request number, and the repository. The same postures serve the missing-identifier escalation above, where the comment names the elapsed wait and the manual follow-up rather than an attempt count.
-
-Both run asynchronously with a 30-second timeout, so a slow tracker does not block the reconcile tick, and an escalation that itself fails is logged without changing the entry. On an escalation the pending entry and the attempt counter stay while it stands, and the entry makes no further transition call. The fingerprint row is deliberately left undispatched.
-
-That residue lets the one transition call that a restart resumes go through: a success ends the escalation, and a failure leaves it standing without a second action.
-
-**Restart to apply:** this block, `target_state` included, is captured once at startup and is not rebuilt on a dynamic reload. A change to any field here, or to either tracker prerequisite, takes effect only on the next restart. `sortie validate` runs the same startup path, so its offline verdict cannot diverge from what a restart would produce.
-
-If `tracker.terminal_states` is edited while the process runs so that the captured `target_state` is no longer a member of it, the reaction logs one warning naming both values, suppresses repeats while the condition persists, and keeps transitioning issues to the frozen target; the terminal workspace sweep meanwhile stops collecting the workspaces of the issues this reaction closes, until the two agree again. A restart rejects that same configuration offline before the process starts.
-
-**Request cost:** each parked issue costs one tracker issue-state read and one pull-request read per poll interval, plus one tracker write per observed merge. Tracker state is fetched for all due entries in one batched call per tick, not one call per issue.
-
-On a forge tracker the tracker and the SCM adapter share one credential against one host, so the steady-state cost approaches two requests per parked issue per poll interval. A deployment with many simultaneously parked issues should raise `poll_interval_ms` above the default rather than accept it.
+The agent or an `after_run` hook must write `pr_number` (above zero), `owner`, and `repo` to `.sortie/scm.json` in the workspace. `branch` is not needed. On GitHub, the token must also reach the GraphQL API, which provides the [merge commit](/reference/adapter-github/#merge-commit-identifier).
 
 > [!WARNING]
-> The transition is irreversible by the orchestrator, and enabling this block grants the tracker credential write authority it did not need before: on the forges, moving an issue to a terminal state closes the native issue. Nothing checks that authority in advance. There is no startup scope preflight and no validator check for it, so an insufficient scope surfaces only at runtime, as an authentication failure on the first transition attempt, which escalates immediately.
+> Sortie cannot undo the move, and on GitHub, GitLab, and Gitea trackers a terminal state closes the issue. `sortie validate` accepts any terminal state, so a `target_state` that means "abandoned" closes finished work under the wrong label. Nothing checks the tracker permission in advance. If it is missing, the first move fails with an authentication error and escalates.
+
+**Behavior:** Sortie moves the issue once for each merge commit, also across restarts. A second pull request of the same issue that is merged later moves it once more. While Sortie still has the issue claimed for a run or a retry, the reaction waits with the `wait` value `retry_slot`.
+
+The watch has no time limit. It ends when:
+
+- The issue is moved, becomes terminal, leaves `tracker.handoff_state`, or, while no escalation stands, no longer exists.
+- The forge no longer has the pull request.
+
+A pull request closed without a merge does not end it.
 
 **Example:**
 
@@ -848,12 +950,49 @@ reactions:
     provider: github          # activates the kind; must match other active SCM reactions
     target_state: done        # required; a member of tracker.terminal_states
     poll_interval_ms: 60000   # 60s between merge-state polls; minimum 30000
-    max_retries: 2            # retryable transition attempts before escalation
+    max_retries: 2            # retries after a first failed transition, before escalation
     escalation: label         # "label", "none", or deprecated "comment"
     escalation_label: needs-human
 ```
 
-**Scope boundary:** a pull request closed without merging leaves the issue in the handoff state, and an issue with no managed pull request leaves the issue in the handoff state. This reaction closes neither, and promises nothing about either.
+#### When the move fails
+
+| Failure | What Sortie does |
+| ------- | ---------------- |
+| Transport error, API error, or an error of unknown type | Tries again with [growing waits](#check-intervals). Escalates when the failures exceed `max_retries`, by default on the third. |
+| Authentication error | Escalates at once. |
+| Payload error, such as a state the tracker does not accept | Escalates at once. |
+| The issue does not exist | Stops without an escalation and logs the warning `merge_completion issue not found, stopping`. |
+
+While the escalation stands, Sortie makes no further call, except [one after a restart](#standing-escalations). A comment on the issue names the number of tries, the target state, the pull request, and the repository.
+
+#### Merged without a merge commit
+
+A forge can report a pull request as merged without naming the merge commit. Sortie does not move the issue then. It waits 30 minutes from the first such check, a time that no setting changes and a restart does not reset. Meanwhile it checks with growing waits, never more often than `poll_interval_ms`, and logs a warning each time. When the commit appears, the issue moves as usual.
+
+After 30 minutes Sortie begins a `missing_merge_commit` [standing escalation](#standing-escalations), logs an error, and keeps checking at `poll_interval_ms`. The issue stays in the handoff state until the forge reports the commit, which ends the escalation and moves the issue, or until a person moves it.
+
+The comment for this escalation names the repository, the pull request, the time waited, the reason, and the target state. If the label cannot be written, or without `escalation: label` the comment, Sortie tries again only after a restart. In rare cases that posts the comment twice.
+
+#### Changes to the tracker states
+
+The fields of this block apply [at the next restart](#when-a-change-applies). `tracker.handoff_state` and `tracker.terminal_states` apply at a reload, but `target_state` is checked against them only at startup and by `sortie validate`.
+
+When a reload takes `target_state` out of `tracker.terminal_states`, Sortie logs one warning with both values. What happens next depends on the tracker:
+
+- **GitHub, GitLab, and Gitea** refuse a target that is no longer an active, terminal, or handoff state, so the next move escalates with the trigger `refused`.
+- **Jira and Linear** do not look at these lists, so the move goes on. Sortie does not treat the workspaces of those issues as finished, and so does not remove them for that reason, until `tracker.terminal_states` names the state again.
+
+#### Request cost
+
+For each waiting issue, every `poll_interval_ms`, Sortie makes:
+
+- One pull request read. On GitHub, a merged pull request takes one GraphQL request more.
+- One read of the issue state. GitHub and Gitea trackers get one request for each issue, and GitLab gets one for a batch.
+
+Apart from that, Sortie reads the tracker state of every issue with a pending reaction on each poll tick. A move on GitHub, GitLab, or Gitea takes a read of the issue and the requests that change its labels and close it.
+
+When `provider` and `tracker.kind` name the same forge, all these requests use one credential. A longer `poll_interval_ms` lowers the cost when many issues wait.
 
 ---
 
@@ -882,7 +1021,7 @@ Sortie takes the pushed commit from `sha` in `.sortie/scm.json`, or from the wor
 | Tracker | No handoff write and no in-progress write. No `handed_off` outcome or handoff metric is recorded. |
 | Dispatch | No new run starts. A queued retry is canceled unless it is a fix or a label command. |
 | Failing checks | A CI fix starts within `max_retries`, without moving the issue. Another person's push does not renew that budget. |
-| Other reactions | `review_comments`, `bot_review`, `merge_conflicts`, `auto_merge`, and the label commands work as usual. `merge_completion` starts after the handoff. |
+| Other reactions | `review_comments`, `bot_review`, `merge_conflicts`, `auto_merge`, and the label commands work as usual, and no [watch window](#retry-budgets) runs out. `merge_completion` starts after the handoff. |
 | `no-change-needed` | A run that declares it does not move the issue to `tracker.no_change_state`, because the checks have not passed. |
 | Ending without a handoff | A run that stops `blocked` (a label command excepted), an [`agent.max_consecutive_absences`](/reference/workflow-config/#agent) park, or a stage hop ends the hold and writes no handoff. Releasing the park of a held issue also ends it. |
 
@@ -978,25 +1117,25 @@ A CI fix that starts after the handoff moves the issue as it does without the se
 
 ### One database
 
-The hold is stored in the database of one Sortie. Another Sortie with its own database on the same project sees a held issue in an active state and starts it. A lost database costs one more run for each held issue.
+The hold is stored in the database of one Sortie. Another Sortie with its own database on the same project sees a held issue in an active state and starts it. If the database is lost, each held issue that is still eligible costs at least one more run.
 
 ---
 
 ## Validation rules
 
-Rules marked **startup only** are not reachable by `sortie validate`. They are enforced when the orchestrator builds the reaction at startup, so a workflow that breaks one passes validation cleanly and the process exits `1` on the first run.
+`sortie validate` reports a broken rule offline, before dispatch, at `error` severity, which fails validation and exits non-zero. At startup, the process exits `1` before its first poll.
 
 - Reaction kind keys must match `[a-z][a-z0-9_-]*`. Invalid keys are rejected with a configuration error.
 - `max_retries` must be non-negative for all kinds.
 - `watch_window_ms` must be non-negative and must not exceed `9223372036854` (about 292 years) for `ci_failure`, `review_comments`, `bot_review`, `merge_conflicts`, and `auto_merge`.
 - `escalation` must be `label`, `none`, or `comment` for all kinds. `comment` is deprecated.
-- `poll_interval_ms` must be at least `30000` for `review_comments`. **Startup only.**
+- `poll_interval_ms` must be at least `30000` for `review_comments`.
 - `poll_interval_ms` must be at least `30000` for `auto_merge`.
-- `debounce_ms` must be non-negative, and `max_continuation_turns` must be positive, for `review_comments`. **Startup only.**
+- `debounce_ms` must be non-negative, and `max_continuation_turns` must be positive, for `review_comments`.
 - `poll_interval_ms` must be at least `30000` for `bot_review`.
 - `max_continuation_turns` must be positive for `bot_review`.
 - `bot_usernames` must be a list of strings for `bot_review`.
-- `poll_interval_ms` must be at least `30000` for `merge_conflicts`. **Startup only.**
+- `poll_interval_ms` must be at least `30000` for `merge_conflicts`.
 - `strategy` for `auto_merge` must be `merge`, `squash`, or `rebase`.
 - `hold_handoff` must be boolean, `hold_timeout_ms` must be an integer from `1` to `9223372036854`, and `ignore_checks` must be a list of non-blank strings, for `ci_failure` with a `provider`. `hold_handoff: true` also requires `tracker.handoff_state`.
 - `triage` is accepted only under `ci_failure`, `review_comments`, `bot_review`, and `merge_conflicts`. Under any other key of `reactions`, including `auto_merge`, `merge_completion`, and `label_commands`, it is rejected.
@@ -1007,4 +1146,4 @@ Rules marked **startup only** are not reachable by `sortie validate`. They are e
 - `target_state` is required for `merge_completion`. Compared case-insensitively, it must not equal `tracker.handoff_state`, must not be a member of `tracker.active_states`, and must be a member of `tracker.terminal_states`, both as written.
 - `tracker.handoff_state` must be non-empty and `tracker.terminal_states` must be written out in front matter whenever `reactions.merge_completion.provider` is set. Each missing field is its own configuration error.
 
-`sortie validate` reports every unmarked rule above offline, before dispatch, at `error` severity, which fails validation and exits non-zero. A startup-only rule surfaces instead as an `invalid review reaction config` or `invalid merge_conflicts reaction config` log line naming the offending field, and the process exits before its first poll. See the [CLI reference](/reference/cli/) for the `validate` subcommand.
+At startup, an invalid field that belongs to `review_comments`, `bot_review`, `merge_conflicts`, `auto_merge`, or `merge_completion` is logged as an error such as `invalid review reaction config`, which names the field. An invalid `ci_failure` field, `max_retries`, `escalation`, or `triage` is printed to stderr instead. See the [CLI reference](/reference/cli/) for the `validate` subcommand.

@@ -136,13 +136,13 @@ This is a path alone. Put the address people use to reach Sortie in front of it,
 
 [Open the link](#open-the-link), enter a new password of 15 to 256 characters, and select **Set password and sign in**. You are in when the dashboard opens.
 
-The old password works until the link is used, and using it ends the user's other sessions. The link works even while Sortie refuses sign-ins after failed tries. Running the command again replaces the unused link.
+The old password works until the link is used. Using it ends the user's other sessions and revokes their [personal API tokens](/guides/create-personal-api-tokens/), so any script that used one needs a new token. The link works even while Sortie refuses sign-ins after failed tries. Running the command again replaces the unused link.
 
 If you are resetting the password for somebody else, send them the link. For the day-to-day procedure, see [Reset a password](/guides/manage-users/#reset-a-password).
 
 ## Every administrator is disabled
 
-Sortie refuses to disable or demote the last enabled administrator, so one remains. It can be a service account, which has no password. List both kinds:
+`sortie admin` and the API refuse to disable or demote the last enabled administrator, but an [`access` block](/guides/declare-service-accounts/) in the workflow can. List both kinds of account:
 
 ```bash
 sortie admin user list
@@ -151,12 +151,15 @@ sortie admin service-account list
 
 - A user with the role `admin` and the state `enabled` can get in. [Reset that password](#a-password-is-forgotten).
 - If only a service account has `admin` and is `enabled`, [add a new administrator](#only-a-service-account-is-an-administrator).
+- If neither list shows an `enabled` account with the role `admin`, a change to the `access` block took the last one away. Sign-in stays on, and each start logs `no administrator remains and authentication stays on`. With Sortie running, [print a setup link](#the-setup-link-is-lost) and create an administrator under a name that no user has had.
+
+To give a declared account its role back instead, restore it in the block, raise `revision`, and restart Sortie. If its entry had been removed, its clients need new token values.
 
 A disabled user can't be brought back, and its name stays taken. Choose a new name for the person.
 
 ## Only a service account is an administrator
 
-`sortie admin setup-link` does not help here. Create a user with the role `admin` under a name that no user has had, then print an invite link:
+`sortie admin setup-link` does not help here, also when the service account comes from an [`access` block](/guides/declare-service-accounts/). Create a user with the role `admin` under a name that no user has had, then print an invite link:
 
 ```bash
 sortie admin user create --role admin bob

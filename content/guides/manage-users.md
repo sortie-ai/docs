@@ -19,9 +19,9 @@ The commands read `./WORKFLOW.md`. To use another file, put its path after the n
 |---|---|
 | `viewer` | Open the dashboard and read every screen. |
 | `operator` | Everything a viewer can, and use **Acknowledge**, **Retry now**, **Check now**, and **Refresh now**. |
-| `admin` | Everything an operator can, and manage users, service accounts, and [API tokens](/guides/create-api-tokens/) with `sortie admin` or the API. |
+| `admin` | Everything an operator can, and manage users, service accounts, and their [API tokens](/guides/create-api-tokens/) with `sortie admin` or the API. |
 
-For the API requests that each role allows, see [roles](/reference/authentication/#roles). Before you give out `admin`, know that [an administrator can take over any account](/concepts/security/#what-sign-in-does-not-protect).
+Any signed-in user can also create [personal API tokens](/guides/create-personal-api-tokens/) with no more than their own role. For the API requests that each role allows, see [roles](/reference/authentication/#roles). Before you give out `admin`, know that [an administrator can take over any account](/concepts/security/#what-sign-in-does-not-protect).
 
 ## Add a user
 
@@ -73,9 +73,9 @@ If nobody has used it, run `sortie admin user invite ana` again. The new link re
 If somebody has already used it, your colleague sees **This link no longer works**, and a stranger may be signed in as them. You have these options:
 
 - To cut the stranger off at once, [disable the user](#disable-a-user) and create another one under a different name.
-- To keep the name, [reset the password](#reset-a-password). The stranger can still sign in until your colleague uses the new link, so ask them to do it right away.
+- To keep the name, [reset the password](#reset-a-password). The stranger can still sign in until your colleague uses the new link, so ask them to do it right away. Using it also revokes the personal tokens that the stranger may have created.
 
-If the account had the `admin` role, also check `sortie admin user list` and `sortie admin service-account list` for anything you don't recognize. Tokens issued for a service account keep working after you disable the user; [If a token leaks](/guides/create-api-tokens/#if-a-token-leaks) shows how to find and revoke them.
+If the account had the `admin` role, the stranger could have done anything an administrator can, including signing in as other users. Disabling that one user doesn't undo it, so also work through the [steps for a leaked `admin` token](/guides/create-api-tokens/#if-the-token-had-the-admin-role).
 
 ## Reset a password
 
@@ -94,7 +94,9 @@ This is a path alone. Put the address people use to reach Sortie in front of it,
 
 Send it the same way as an invite link. The person chooses the new password on the **Set a new password** page.
 
-The old password and open sessions keep working until the link is used. Using it ends every session of that user. If an account must stop working now, [disable it](#disable-a-user) instead.
+The old password, open sessions, and personal API tokens keep working until the link is used. Using it ends every session of that user and revokes all their personal tokens, so tell them to [create new ones](/guides/create-personal-api-tokens/) for their scripts. Service account tokens are not affected. If an account must stop working now, [disable it](#disable-a-user) instead.
+
+If only one of the person's tokens leaked, ask them to [revoke it](/guides/create-personal-api-tokens/#list-and-revoke-your-tokens), or run `sortie admin personal-token list ana` and `sortie admin personal-token revoke ana TOKEN-ID` on the server. The API has no route with which an administrator revokes another user's personal token.
 
 If you are the one who is locked out, see [a password is forgotten](/guides/recover-access/#a-password-is-forgotten).
 
@@ -110,7 +112,7 @@ sortie admin user set-role --role viewer ana
 ana has the role viewer.
 ```
 
-The change applies from the person's next request. They stay signed in.
+The change applies from the person's next request. They stay signed in, and each of their [personal API tokens](/guides/create-personal-api-tokens/) now grants the new role, or the token's own role if that is lower.
 
 ## Disable a user
 
@@ -128,7 +130,7 @@ sortie admin user disable ana
 ana is disabled.
 ```
 
-The user's sessions and unused links end at once, and their open dashboard stops receiving updates.
+The user's sessions, personal API tokens, and unused links end at once, and their open dashboard stops receiving updates.
 
 ## See who has access
 
@@ -146,7 +148,7 @@ Disabled users stay in the list. [Service accounts](/guides/create-api-tokens/),
 
 ## Manage users through the API
 
-A script needs a service account with the `admin` role and an [API token](/guides/create-api-tokens/#create-a-token) for it. Your browser's sign-in does not carry over to `curl`. Create both on the server:
+A script needs an API token with the `admin` role. Your browser's sign-in does not carry over to `curl`. An administrator's own [personal token](/guides/create-personal-api-tokens/) works in these requests. For a script that should not depend on one person, create a service account and a token on the server:
 
 ```bash
 sortie admin service-account create --role admin user-admin

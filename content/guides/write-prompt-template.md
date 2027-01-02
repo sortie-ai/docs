@@ -53,7 +53,7 @@ The description often contains multiline Markdown. The template inserts it as-is
 
 ## Use all available issue fields
 
-The `.issue` object is normalized across tracker backends, so the same field names work whether you're polling Jira, Linear, or a forge's issues. Common fields you'll reach for: `.issue.identifier` (the human-readable key, like `PROJ-123`), `.issue.title`, `.issue.description`, `.issue.labels` (a lowercase list), and `.issue.blocked_by` (never nil, resolved before every session starts). `.issue.priority` is an integer or nil depending on whether the tracker supplies one. `{{ if .issue.priority }}` guards both cases.
+The `.issue` object is normalized across tracker backends, so the same field names work whether you're polling Jira, Linear, or a forge's issues. Common fields you'll reach for: `.issue.identifier` (the human-readable key, like `PROJ-123`), `.issue.title`, `.issue.description`, `.issue.labels` (a lowercase list), and `.issue.blocked_by` (never nil, resolved before every session starts). `.issue.priority_name` is the tracker's word for the priority, such as `High`, and empty when there is none, so `{{ if .issue.priority_name }}` guards it. `.issue.priority` is the tracker's number, which is nil on GitHub, GitLab, and Gitea.
 
 For the complete field list with every type and nil/empty distinction, see the [`.issue` table in the workflow config reference](/reference/workflow-config/#issue).
 

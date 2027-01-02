@@ -7,7 +7,7 @@ date: 2026-12-31
 weight: 35
 url: /reference/authentication/
 ---
-A person signs in to the dashboard with a name and a password and gets a session. A program sends an API token of a service account. Users and service accounts hold a role, and the role decides which requests Sortie serves. Creating the first administrator turns sign-in on. Until then, the database and `server.trust_network` decide [what a caller without a credential reaches](#callers-without-a-credential).
+A person signs in to the dashboard with a name and a password and gets a session. A program sends an API token, either of a service account or a personal one that acts as a user. Users and service accounts hold a role, and the role decides which requests Sortie serves. Creating the first administrator turns sign-in on, whether a person uses a setup link or an [`access` block](/reference/workflow-config/#access) declares one. Until then, the database and `server.trust_network` decide [what a caller without a credential reaches](#callers-without-a-credential).
 
 See also: [set up sign-in](/guides/set-up-sign-in/) on a new installation, [turn on sign-in](/guides/turn-on-sign-in/) on an upgraded one, [HTTP API authentication](/reference/http-api/#authentication) for the role of each route, and [`sortie admin`](/reference/cli/#admin) for the commands.
 
@@ -19,23 +19,23 @@ Each role includes the ones before it.
 |---|---|---|
 | `viewer` | Open every screen. | Read state, run history, statistics, prices, the event stream, and `/metrics`. |
 | `operator` | Use **Acknowledge**, **Retry now**, **Check now**, and **Refresh now**. | Send the requests behind these actions. |
-| `admin` | Nothing beyond `operator`. | List, create, and disable users and service accounts, change their roles, issue invite and reset links, and list, issue, and revoke API tokens. |
+| `admin` | Nothing beyond `operator`. | List, create, and disable users and service accounts, change their roles, issue invite and reset links, and list, issue, and revoke the API tokens of service accounts. |
 
-Role names are lowercase, and `Viewer` is refused. Listing users, service accounts, or tokens needs `admin`, although it only reads.
+Role names are lowercase, and `Viewer` is refused. Listing users, service accounts, or the tokens of a service account needs `admin`, although it only reads. A signed-in user lists, creates, and revokes their own [personal API tokens](#api-tokens) with any role.
 
 | Who | Role |
 |---|---|
 | User | One role, given when the user is created. |
-| Service account | One role, given when the account is created. |
-| API token | The role of its service account, or the token's own role if that is lower. See [API tokens](#api-tokens). |
+| Service account | One role, given when the account is created. An [`access` block](/reference/workflow-config/#access) sets the role of the accounts it declares. |
+| API token | The role of its owner, a service account or a user, or the token's own role if that is lower. See [API tokens](#api-tokens). |
 | Caller without a credential, where Sortie serves one | `operator`. |
-| `sortie admin` on the machine that runs Sortie | Everything `admin` can do with users, service accounts, and tokens. It can also issue a setup link and turn sign-in on or off, which no role allows over the HTTP port. |
+| `sortie admin` on the machine that runs Sortie | Everything `admin` can do with users, service accounts, and their tokens, and it lists, issues, and revokes the personal tokens of any user. It can also issue a setup link and turn sign-in on or off, which no role allows over the HTTP port. |
 
 A request with a valid credential gets the role of that credential, also where Sortie serves callers without one. A signed-in `viewer` cannot use **Refresh now** on an installation where a caller without a credential can.
 
 A role change applies from the next request. Sessions and tokens stay valid.
 
-An administrator is an enabled user or service account with the role `admin`. A user who has not set a password yet counts too. Sortie refuses to give the role `admin` to anyone while no administrator exists, and it refuses to disable or demote the last administrator.
+An administrator is an enabled user or service account with the role `admin`. A user who has not set a password yet counts too. Sortie refuses to give the role `admin` to anyone while no administrator exists, and it refuses to disable or demote the last administrator. An [`access` block](/reference/workflow-config/#access) works differently. It can create the first administrator, which turns sign-in on, and it can remove the last one, after which sign-in stays on.
 
 ## Callers without a credential
 
@@ -122,7 +122,7 @@ The routes for the dashboard page and the health probes read no token, and over 
 
 ### Names
 
-The same rules apply to users, service accounts, and API tokens.
+The same rules apply to users, service accounts, and API tokens of both kinds.
 
 | Rule | Value |
 |---|---|
@@ -133,11 +133,11 @@ The same rules apply to users, service accounts, and API tokens.
 
 | | Users | Service accounts | API tokens |
 |---|---|---|---|
-| Unique | Among users | Among service accounts | No. Two tokens of one account can share a name, and their IDs differ. |
+| Unique | Among users | Among service accounts | No. Two tokens of one owner can share a name, and their IDs differ. |
 | Letter case | `Ana` and `ana` are the same user, also at sign-in. | `CI` and `ci` are the same account. | Kept as given. |
 | After a disable or revoke | The name stays taken. | The name stays taken. | The name can be used again. |
 
-A user and a service account can have the same name. A disable is final, and an account cannot be renamed.
+A user and a service account can have the same name, and an account cannot be renamed. Disabling a user is final. A disabled service account is enabled again only when an [`access` block](/reference/workflow-config/#access) names it.
 
 ### Passwords
 
@@ -189,7 +189,7 @@ Sortie records a use at most once every 5 minutes, so a session can end up to 5 
 |---|---|
 | Sign-out | The one in this browser |
 | A sign-in, or the use of a link, in a browser that has a session | The one it replaces |
-| The use of an invite or reset link | Every session of the user |
+| The use of an invite or reset link | Every session of the user. A link that replaces a password also [revokes the personal tokens](#limits-and-end). |
 | Disabling the user | Every session of the user |
 
 A role change, a new link that nobody has used, `sortie admin auth off`, and a restart of Sortie end no session. When a session ends, an open event stream that uses it closes within 15 seconds.
@@ -216,7 +216,7 @@ Each browser has a session of its own, and there is no limit on their number. Se
 | Lifetime on a new database | Until a start that serves the HTTP port replaces it | 24 hours | 24 hours |
 | Lifetime on an upgraded database | 24 hours, also across restarts | 24 hours | 24 hours |
 | Replaced by | A newer setup link | A newer invite or reset link of the same user | A newer invite or reset link of the same user |
-| Use | Creates the administrator, turns sign-in on, and signs the browser in | Sets the password, ends the user's sessions, and signs the browser in | The same as an invite link |
+| Use | Creates the administrator, turns sign-in on, and signs the browser in | Sets the password, ends the user's sessions, revokes the personal tokens if it replaces a password, and signs the browser in | The same as an invite link |
 
 **Address.** An invite or reset link starts with the scheme, host, and port of `server.public_url`. Without that key it is a path alone. A setup link starts with the address in `--base-url`, or else with `server.public_url`, or else with the address Sortie listens on.
 
@@ -224,32 +224,51 @@ Each browser has a session of its own, and there is no limit on their number. Se
 
 **Use.** A link works once. Opening it does not use it up, and neither does a refused password or name. A link that was used, was replaced, or has expired gets `401` with the code `link_not_valid`. The same holds for the links of a disabled user. An invite or reset link works while sign-in is off too.
 
-**Issuing.** A new link leaves the user's password and sessions as they are. On a new database without an administrator, each start that serves the HTTP port makes a setup link. On an upgraded database, a start makes none, and [`sortie admin setup-link`](/reference/cli/#admin) issues it. On a new database, the command is refused unless Sortie serves an HTTP port or `SORTIE_SETUP_TOKEN` holds an unused value. The command reaches a running Sortie on Linux and macOS alone. Once an administrator exists, no setup link can be issued.
+**Issuing.** A new link leaves the user's password, sessions, and personal tokens as they are. Where a setup link comes from depends on the database:
+
+- On a new database without an administrator, each start that serves the HTTP port makes a setup link.
+- On an upgraded database, a start makes none, and [`sortie admin setup-link`](/reference/cli/#admin) issues it.
+- On a new database, the command is refused unless Sortie serves an HTTP port or `SORTIE_SETUP_TOKEN` holds an unused value.
+
+The command reaches a running Sortie on Linux and macOS alone. Once an administrator exists, no setup link can be issued. An administrator that an [`access` block](/reference/workflow-config/#access) declares counts, so people then join through [invite links](/guides/manage-users/).
 
 **Chosen setup token.** [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables) replaces the random token of a setup link. A start on a new database reads it, and so does `sortie admin setup-link` on any database without an administrator. The value has 32 to 256 characters from `A-Z`, `a-z`, `0-9`, and `-._+/=`. On a new database, a restart with the same value keeps the same link until it is used. A value that was used before is replaced by a random token.
 
 ## API tokens
 
+A token belongs to a service account or to a user.
+
+| | Service account token | Personal token |
+|---|---|---|
+| Owner | A service account | A user |
+| Prefix | `sortie_sa_` | `sortie_pat_` |
+| Created, listed, and revoked over the API by | An administrator | The user, in a signed-in session, with any role. A request with any API token gets `403` with the code `session_required`. |
+| With `sortie admin` | [`token`](/reference/cli/#admin) commands | [`personal-token`](/reference/cli/#admin) commands |
+| Own role above the owner's role at issue | Accepted, and adds nothing | Refused with `invalid_role` |
+
+No API route lets an administrator list or revoke the personal tokens of another user. An administrator can disable the user or issue a reset link, and the host can revoke single tokens with `sortie admin`. See the guides for [service account tokens](/guides/create-api-tokens/) and [personal tokens](/guides/create-personal-api-tokens/).
+
 ### Format
 
-A token has 58 characters:
+Both kinds end in the same 48 characters after the prefix:
 
 ```text
 sortie_sa_000000000000000000000000000000000000000060ec642c
+sortie_pat_0000000000000000000000000000000000000000720d89a1
 ```
 
-| Characters | Content |
+| Part | Content |
 |---|---|
-| 1 to 10 | The prefix `sortie_sa_` |
-| 11 to 50 | 160 random bits as 40 lowercase hexadecimal digits |
-| 51 to 58 | CRC-32 checksum of the first 50 characters, as 8 lowercase hexadecimal digits with leading zeros |
+| Prefix | `sortie_sa_` or `sortie_pat_` |
+| Next 40 characters | 160 random bits as lowercase hexadecimal digits |
+| Last 8 characters | CRC-32 checksum of everything before them, as lowercase hexadecimal digits with leading zeros |
 
-The token above has a valid checksum and zeros in place of the random part. No Sortie issued it, so it can serve as a test value for a scanner.
+A service account token has 58 characters, and a personal token 59. The tokens above have a valid checksum and zeros in place of the random part. No Sortie issued them, so they can serve as test values for a scanner.
 
-This regular expression matches a token:
+This regular expression matches a token of either kind:
 
 ```text
-\bsortie_sa_[0-9a-f]{48}\b
+\bsortie_(sa|pat)_[0-9a-f]{48}\b
 ```
 
 The checksum is the CRC-32 that zlib, gzip, and PNG use. It tells a token from a string that only looks like one, and it does not show whether the token is still valid:
@@ -259,9 +278,9 @@ import re
 import zlib
 
 def is_sortie_token(text):
-    if not re.fullmatch(r"sortie_sa_[0-9a-f]{48}", text):
+    if not re.fullmatch(r"sortie_(sa|pat)_[0-9a-f]{48}", text):
         return False
-    return f"{zlib.crc32(text[:50].encode()):08x}" == text[50:]
+    return f"{zlib.crc32(text[:-8].encode()):08x}" == text[-8:]
 ```
 
 ### Use
@@ -270,7 +289,7 @@ A client sends the token in the header `Authorization: Bearer <token>`. Letter c
 
 - A request with a token and a session cookie is decided by the token.
 - A request with more than one Sortie token gets `401`.
-- Sortie ignores an `Authorization` header whose value is not a bearer token that starts with `sortie_sa_`, such as the password of a proxy.
+- Sortie ignores an `Authorization` header whose value is not a bearer token that starts with `sortie_sa_` or `sortie_pat_`, such as the password of a proxy.
 - A token works while sign-in is off, also before the first administrator exists. A token that is not valid gets `401` there too.
 - With `server.metrics_anonymous: true`, Sortie does not read a token in a request for `/metrics` under an accepted host name.
 
@@ -278,19 +297,21 @@ A client sends the token in the header `Authorization: Bearer <token>`. Letter c
 
 | Property | Rule |
 |---|---|
-| Owner | A service account. A user cannot have a token. |
-| Role | Without a role of its own, the token has the current role of its account. With one, it has the lower of the two. |
-| Expiry | None, unless it is set when the token is issued. The value is an RFC 3339 time in the future, such as `2027-06-30T00:00:00Z`. |
-| Changes | The name, role, and expiry of an issued token cannot be changed. |
+| Role | Without a role of its own, the token has the current role of its owner. With one, it has the lower of the two, also after the owner's role changes. |
+| Creation time | When Sortie stored the token. For a value that an [`access` block](/reference/workflow-config/#access) brought in, that is the start that first applied it. A block that takes over or changes a stored token keeps the time. A new value is a new token with a time of its own. |
+| Expiry | None, unless it is set when the token is issued. A [declared token](/reference/workflow-config/#access) has none. The value is an RFC 3339 time in the future, such as `2027-06-30T00:00:00Z`. |
+| Changes | `sortie admin` and the API cannot change the name, role, or expiry of an issued token. An [`access` block](/reference/workflow-config/#access) that carries its value does. |
 | Last use | Recorded at most once a minute. |
 
-A token stops working when it expires, when it is revoked, or when its service account is disabled. Each of these is final. The next request with the token gets `401` with the code `authentication_required`, and an open event stream that uses it closes within 15 seconds. `sortie admin auth off`, a restart, and a role change of the account do not end a token.
+A token stops working when it expires, when it is revoked, or when its owner is disabled. A token that has stopped stays stopped, also when its account is enabled again. The next request with the token gets `401` with the code `authentication_required`, and an open event stream that uses it closes within 15 seconds. `sortie admin auth off`, a restart, a role change of the owner, and a sign-out do not end a token.
+
+Using a link that replaces an existing password revokes every personal token of the user. That is usually a reset link, and an invite link for a user who already has a password does the same. Issuing a link revokes nothing. Setting the first password revokes nothing either, so a token that the host issued for a user without a password stays valid. Service account tokens are not affected.
 
 ### What Sortie stores
 
-Sortie shows a token once, when it issues it. The database holds the SHA-256 hash of the token, its ID, name, own role, expiry, last use, and the time it was revoked. An expired or revoked token stays in the list of its account.
+Sortie shows a token once, when it issues it. The database holds the SHA-256 hash of the token, its ID, name, own role, creation time, expiry, last use, and the time it was revoked. An expired or revoked token stays in the list of its owner.
 
-In its own log, Sortie replaces text that starts with `sortie_sa_` with `[redacted]`. The log of a proxy or a client is not covered.
+In its own log, Sortie replaces text that starts with `sortie_sa_` or `sortie_pat_` with `[redacted]`. The log of a proxy or a client is not covered.
 
 ## Files beside the database
 
@@ -318,7 +339,7 @@ Each [workspace](/reference/agent-extensions/#sortiestatus-file-protocol) has a 
 
 ## See also
 
-- [Manage users](/guides/manage-users/) and [create API tokens](/guides/create-api-tokens/) for the procedures.
+- [Manage users](/guides/manage-users/), [create service account tokens](/guides/create-api-tokens/), and [create personal tokens](/guides/create-personal-api-tokens/) for the procedures.
 - [Recover access](/guides/recover-access/) when nobody can sign in as an administrator.
 - [Security model](/concepts/security/#who-can-control-sortie) for who is trusted and where that trust comes from.
 - [Dashboard sign-in and setup](/reference/dashboard/#sign-in-and-setup) for the screens.

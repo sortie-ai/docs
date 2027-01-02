@@ -190,7 +190,7 @@ If the scrape job sends no token, leave out the `printf` line and `-H @-`. For a
 A refusal by Sortie prints a `code` and a `message`:
 
 ```json
-{"error":{"code":"authentication_required","message":"This API token is not known here, was revoked, or has expired, or its service account is disabled. An administrator can issue a new one."}}
+{"error":{"code":"authentication_required","message":"This API token is not known here, was revoked, or has expired, or its owner is disabled. A password reset revokes the personal tokens of that user. Create a new personal token, or ask an administrator for a new service account token."}}
 ```
 
 Look up the code in [Sortie answers 401, 403, or 503](/guides/troubleshoot-common-failures/#sortie-answers-401-403-or-503). If the command prints nothing, run it without `grep`. An answer in another form comes from a proxy, for example one that [asks for its own password](/guides/open-sortie-to-other-machines/#if-your-proxy-asks-for-a-password).

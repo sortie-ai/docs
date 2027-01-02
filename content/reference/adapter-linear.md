@@ -33,11 +33,11 @@ The adapter reads its configuration from the `tracker` section of the [WORKFLOW.
 
 The one real difference is when each check runs. The Linear adapter reads `active_states`, `terminal_states`, and `handoff_state` when it is built and checks each against the team's workflow states (see [canonical-casing preflight](#canonical-casing-preflight)), but it never reads `in_progress_state` itself. A misconfigured `in_progress_state` therefore surfaces only at dispatch time, as a `tracker_payload_error` from the transition, rather than as a failure when the adapter is built.
 
-State names are compared case-insensitively at startup and resolved to the team's canonical casing. `active_states` and `terminal_states` must not overlap, and `handoff_state` must appear in neither list. See [state model](#state-model).
+State names are compared case-insensitively at startup and resolved to the team's canonical casing. `active_states` and `terminal_states` should not overlap, and `handoff_state` must appear in neither list. See [state model](#state-model).
 
 `sortie validate` checks `endpoint`, `project`, and the state lists for this same shape without making network calls, reusing the rules enforced when the adapter is built. A malformed `endpoint` is reported as `tracker.endpoint.invalid`; an empty value is not, since the adapter substitutes the default host for it. Unlike the sibling forge adapters, there is no plain-`http` warning here, because Linear has no self-hosted deployment mode to make the distinction meaningful.
 
-A `project` value containing whitespace is an error, and one containing a slash draws a warning that it looks like a GitHub-style `owner/repo` value rather than a Linear team key. A padded state name is an error here, not a warning as on the sibling forge adapters, because the adapter matches a configured name against the team's workflow states exactly; an overlap between `active_states` and `terminal_states` is also an error.
+A `project` value containing whitespace is an error, and one containing a slash draws a warning that it looks like a GitHub-style `owner/repo` value rather than a Linear team key. A padded state name is an error here, not a warning as on the sibling forge adapters, because the adapter matches a configured name against the team's workflow states exactly. An overlap between `active_states` and `terminal_states` is a warning.
 
 State collisions involving `handoff_state` or `in_progress_state` are rejected before Sortie starts, the same way for every tracker kind; see [startup and configuration errors](/reference/errors/#startup-and-configuration-errors).
 
@@ -139,6 +139,7 @@ The adapter normalizes Linear GraphQL responses to [issue object](/reference/wor
 | `.issue.title` | `issue.title` | String, as-is. |
 | `.issue.description` | `issue.description` | Markdown. Null maps to empty string. |
 | `.issue.priority` | `issue.priority` | `0` (No priority) maps to `nil`. `1` (Urgent), `2` (High), `3` (Medium), `4` (Low) map to a non-nil integer. |
+| `.issue.priority_name` | `issue.priority` | `Urgent`, `High`, `Medium`, or `Low` for levels `1` to `4`. Empty string otherwise. |
 | `.issue.state` | `issue.state.name` | String with original casing preserved. |
 | `.issue.branch_name` | `issue.branchName` | Opaque string, as-is. The prefix is workspace-configurable; it is never parsed. |
 | `.issue.url` | `issue.url` | String, as-is. Provided directly, not constructed. |
@@ -151,7 +152,7 @@ The adapter normalizes Linear GraphQL responses to [issue object](/reference/wor
 | `.issue.created_at` | `issue.createdAt` | ISO-8601 timestamp string, as-is. |
 | `.issue.updated_at` | `issue.updatedAt` | ISO-8601 timestamp string, as-is. |
 
-Candidates are sorted client-side by normalized priority ascending, then by creation time ascending. Issues with no priority sort last. The server sort hint is not trusted.
+The adapter returns candidates in the order Linear serves them, and Sortie puts them in [dispatch order](/reference/state-machine/#dispatch-order), where a lower priority level comes first and issues with no priority come last. The `search_issues` agent operation returns the served order.
 
 The nested `labels` connection returns the first 25 labels. For an issue that carries more, the adapter reads the rest with a separate paginated query, so `.issue.labels` holds every label of the issue on candidate polls, state queries, and single-issue reads.
 

@@ -199,7 +199,7 @@ DO NOT write this file during normal productive work.
 
 Sortie auto-injects similar instructions on the first turn, so including your own version is harmless. Custom instructions are useful when you want to be more specific (for example, listing the exact conditions that count as "blocked" in your project).
 
-The orchestrator reads `.sortie/status` after each turn. Unrecognized values are silently ignored, so only `blocked`, `needs-human-review`, and `no-change-needed` have any effect. For background on why this is a file rather than a tool call, see [agent communication model](/concepts/agent-communication/).
+The orchestrator reads `.sortie/status` after each successful turn. It ignores unrecognized values and logs a warning, so only `blocked`, `needs-human-review`, and `no-change-needed` have any effect. For background on why this is a file rather than a tool call, see [agent communication model](/concepts/agent-communication/).
 
 ### Ask for a reason
 

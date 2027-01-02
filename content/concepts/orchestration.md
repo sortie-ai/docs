@@ -17,11 +17,13 @@ Reconciliation happens first because dispatch decisions depend on accurate slot 
 
 **Validate config.** If the workflow config is invalid (missing tracker credentials, a bad state name, an unparseable template), Sortie skips dispatch for this tick but keeps reconciling. The service stays alive. This matters because config errors are transient: an operator will fix them, and when they do, Sortie picks up the fix without a restart. Crashing on config errors would kill all in-flight agent sessions, which is a far worse outcome than skipping one poll cycle.
 
-**Fetch and sort candidates.** Sortie queries the tracker for issues in active states, then filters: already claimed? already running? blocked by a non-terminal issue? What survives is the dispatch-eligible candidate list, sorted by priority ascending (priority 1 before priority 4, nulls last), then by creation date oldest first, then by identifier as a tiebreaker. The sort order encodes a policy: high-priority old issues should not starve behind low-priority new ones.
+**Fetch and sort candidates.** Sortie queries the tracker for issues in active states, then filters: already claimed? already running? blocked by a non-terminal issue? What survives is the dispatch-eligible candidate list. Sortie sorts it by the tracker's own priority order, then by creation date, oldest first, then by identifier as a tiebreaker, so that an urgent old issue doesn't starve behind newer, less urgent ones. The priority order is the tracker's rather than a number Sortie compares, because only the tracker knows what its levels mean. A team whose idea of urgency differs can put its own [candidate order](/reference/workflow-config/#candidate-order) in front of all that.
+
+The order applies to waiting issues. An issue that has started keeps its turn: its next session, once due, comes before every waiting issue, so a multi-session issue isn't left half done while newer work takes its slot.
 
 The blocker check follows the same conservative default as the rest of the state machine: an unresolved or unknown state is never assumed safe. Jira and Linear return each issue's blockers together with the candidate list, so the check costs nothing extra.
 
-GitHub and Gitea do not, so Sortie reads each candidate's blockers separately, within a small budget shared across the whole poll, and holds a candidate whose list hasn't been read yet rather than guess that it has none.
+GitHub and Gitea do not, so Sortie reads each candidate's blockers separately, within a small budget for each poll, and holds a candidate whose list hasn't been read yet rather than guess that it has none. It also keeps later issues from overtaking that one, because a budget shouldn't decide the order. [Blocker resolution](/reference/state-machine/#blocker-resolution) gives the exact rules.
 
 The GitLab adapter issues no blocker request at all and reports an empty list for every issue, so nothing is ever held out of dispatch for a GitLab blocker and no candidate pays that cost. See [candidate eligibility](/reference/state-machine/#candidate-eligibility) for the exact gate.
 

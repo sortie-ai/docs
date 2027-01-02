@@ -21,7 +21,7 @@ Every issue known to the orchestrator is in exactly one of five states. The orch
 | `Unclaimed` | The issue is not running and has no retry scheduled. Eligible for dispatch if it meets [candidate selection rules](#candidate-eligibility). An unclaimed issue can still be held out of dispatch by a park record, an exhausted effort budget, or a [handoff hold](/reference/reactions/#handoff-hold). These are dispatch gates rather than claim states. |
 | `Claimed` | The orchestrator has reserved the issue to prevent duplicate dispatch. A claimed issue is always either `Running` or `RetryQueued`. |
 | `Running` | A worker is running for this issue, moving through the [run attempt phases](#run-attempt-phases) below. |
-| `RetryQueued` | No worker is running, but a retry timer exists. The issue remains claimed until the timer fires and either re-dispatches or releases. |
+| `RetryQueued` | No worker is running, but a retry timer exists. A retry of the issue's own run keeps the claim. A fix or label command can be queued without one. |
 | `Released` | The claim has been removed. The issue is no longer tracked. This happens when the issue reaches a terminal tracker state, leaves the active state set, is missing from the tracker, or exhausts its retry path. |
 
 ```mermaid
@@ -51,51 +51,89 @@ flowchart TD
 
 ### Transition details
 
-**Unclaimed → Claimed.** Occurs during the dispatch phase of a poll tick. The issue must pass all [candidate eligibility](#candidate-eligibility) checks and a global or per-state concurrency slot must be available. Dispatch claims and launches in one step, so this path never leaves an issue claimed without a worker; `RetryQueued` and the retry entries rehydrated at startup are the two ways an issue is claimed with no worker running.
+#### Unclaimed → Claimed
 
-**Running → RetryQueued.** Five worker exit outcomes lead here (the first two do not apply when a soft-stop signal is active; see [Claimed → Released](#transition-details) below):
+A poll tick claims an issue that passes the [candidate eligibility](#candidate-eligibility) tests and starts its worker in the same step. An issue is claimed without a worker while a retry of its run waits in `RetryQueued`, which includes retries restored at startup. A fix or label command queued after the claim was released claims the issue only when its run starts.
 
-- *Normal exit, issue still active, no soft-stop:* continuation retry after 1 000 ms fixed delay.
-- *Normal exit, handoff fails, no soft-stop:* continuation retry after 1 000 ms.
-- *Normal exit, handoff withheld by the [evidence policy](#handoff-evidence), no soft-stop, and the issue not found terminal by the read that outcome performs:* exponential backoff retry (see [backoff formula](#backoff-formula)), the only one of these five outcomes that takes exponential backoff from a normal exit rather than the fixed continuation delay.
-- *Error exit, retryable:* exponential backoff retry (see [backoff formula](#backoff-formula)). When a [provider usage limit](/guides/configure-retry-behavior/#wait-for-a-provider-usage-limit) refused the run and reported a reset time still ahead, the retry waits for that reset instead, at most 7 days, or for the end of the backoff delay when that is later.
-- *Stall timeout:* worker is killed; exponential backoff retry is scheduled.
+#### Running → RetryQueued
 
-A worker exit is not the only way an entry gets queued: a [reaction reconcile pass](#transition-triggers) writes one directly for an issue whose session has already ended, which is how a CI fix, a review response, or a rebase reaches the dispatch path.
+| How the run ends | Retry |
+|---|---|
+| Normal exit on an active issue, `tracker.handoff_state` not set, not a label command | Continuation, 1 second later |
+| Normal exit, and the handoff write fails | Continuation, 1 second later |
+| Normal exit, and the [evidence policy](#handoff-evidence) withholds the handoff | After the [backoff delay](#backoff-formula) |
+| Retryable error | After the backoff delay, or at the reset of a [provider usage limit](/guides/configure-retry-behavior/#wait-for-a-provider-usage-limit) |
+| Stall timeout | After the backoff delay |
 
-An issue holds at most one queued retry. When any of these outcomes finds one already queued (a reaction continuation scheduled while the session was still running, for example), the queued entry is left in place and the claim is kept, rather than the queued work being replaced. The queued entry runs on its own timer, and the outcome that deferred to it takes no further action.
+After a soft stop, the first two outcomes release the claim instead. A withheld handoff after `needs-human-review` still gets its retry. At the limit of `agent.max_consecutive_absences`, a withheld handoff parks the issue.
 
-**RetryQueued → Running.** The retry timer fires. The orchestrator reads that one issue from the tracker by ID (not the candidate list), confirms it is still eligible, acquires a slot, and launches a new worker.
+[Reaction passes](#reaction-passes) queue retries too: a CI fix, a review response, a rebase, or a label command, due 1 second later. While `tracker.handoff_state` is set, a fix is queued only after the issue's current run has ended. Without it, a fix can be queued during the run.
 
-If no slot is available, the entry is rescheduled one `polling.interval_ms` ahead at the same attempt number, and its `error` becomes `no available orchestrator slots`. A full slot is not a failed attempt, so the recheck adds no backoff step and the run the retry finally starts keeps the attempt number the entry had. When a [retry now request](#transition-triggers) brought the fire forward, the recheck is due at the earlier of one poll interval and the due time the request replaced. The same holds when every SSH host is at its session limit, with `error` set to `no available SSH hosts`.
+An issue has at most one queued retry. An outcome in the table that finds one already queued schedules nothing. The queued retry keeps its own due time, and the issue stays claimed.
 
-A worker exit that leaves slots free makes due at once the entries that are rechecking for a slot or an SSH host, earliest due first. It wakes no more of them than the free slots less one for each retry the exits just scheduled for their own issues, a continuation's short delay among them, so an issue that continues keeps the slot it comes back to. It skips an entry whose state has no free slot under `agent.max_concurrent_agents_by_state`, counting the entries it already woke for that state and the retries the exits scheduled for issues in it. A woken entry that still finds no slot or host is rechecked one poll interval later, again at the same attempt number.
+#### RetryQueued → Running
 
-The worker runs the agent kind and template recorded on the entry, unless the configuration in force no longer reaches that kind or no longer holds that template; then the current dispatch rules route the issue again and the worker starts a new session instead of resuming the earlier one. An entry whose agent kind has no adapter is rescheduled with backoff and keeps its claim.
+When the retry timer fires, Sortie tests the retry in this order and starts a worker when all tests pass. A retry that is *put back* stays queued.
 
-While an [instance spend ceiling](/reference/workflow-config/#agent) holds, the fire dispatches nothing and the entry is re-armed one `polling.interval_ms` ahead, unchanged: it keeps its attempt number, its error, and its stored row, and the wait adds no backoff step.
+| Test | If it fails |
+|---|---|
+| No run of the issue is still active. | Put back at the same attempt number, after the backoff delay of that number. |
+| The issue is not [parked](#how-a-park-ends) or at its `agent.max_consecutive_absences` limit. Not tested for a fix or label command. | Claim released. At the limit, the issue is parked. |
+| No [instance spend ceiling](/reference/workflow-config/#instance-spend-ceilings) is reached. | Put back unchanged for one `polling.interval_ms`. |
+| The issue is below `agent.max_sessions`, `agent.max_tokens`, and `agent.max_cost_usd`, where set. | Claim released. |
+| The tracker, read for this one issue, allows the run. | See [retries by origin](#retries-by-origin). |
+| An agent slot is free, and an SSH host when `worker.ssh_hosts` is set. | Put back at the same attempt number for one `polling.interval_ms`. |
+| No provider usage limit holds the agent kind or the configured model. | Put back unchanged until the limit resets. |
+| The agent kind has an adapter, and the agent settings pass their checks. | Put back at the next attempt number, after its backoff delay. |
 
-While a [provider usage limit](/guides/configure-retry-behavior/#wait-for-a-provider-usage-limit) holds the run's agent kind or configured model, the fire dispatches nothing either. The entry keeps its attempt number and its error. The retry of the refused run is due again at the reset, and any other entry one `polling.interval_ms` after it. A fire that a [retry now request](#transition-triggers) brought forward is not held by the usage limit. Under [`--once`](/reference/cli/#--once), a held retry releases its claim instead of waiting.
+**Put back unchanged.** The retry keeps its attempt number, error, and stored row, and takes no backoff step. At a usage limit, the retry of the refused run is due at the reset, and any other retry one `polling.interval_ms` after it. Under [`--once`](/reference/cli/#--once), a spend ceiling or usage limit releases the claim instead.
 
-**Claimed → Released.** The claim is removed and no retry is scheduled:
+**Waiting for a slot or host.** The retry's `error` becomes `no available orchestrator slots` or `no available SSH hosts`. A retry that a spend ceiling or usage limit had put back keeps its earlier `error`. Worker exits and poll ticks make waiting retries due at once, earliest due first, for as many slots as are free beyond running sessions and [kept slots](#slots-kept-for-retries).
 
-- Reconciliation detects the tracker state is terminal or no longer in `active_states`. On a label-modelled tracker, an issue that reads no state label counts only at the second consecutive reading.
-- The retry timer fires and the per-issue tracker read reports the issue missing, terminal, or no longer in an active state. A reaction-kind entry is rescheduled instead of released.
-- The `max_sessions` budget is reached.
-- The `max_tokens` token budget is reached, either at a dispatch decision, or by the in-flight check when its cancellation is what ends the running session.
-- The `max_cost_usd` money budget is reached, at the same two points as the token budget.
-- The worker error is classified as non-retryable. A `turn_token_limit` error also [parks the issue](#token-limit-parks), and a refusal, a request for input, or an unreadable outcome can [park it for a person](#runs-that-wait-for-a-person).
-- A [handoff hold](/reference/reactions/#handoff-hold) begins. The handoff is not written yet, and the issue is held out of dispatch. A queued fix or label command keeps the claim.
-- A `handoff_state` transition succeeds (the tracker now owns the issue). A run that declared no change was needed targets `tracker.no_change_state` instead where that field is configured; see [handoff evidence](#handoff-evidence).
-- Soft-stop `blocked`: worker exits normally, claim released. No handoff transition, no continuation retry. Where the dispatch drives issue state, the issue is also parked with the escalation label and held out of dispatch until a release gesture. Its [pull request fix reactions wait](/reference/reactions/#held-fix-reactions) too. See [the parked-issue release rules](/concepts/agent-communication/).
-- Soft-stop `needs-human-review`, handoff succeeds: worker exits normally, handoff transition performed, claim released.
-- Soft-stop `needs-human-review`, handoff fails: worker exits normally, handoff fails, claim released without retry.
-- The consecutive handoff-absence ceiling is reached: the claim is released and the issue is held out of dispatch until a release gesture. See [park issues stuck in a loop of empty runs](/guides/configure-retry-behavior/#park-issues-stuck-in-a-loop-of-empty-runs) for the ceiling and the three release gestures.
-- A [stage hop](#stage-hop) is made: the claim is released with no handoff transition, and the issue stays in its active state for the next stage.
+**Agent kind and template.** The worker runs the kind and template recorded on the retry. If the current configuration no longer reaches that kind or holds that template, the dispatch rules route the issue again. A different kind or template means a new session instead of a resumed one. See [freeze and reload](/reference/workflow-config/#freeze-and-reload).
 
-Two of these release only when the issue has no retry already queued: a successful `handoff_state` transition, and a normal exit on an issue that has since left the active states. A queued retry keeps the claim in both cases, so work queued while the session was running is not stranded. A stage hop does the opposite: it cancels the queued retry and the issue's pending reactions along with the claim.
+The [HTTP API reference](/reference/http-api/#retrying-entries) lists the `error` of each reason to put a retry back.
 
-**Released → Unclaimed.** A released issue can be re-dispatched on a future poll tick if its tracker state returns to an active state. The orchestrator does not remember previous releases: each poll tick evaluates eligibility from scratch. The one exception is a stage hop record, which holds the issue until a read shows the label the hop added (see [candidate eligibility](#candidate-eligibility)).
+#### Retries by origin
+
+What the tracker read does to a retry depends on what started it. A retry that follows a failed fix run or label command belongs in the last column.
+
+| The read shows | Ordinary retry or continuation | Pull request fix or label command |
+|---|---|---|
+| Active state, no open blocker | Goes on | Goes on |
+| Active state, open blocker or incomplete blocker list | Claim released; the issue waits as a candidate | Paused |
+| The handoff state | Claim released | Goes on |
+| Another state that is not terminal | Claim released | Paused |
+| Terminal state | Claim released | Claim released |
+| No issue, or one without an ID, key, or title | Claim released | Claim released |
+| No state label, first reading | Put back at the same attempt number, after its backoff delay | Same |
+| No state label, second reading in a row | Claim released | Claim released |
+| Nothing, because the read failed | Put back at the next attempt number, after its backoff delay | Same |
+
+*Paused* means put back at the next attempt number, after its backoff delay. A retry that is still paused when it fires, 30 minutes or more after the pause began, is dropped. A fix reaction then [watches the pull request again](/reference/reactions/#fix-runs-and-the-watch).
+
+#### Claimed → Released
+
+Sortie removes the claim and schedules no retry when:
+
+- **A run ends and needs no retry.** The tables for a [normal exit](#normal-worker-exit), an [exit with an error](#worker-exit-with-an-error), and a [cancelled run](#cancelled-worker) show which outcomes release the claim and which park the issue.
+- **A queued retry cannot go on.** See the tests under [RetryQueued → Running](#retryqueued--running).
+- **Reconciliation reads a terminal state.** The claim, the queued retry, and the pending reactions go at once, before the worker has exited.
+- **The issue leaves the active states during a run.** [Reconciliation](#tracker-state-refresh) cancels the run, except a fix or label command while the issue is in `tracker.handoff_state`. The claim goes when the worker exits, unless a retry is queued.
+
+#### Released → Unclaimed
+
+A released issue can start again on a later poll tick, once it passes the [candidate eligibility](#candidate-eligibility) tests. Its state need not have changed in between. A park, a [handoff hold](/reference/reactions/#handoff-hold), and a [stage hop](#stage-hop) record outlast the release and a restart, and can keep the issue waiting.
+
+### Slots kept for retries
+
+A retry that is about to fire keeps one agent slot, and a poll starts no waiting issue in it. The kept slot counts against `agent.max_concurrent_agents`, against the limit of the issue's state, and against SSH host capacity. These retries keep a slot:
+
+- the continuation after a run, and a pull request fix or label command, each due 1 second after it is scheduled
+- a retry that a freed slot, or a [retry now request](#transition-triggers), made due at once
+- a retry already due when Sortie starts
+
+A retry in backoff, one held by a spend ceiling or a usage limit, one paused because its issue is blocked or not active, and one waiting for a free slot keep nothing. The slot counts as free in `available_slots` and in the slots gauge, which count running sessions alone. So **Not dispatched** can report every slot taken while fewer sessions run than the limit.
 
 ### Token limit parks
 
@@ -214,15 +252,17 @@ Only a terminal state suppresses. Any other state, including `handoff_state` its
 
 ### Handoff evidence
 
-The handoff write is subject to one further condition beyond those in the table above: the run's handoff-evidence verdict, governed by [`tracker.handoff_evidence`](/reference/workflow-config/#tracker) (default `observed`). Sortie inspects the workspace the run used and returns one of three verdicts: work was observed, absence of work was observed, or evidence was not determinable. Work observed never withholds the write. Absence observed always withholds it, unless the policy is `off`. Not determinable withholds it only under `strict`.
+A handoff that is [due after a normal exit](#normal-worker-exit) has one further condition: the run's handoff-evidence verdict, governed by [`tracker.handoff_evidence`](/reference/workflow-config/#tracker) (default `observed`). Sortie inspects the workspace the run used and returns one of three verdicts: work was observed, absence of work was observed, or evidence was not determinable. Work observed never withholds the write. Absence observed always withholds it, unless the policy is `off`. Not determinable withholds it only under `strict`.
+
+A run with a withheld handoff is recorded as failed, with the verdict as the reason, even though the agent process exited normally. The issue is then [retried or parked](#normal-worker-exit). Neither happens when the tracker reports the issue as terminal before the verdict takes effect.
 
 | Policy | Work observed | Absence observed | Not determinable |
 |---|---|---|---|
 | `observed` (default) | Handoff proceeds | Withheld | Handoff proceeds |
 | `strict` | Handoff proceeds | Withheld | Withheld |
-| `off` | No verdict is computed; the conditions in the table above stand | n/a | n/a |
+| `off` | No verdict is computed; a due handoff proceeds | n/a | n/a |
 
-The default withholds only on a positively observed absence and abstains everywhere it cannot measure the workspace: a workspace that is not a Git work tree, and a workspace inspection that itself fails, which includes one still waiting on output a descendant process kept open past a bounded wait.
+The default withholds only on a positively observed absence. Where it cannot measure the workspace, the handoff proceeds. That is the case when the workspace is not a Git work tree, or when the inspection fails, for example because a process it started keeps its output open too long.
 
 A deployment whose workspaces are never version-controlled trees sees no behavioral change under the default and configures nothing. `strict` has no partial form: in such a deployment it withholds every transition and stops the pipeline, which is the operator's own choice to make.
 
@@ -236,7 +276,7 @@ Any other state leaves the withheld outcome exactly as it was, and so does a rea
 
 It is what keeps Sortie from reporting a failure and promising a retry on an issue that finished during the run (through the agent's own [`tracker_api` tool](/reference/agent-extensions/#tracker_api), through an `after_run` hook, or through a person moving it).
 
-A withheld handoff that survives that check records the run as failed, naming the verdict as the reason, even though the agent process exited normally.
+A withheld handoff that survives that check records the run as failed.
 
 This bears on what a recorded run status of `succeeded` asserts on the handoff path. It means the worker exited without error and the evidence policy did not withhold the transition, or withheld it and the read above then found the issue terminal.
 
@@ -298,54 +338,207 @@ Each reset logs `stage hop count reset` with a `trigger` of `handoff`, `terminal
 
 ## Transition triggers
 
-These events drive state transitions. Each is processed in order, one at a time.
+Sortie handles one event at a time.
 
 | Trigger | What happens |
 |---|---|
-| **Poll tick** | In this order: run preflight validation, which forces a defensive workflow reload, and apply the resulting config to runtime state whether or not it passed; [reconcile](#reconciliation) running issues; run the periodic workspace sweep when it is due. Dispatch is the only step gated on preflight success: a failed preflight returns here. Then fetch candidates, sort them, rebuild the budget-exhausted and parked sets from the candidate list, and dispatch eligible issues until slots are exhausted, then delete the stored acknowledgement of every attention item that no longer exists. Dispatched workers perform the optional in-progress transition (via `tracker.in_progress_state`) and optional dispatch comment (when `session.started` reaches the `tracker_comment` destination) as their first steps. |
-| **Worker exit (normal)** | Remove the issue's running-session entry. Persist run history to SQLite (a withheld handoff is recorded as `failed`, naming the verdict, unless its own verification read routed the exit into path 4 below). Update token totals. Outcome paths: (1) no soft-stop, issue active, dispatch drives issue state: schedule continuation retry or perform handoff transition (retry on handoff failure); (2) soft-stop `blocked`: release claim, no handoff, no retry, and park the issue with the escalation label where the dispatch drives issue state; (3) soft-stop `needs-human-review`, or a `no-change-needed` declaration that stood through self-review: perform handoff transition (if configured, issue active, and the dispatch drives issue state) to `tracker.handoff_state`, or to `tracker.no_change_state` for the declared case where that field is set, release claim (no retry on handoff failure); (4) issue already reported terminal: no handoff, release claim, no retry, no reactions enqueued; (5) handoff eligible but withheld by the [evidence policy](#handoff-evidence), with the read that outcome performs finding no terminal state: no handoff transition, exponential backoff retry, or the issue is parked once the consecutive-absence ceiling is reached; (6) none of the above, meaning the issue is no longer in an active state: cancel any pending retry and release the claim; (7) [stage hop](#stage-hop), when the run's rule carries `next` and the exit reaches the handoff transition of path 1 or path 3: add the next stage's label, remove the issue's other stage labels, cancel any queued retry and pending reactions, release the claim, no handoff transition, the issue stays active; when the label add fails, the hop count is at `dispatch.max_consecutive_hops`, or the configuration in force no longer links the rule to a stage through `next`, the exit takes the handoff transition of path 1 or path 3 instead. Path 4 is tested ahead of paths 1, 3, 5, and 7 and overrides them, and a withheld verdict whose own verification read reports a terminal state is routed into path 4 as well; path 5 is tested ahead of paths 1, 3, and 7 and overrides them, except a `no-change-needed` declaration that stood, whose verdict is always work observed and so is never diverted into path 5; path 7 is tested after the read immediately before the handoff transition finds no terminal state (a terminal result there ends in path 4) and ahead of the handoff transition of paths 1 and 3, which it replaces when the label add succeeds; path 2 is tested first of all; path 6 is the fallthrough and is tested last. Where a [handoff hold](/reference/reactions/#handoff-hold) applies, paths 1 and 3 hold the handoff instead of writing it, and release the claim. Publish the `session.completed` event, or `session.stopped` for a soft stop, to every destination that lists it, among them the `tracker_comment` destination, which posts the completion comment (asynchronous; does not block). A withheld handoff publishes `session.failed` instead. A made hop also publishes `stage.advanced`, and a due hop that is not made publishes `stage.not_advanced`. |
-| **Worker exit (error)** | Remove the issue's running-session entry. Persist run history. Classify error. If retryable, schedule exponential backoff retry, or defer to the queued entry when one already holds the retry slot. If not retryable, release claim, and on `turn_token_limit` also [park the issue](#token-limit-parks). A refusal, a request for input, or an unreadable outcome of an ordinary run [parks it too](#runs-that-wait-for-a-person). Publish the `session.failed` event to every destination that lists it, among them the `tracker_comment` destination, which posts the failure comment (asynchronous; does not block). |
-| **Worker exit (cancelled)** | The worker was cancelled by reconciliation, by stall detection, by the `agent.max_tokens` or `agent.max_cost_usd` in-flight check, or by shutdown. Remove the issue's running-session entry. Persist run history, under status `budget_stopped` when the token or money ceiling's own cancellation ends the run and `cancelled` otherwise. See [how to control agent costs](/guides/control-costs/#cap-tokens-per-issue). Release the claim only when no retry is already queued: a retry pre-scheduled by stall detection keeps the claim so nothing else can dispatch the issue. No handoff transition, no new retry. |
-| **Agent update event** | Update the issue's running-session entry: token counters, session ID, thread ID, agent PID, last activity timestamp. It also updates the agent kind's usage windows when the event carries them. This still applies to a run whose worker has already exited, as long as that exit has not yet been handled, so the event never lands on a later run of the same issue. An event carrying token usage evaluates the issue against `agent.max_cost_usd`, then `agent.max_tokens`, and cancels the worker once the cost or the sum reaches its ceiling, unless the event is still waiting when that issue's worker exit is taken up: then the usage reaches the next dispatch decision through the run's recorded total instead. During shutdown drain, no event is evaluated against the ceiling at all. |
-| **Retry timer fired** | Read that one issue from the tracker by ID. If it is still eligible and slots are available, dispatch, re-selecting the agent kind and template first when the configuration in force no longer reaches the recorded ones. If the read fails, or the entry's agent kind has no adapter, reschedule at the next attempt number after the backoff delay of that number. If no slot or no SSH host is free, reschedule at the same attempt number one `polling.interval_ms` ahead, and a worker exit can make it due sooner (see [RetryQueued → Running](#transition-details)). A worker for the issue that is still running, or a read that returns no state label, reschedules at the same attempt number after the backoff delay of that number. Each of these reschedules records the reason as the entry's `error` and `timer` as its trigger. A reaction-kind entry whose issue is blocked or in a state that is neither active nor the handoff state is rescheduled at the next attempt number too, and is dropped once it has stayed paused for 30 minutes, after which the [reaction watches the pull request again](/reference/reactions/#fix-runs-and-the-watch). A spend ceiling or a provider usage limit that holds the run puts the entry back with its attempt number and `error` unchanged (see [RetryQueued → Running](#transition-details)). If the tracker reports the issue missing, terminal, or no longer active, release the claim and delete the persisted entry, except for a reaction-kind entry, which is rescheduled instead of released. Enforce the `agent.max_sessions`, `agent.max_tokens`, and `agent.max_cost_usd` budgets here: an exhausted budget releases the claim rather than dispatching. |
-| **Reconciliation: tracker state refresh** | For each running issue: terminal state → cancel worker, clean workspace. Still active → record the state and labels the tick read as the run's current ones, with the exceptions listed under [reconciliation](#reconciliation). Neither active nor terminal → cancel worker, no cleanup here; the [periodic sweep](#reconciliation) may still remove that workspace later on age. |
-| **Reaction reconcile passes** | Part of the same poll tick, after the tracker state refresh. Eight reaction kinds each get one pass in a fixed order: CI failure, review comments, bot review, merge conflicts, auto-merge, review label command, fix label command, merge completion. A pass can dispatch a continuation session for the issue, which claims it exactly as a primary dispatch does. See the [reactions reference](/reference/reactions/) for what each pass observes. |
-| **Reaction: managed PR observed as merged** | The merge-completion pass. When [`reactions.merge_completion`](/reference/workflow-config/#reactionsmerge_completion) is configured, transition the linked issue to the configured terminal state, once per merge commit. No workspace or source-control side effect. |
-| **Retry now request** | `POST /api/v1/retries/{identifier}/run`, the **Retry now** button. Sortie first saves the request to SQLite, together with the entry's new due time when the entry has a stored row; a reaction-kind entry has none. Only after the save does it re-arm the queued entry in place with a zero delay, so the timer fires at once and the entry takes the **Retry timer fired** path. When the save fails, the entry keeps its due time, no run starts, and the answer is `500` with the code `retry_not_saved`. A repeat request before that fire is handled saves nothing more. When that fire puts the entry back, it keeps its attempt number and the due time it had before the request, instead of the next attempt number and backoff step. An entry put back for want of a slot or SSH host is due at the earlier of that time and one `polling.interval_ms`. Answered `409 Conflict` during shutdown drain. |
-| **Check reaction now request** | `POST /api/v1/reactions/{identifier}/{kind}/check`, the **Check now** button, moves the pending reaction's `next_poll_at` to the time Sortie takes the request, when `next_poll_at` is later than that, and changes nothing else about the reaction. Sortie saves the request to SQLite first and moves the time only after the save. When the save fails, `next_poll_at` stays as it was and the answer is `500` with the code `check_not_saved`. A reaction that is already due needs no change, so nothing is saved. The next poll tick or refresh then checks it under the rules of its kind. When that check keeps the reaction pending and starts before the due time the request replaced, the reaction gets that due time and its earlier backoff count back. Answered `409 Conflict` during shutdown drain. |
-| **Acknowledge request** | `POST /api/v1/attention/{id}/acknowledge` matches the `id` against the attention items derived now. It saves the acknowledgement to SQLite first and records it in memory only when the save succeeds. A failed save changes nothing and is answered `500` with the code `acknowledgement_not_saved`. An unknown `id` changes nothing, and neither does a repeat request for an acknowledged item. Answered `409 Conflict` during shutdown drain. |
-| **Refresh request** | `POST /api/v1/refresh` runs a full poll tick out of band, identical to a tick the timer fired. A request that arrives while another one waits joins it. The request itself is not saved, so it has no failed-save answer. Answered `409 Conflict` during shutdown drain, when a waiting request is discarded too. |
-| **Self-review progress** | Marks the running entry as self-reviewing and records the iteration number, or clears both when the review loop ends. A progress message for a run whose worker has already exited is applied to that run before the exit is handled, so it never lands on a later run of the same issue. Live session bookkeeping only; no claim or retry transition. |
+| **Poll tick** | Running issues are reconciled, then waiting issues start. See [poll tick](#poll-tick). |
+| **Worker exit (normal)** | The issue is handed off, retried, parked, or released. See [normal worker exit](#normal-worker-exit). |
+| **Worker exit (error)** | The run is retried, or the claim is released. See [worker exit with an error](#worker-exit-with-an-error). |
+| **Worker exit (cancelled)** | The claim is released unless a retry is queued. See [cancelled worker](#cancelled-worker). |
+| **Agent update event** | The session's figures and the agent kind's reported usage windows are updated. A token figure is also checked against the [budgets of the issue](#token-and-cost-checks-during-a-run). |
+| **Retry timer fired** | The retry starts, is put back, or is released. See [RetryQueued → Running](#retryqueued--running) and, for the 30-minute limit of a paused retry, [retries by origin](#retries-by-origin). |
+| **Reconciliation: tracker state refresh** | Runs of issues that are terminal or no longer active are cancelled. See [tracker state refresh](#tracker-state-refresh). |
+| **Reaction reconcile passes** | A pass can queue a fix or label command, due 1 second later. The issue is claimed when that run starts, if it is not claimed already. |
+| **Reaction: managed PR observed as merged** | With [`reactions.merge_completion`](/reference/reactions/#reactionsmerge_completion), the linked issue moves to the configured terminal state, once per merge commit. The workspace and the repository stay untouched. |
+| **Retry now, Check reaction now, Acknowledge, Refresh** | See [operator requests](#operator-requests). |
+| **Self-review progress** | The run is shown as self-reviewing. Claims and retries do not change. |
+
+### Poll tick
+
+A poll tick runs these steps in order:
+
+1. Reload the workflow file and run the preflight check. The configuration applies even when the check fails. A file that does not load leaves the last good configuration in force.
+2. [Reconcile](#reconciliation) running issues, and run the [workspace sweep](#workspace-sweep) when it is due.
+3. End the tick here if the preflight check failed. No waiting issue starts, and no park is checked for release. Retries still start when their timers fire.
+4. Read the candidates from the tracker and [sort them](#dispatch-order). If the read fails, the tick ends here.
+5. Find the issues that are over a budget, and check parked issues for release. Parked issues missing from the candidates are read together in one request.
+6. Make retries that wait for a slot due, as far as slots are free.
+7. Start issues that pass the [candidate eligibility](#candidate-eligibility) tests.
+8. Delete the stored acknowledgements of attention items that no longer exist.
+
+### Normal worker exit
+
+The first row that applies decides. A handoff is *due* when `tracker.handoff_state` is set, the issue is active, and the run was not a label command and did not stop `blocked`.
+
+| Outcome | What Sortie does | A retry already queued |
+|---|---|---|
+| The agent stopped `blocked` | Releases the claim without a handoff. Parks the issue, unless the run was a label command. | Cancelled |
+| The issue is terminal | Releases the claim without a handoff. Starts no pull request reaction. | Cancelled |
+| Handoff due, withheld by the [evidence policy](#handoff-evidence) | Retries after the backoff delay, or parks the issue at `agent.max_consecutive_absences`. | Kept; cancelled by the park |
+| Handoff due, [stage hop](#stage-hop) made | Releases the claim. The issue stays active for its next stage. | Cancelled |
+| Handoff due, [handoff hold](/reference/reactions/#handoff-hold) applies | Releases the claim. The handoff waits for the checks. | Fix or label command kept with the claim; any other cancelled |
+| Handoff due, write succeeds | Moves the issue to `tracker.handoff_state`, or to [`tracker.no_change_state`](#declaring-that-nothing-needed-changing), and releases the claim. | Kept with the claim |
+| Handoff due, write fails | Queues a continuation. After `needs-human-review` or `no-change-needed`, releases the claim instead. | Kept; cancelled after either stop |
+| `needs-human-review` or `no-change-needed`, no handoff due | Releases the claim. | Cancelled |
+| Issue active, `tracker.handoff_state` not set, not a label command | Queues a continuation. | Kept |
+| Any other normal exit, such as a label command or an issue no longer active | Releases the claim. | Kept with the claim |
+
+Before it writes or withholds a due handoff, Sortie [reads the state once more](#tracker-writes-the-orchestrator-makes). A terminal answer takes the second row. Where a handoff hold can apply, an issue that is missing, already in the handoff state, or no longer active gets no write either, and the claim is released unless a fix or label command is queued. See [a person moves the issue](/reference/reactions/#a-person-moves-the-issue).
+
+Sortie saves the run to the run history and adds its tokens to the totals. It publishes [`session.completed`](/reference/workflow-config/#event-catalog), or `session.stopped` when the agent stopped the run through `.sortie/status`. A run with a withheld handoff is recorded as `failed` and publishes `session.failed`. Where the [`tracker_comment` destination](/reference/workflow-config/#the-tracker_comment-destination) lists the event, it becomes a comment on the issue.
+
+### Worker exit with an error
+
+The [error reference](/reference/errors/) says which errors are retryable.
+
+| Error | What Sortie does |
+|---|---|
+| Retryable | Retries after the [backoff delay](#backoff-formula). A retry already queued stays in its place. |
+| Usage limit with a reset time still ahead | Retries at the reset, or at the end of the backoff delay when that is later. |
+| `turn_token_limit` | Releases the claim, and can [park the issue](#token-limit-parks). |
+| `turn_refused`, `turn_input_required`, or `turn_outcome_unknown` | Releases the claim, and can [park the issue for a person](#runs-that-wait-for-a-person). |
+| Any other error that is not retryable | Releases the claim. |
+
+Sortie saves the run and publishes `session.failed`. Where the `tracker_comment` destination lists the event, it becomes the failure comment. When the retry of a run refused by a usage limit is refused again, no second `session.failed` follows.
+
+### Cancelled worker
+
+Sortie cancels a run for these reasons:
+
+- [Reconciliation](#tracker-state-refresh) finds the issue terminal or no longer active.
+- The session [stalls](#stall-detection).
+- The issue reaches `agent.max_tokens` or `agent.max_cost_usd` during the run.
+- Sortie shuts down.
+
+The run is recorded as `budget_stopped` when the budget check ended it, and as `cancelled` otherwise. The exit makes no handoff, schedules no retry, and publishes no session event. It releases the claim unless a retry is queued, such as the one that stall detection schedules.
+
+### Token and cost checks during a run
+
+Each token figure from the agent is checked against `agent.max_cost_usd`, then `agent.max_tokens`. Sortie cancels the run once the issue's cost or token count reaches its budget. During shutdown, these checks are off. See [per-issue budgets](/reference/workflow-config/#per-issue-budgets).
+
+### Operator requests
+
+| Request | On the dashboard | Effect | Code when the save fails |
+|---|---|---|---|
+| [`POST /api/v1/retries/{identifier}/run`](/reference/http-api/#post-apiv1retriesidentifierrun-run-a-scheduled-retry-now) | **Retry now** | The queued retry is due at once and takes the **Retry timer fired** path. | `retry_not_saved` |
+| [`POST /api/v1/reactions/{identifier}/{kind}/check`](/reference/http-api/#post-apiv1reactionsidentifierkindcheck-check-a-pending-reaction-now) | **Check now** | The reaction is checked on the next poll tick or refresh. | `check_not_saved` |
+| [`POST /api/v1/attention/{id}/acknowledge`](/reference/http-api/#post-apiv1attentionidacknowledge-acknowledge-an-attention-item) | **Acknowledge** | The attention item is marked as seen. | `acknowledgement_not_saved` |
+| [`POST /api/v1/refresh`](/reference/http-api/#post-apiv1refresh-trigger-poll-cycle) | **Refresh now** | A full poll tick runs out of schedule. A request that arrives while another waits joins it. | Not applicable |
+
+Except for a refresh, Sortie saves a request before it acts on it. A failed save changes nothing and answers `500`. A request that has nothing to change saves nothing: a repeated **Retry now** before the retry fires, a check of a reaction that is already due, or an acknowledgement of an item that is already acknowledged or does not exist.
+
+During shutdown, each of these requests answers `409 Conflict`, and a waiting refresh is discarded.
+
+**After Check now.** A reaction that the early check leaves pending gets its [earlier schedule](/reference/http-api/#post-apiv1reactionsidentifierkindcheck-check-a-pending-reaction-now) back.
+
+**After Retry now.** The retry goes through the tests under [RetryQueued → Running](#retryqueued--running), except that a usage limit does not hold it, for this one firing. Once the retry is put back, the limit can hold it again. It can still fail a test, such as an open blocker, a full slot limit, a used-up issue budget, or a spend ceiling. Some failures release the claim and end the retry. The others put it back at the same attempt number, due:
+
+- at its earlier due time, or at once if that has passed;
+- after a full slot limit or full SSH hosts, no later than one `polling.interval_ms`;
+- after a spend ceiling, in one `polling.interval_ms`, whatever the earlier due time was.
 
 ---
 
 ## Candidate eligibility
 
-An issue is eligible for dispatch when all conditions are true:
+A waiting issue starts on a poll tick when it passes all the tests here. A queued retry has [tests of its own](#retryqueued--running).
 
-| Condition | Details |
+A code such as `blocked_by` is the reason of a [hold](/reference/http-api/#hold-object), which the dashboard shows under [**Not dispatched**](/reference/dashboard/#not-dispatched). An issue between stages shows its hold in the `between_stages` list instead. The lists are members of [`GET /api/v1/state`](/reference/http-api/#get-apiv1state-system-state).
+
+The reason shown is not always the first test that failed. When a full slot limit or full SSH hosts stop an issue, a reached spend ceiling is shown instead, or else a usage limit that holds the issue.
+
+### Tests that stop all waiting issues
+
+Sortie applies these in order. It repeats the slot and host tests before each issue, and when one fails, no further issue starts on that tick. The spend ceiling comes later, after the blocker tests of an issue.
+
+| Test | Where a failure shows |
 |---|---|
-| Required fields present | `id`, `identifier`, `title`, and `state` must be non-empty. |
-| State is active | `state` is in `tracker.active_states` (case-insensitive). |
-| State is not terminal | `state` is not in `tracker.terminal_states`. |
-| Not running | The issue is not already `Running`. |
-| Not claimed | The issue is not already `Claimed`. |
-| Not budget-exhausted | The issue is not already held by a per-issue `agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd` ceiling, rebuilt each poll tick from run history. |
-| Not parked | The issue is not already parked. A park holds the issue until a later poll tick observes a release gesture, and it [holds the pull request fix reactions](/reference/reactions/#held-fix-reactions) for the same time. When the candidate list or the batch read shows a state other than the one recorded at the park, Sortie reads that issue on its own and judges the release by the answer, so a tracker search that lags behind Sortie's own write releases nothing. A failed read keeps the park and logs `parked issue state confirmation failed, retaining park`. After a person's release, the issue's next dispatch reads its comments and the record of the comments Sortie posted, and holds the issue, with the reason `park_comments_unread`, while either read fails. |
-| No handoff hold | The issue is not under a [handoff hold](/reference/reactions/#handoff-hold). After a hold ends, the issue is dispatched only once a read of that issue shows an active state, because a listing can trail the handoff write. |
-| Stage hop label observed | After a [stage hop](#stage-hop), the issue dispatches on no rule until a read has shown the label the hop added. When the candidate list lacks that label, Sortie reads the issue once by ID that tick. A read that shows the label releases the hold. A read that shows the issue active without the label also releases it, logs `stage hop target label absent, hold released`, and routes the issue by the labels that read returned. A read that finds the issue terminal or outside the active states resets the hop count and dispatches nothing. A read that shows no state holds the issue for that tick and logs `stage hop target read showed no state, holding issue`; reconciliation resets the count at the second consecutive reading with no state. A failed read holds the issue until the next tick. A released hold stays released across a restart. |
-| Instance spend ceiling not reached | The estimated cost of the current UTC day is below `agent.max_daily_cost_usd`, that of the current UTC week (Monday 00:00 UTC to the next Monday 00:00 UTC) is below `agent.max_weekly_cost_usd`, and that of the current UTC month is below `agent.max_monthly_cost_usd`, for each that is set. Dispatch stays held until every window that has reached its ceiling clears. A held candidate is counted under `daily_spend_ceiling`, `weekly_spend_ceiling`, or `monthly_spend_ceiling`: the reason of the holding window that resets latest, the longer window when two reset together. |
-| No provider usage limit holds the run | No [provider usage limit](/guides/configure-retry-behavior/#wait-for-a-provider-usage-limit) holds the agent kind, or the configured model, that the dispatch rules give the issue. A hold begins when a provider refuses a run and reports a reset time still ahead. It ends for a candidate one `polling.interval_ms` after the reset, or earlier when a run it covers, started after the hold began, ends normally. The reason is `usage_limit`. |
-| Global slots available | `running_count < agent.max_concurrent_agents`. |
-| Per-state slots available | Running count for this state < `agent.max_concurrent_agents_by_state[state]` (if configured). |
-| No blocker is still active | Every entry in `blocked_by` has a non-empty state that is in `tracker.terminal_states`. An entry with an empty state, or a state outside `terminal_states`, holds the issue. |
-| Blocker list is authoritative | The issue's `blocked_by` must be resolved, not merely absent of active blockers. On a tracker whose candidate fetch cannot carry blockers (currently GitHub and Gitea), each candidate's list is read separately, bounded by a small budget shared across the whole poll (see [blocker resolution](#blocker-resolution) below). A candidate whose read hasn't happened yet this poll, or whose read failed, is held rather than dispatched on an unread list. |
+| The [preflight check](#poll-tick) passes. | Log: `dispatch preflight failed`. The dashboard reads **Degraded**. |
+| The tracker returns the candidates. | Log: `failed to fetch candidate issues` |
+| Running sessions plus [kept slots](#slots-kept-for-retries) are fewer than `agent.max_concurrent_agents`. Kept slots still count as free in `available_slots`. | `agent_slots_full` |
+| With `worker.ssh_hosts`, the hosts together have room beyond the kept slots. | `ssh_hosts_full` |
+| No [instance spend ceiling](/reference/workflow-config/#while-a-ceiling-is-reached) is reached. | `daily_spend_ceiling`, `weekly_spend_ceiling`, or `monthly_spend_ceiling` |
 
-Issues are sorted for dispatch: priority ascending (issues with no priority sort last), `created_at` oldest first, `identifier` lexicographic tiebreaker.
+### Tests of one issue
+
+Sortie applies these in order, to one issue after another in [dispatch order](#dispatch-order).
+
+| Test | Where a failure shows |
+|---|---|
+| After some [handoff holds](#after-a-handoff-hold), a direct read shows an active state. | Log, when the read fails: `tracker read after a handoff hold failed, not dispatching` |
+| Running sessions plus kept slots in the issue's state are fewer than its `agent.max_concurrent_agents_by_state` entry, if it has one. | `agent_slots_full` |
+| `id`, `identifier`, `title`, and `state` are not empty. | Not shown |
+| `state` is in `tracker.active_states`, in any letter case. | Not shown |
+| `state` is not in `tracker.terminal_states`, in any letter case. | Not shown |
+| The issue is not running. | `running` list |
+| The issue is not claimed. A queued fix or label command does not claim the issue by itself. | `retrying` list |
+| The issue is not [parked](#how-a-park-ends). | `parked` list |
+| The issue is below `agent.max_sessions`, `agent.max_tokens`, and `agent.max_cost_usd`, where set. | `budget_exhausted` list |
+| The issue is not under a [handoff hold](/reference/reactions/#handoff-hold). | `handoff_holds` list |
+| The issue's blocker list is [read](#blocker-resolution) and complete. | `blockers_not_read`, `blockers_unresolved`, or `blockers_incomplete` |
+| Every entry in `blocked_by` has a state from `tracker.terminal_states`, in any letter case. An entry without a state counts as open. | `blocked_by` |
+| The tick has not run out of [blocker reads](#blocker-resolution) for an earlier issue. | `earlier_issue_unread` |
+| After a stage hop, [the new label is confirmed](#stage-label-after-a-hop). | `stage_hop_unconfirmed` |
+| No [provider usage limit](/guides/configure-retry-behavior/#wait-for-a-provider-usage-limit) holds the agent kind or configured model that the dispatch rules select. | `usage_limit` |
+| The selected agent kind and prompt template are available. | Log: `agent kind unavailable` or `template id unavailable` |
+| The agent settings pass their checks. | Log: `agent settings refused` |
+| After a person releases a park, [the comments are readable](#how-a-park-ends). | `park_comments_unread` |
+
+To find a failure marked "Not shown", see [the issue is not a candidate](/guides/troubleshoot-common-failures/#the-issue-is-not-a-candidate).
+
+### How a park ends
+
+A [parked](/reference/http-api/#parked-entries) issue waits until one of these happens:
+
+- A person removes the parking label, after Sortie has seen it on the issue (`label_applied` in the `parked` list). If it is removed earlier, Sortie can add it again, and the next removal counts.
+- A person moves the issue to another state.
+- A run of the issue ends with [observed work](#handoff-evidence).
+- A handoff hold of the issue ends and Sortie writes the handoff.
+
+A person's action takes effect on the next poll tick that passes the [preflight check](#poll-tick), reads the tracker, and finds the change. When a listing shows a new state, Sortie reads the issue directly and decides by that answer. If the read fails, the park stays and the log shows `parked issue state confirmation failed, retaining park`.
+
+Before the first run after a person's release, Sortie reads the issue's comments and its own record of the comments it posted. While either read fails, the issue waits with the reason `park_comments_unread`.
+
+### After a handoff hold
+
+A tracker listing can lag behind the end of a [handoff hold](/reference/reactions/#how-a-handoff-hold-ends). Sortie therefore reads the issue directly before it starts it again, when the hold ended in the handoff state, on a terminal or missing issue, or by a person's move out of the active states. A move to another active state needs no such read.
+
+### Stage label after a hop
+
+After a [stage hop](#stage-hop), the issue starts once the candidate list shows the label that the hop added. When the list lacks the label, Sortie reads the issue directly, once per tick:
+
+| The read shows | Result |
+|---|---|
+| The label, on an active issue | The issue can start. |
+| An active issue without the label | The issue can start, routed by the labels just read. Log: `stage hop target label absent, hold released` |
+| A terminal state, or one that is not active | The issue does not start, and its hop count is reset. |
+| No state | The issue waits for the next tick. Log: `stage hop target read showed no state, holding issue` |
+| Nothing, because the read failed | The issue waits for the next tick. |
+
+Once confirmed, the label is not checked again for that hop, also after a restart.
+
+### Dispatch order
+
+Waiting issues are considered in this order:
+
+1. the first [`dispatch.candidate_order`](/reference/workflow-config/#candidate-order) entry the issue meets, when the workflow sets the list
+2. the tracker's [priority order](/reference/workflow-config/#priority-conditions), issues without a priority last
+3. `created_at`, oldest first, an empty value last
+4. `identifier`, lexicographically
+
+The order stops no running session and does not place retries, which [keep a slot](#slots-kept-for-retries) or wait for one ahead of every waiting issue.
 
 ### Blocker resolution
 
-Jira and Linear return each issue's blockers together with the candidate list, so nothing extra is read. GitHub and Gitea do not: a candidate from either tracker is held until a separate per-issue read resolves its blocker list, and that read is bounded to four per poll, shared across every candidate that needs one. GitHub's candidate payload can prove an issue has zero dependencies without spending a read; Gitea's cannot, so every Gitea candidate needing resolution costs one.
+Jira and Linear return each issue's blockers together with the candidate list, so nothing extra is read. GitHub and Gitea do not: a candidate from either tracker is held until a separate per-issue read resolves its blocker list, and a poll tick makes at most 4 such reads, in [dispatch order](#dispatch-order). GitHub's candidate payload can prove an issue has zero dependencies without spending a read; Gitea's cannot, so every Gitea candidate needing resolution costs one.
+
+Reads proceed in rounds, so that a long list is read through without a lower issue overtaking a higher one. A round can span several ticks. It ends with a tick that evaluated at least one issue and left none unread for lack of reads.
+
+- An issue whose read finds it not ready (an open blocker, an incomplete list, or a failed read) is not read again until the round ends. Until then it is held with `blockers_not_read`, and it does not stop the issues behind it.
+- A ready issue that a later check of its own holds, such as a usage limit on its agent or an unconfirmed stage hop, is not read again until the round ends either, so it doesn't use up every read. A spend ceiling hold does not do this.
+- When the tick has no read left for an issue, that issue is held with `blockers_not_read`, and every later issue that is otherwise ready, one that needs no read included, is held with `earlier_issue_unread`.
+- After a failure that the next read would repeat, such as a `401`, `403`, or `429`, the tick reads no more. The issues that need a read are held with `blockers_unresolved`, and later issues that need none can start.
 
 GitLab declares that it has no blocking relation to read at all, so its issues carry an authoritative empty list from the candidate fetch and are never held for this reason. See the [GitHub](/reference/adapter-github/#blocker-extraction) and [Gitea](/reference/adapter-gitea/#blocker-extraction) adapter references for the read cost and how a failed read is handled.
 
@@ -355,15 +548,16 @@ A held candidate is not silent: it increments the `sortie_candidate_holds_total`
 |---|---|
 | `blocked_by` | At least one blocker has a non-terminal or unknown state. |
 | `blockers_unresolved` | The blocker read for this candidate was attempted and failed, or this poll already gave up on further reads after an earlier failure. Retried on a later poll. |
-| `blockers_not_read` | This poll's read budget was already spent on other candidates before reaching this one. Retried on a later poll. |
+| `blockers_not_read` | The tick had no read left for this candidate, or the current round already passes it over. Retried on a later poll. |
 | `blockers_incomplete` | The candidate's producer marked the list unresolved and nothing was available to complete it. |
+| `earlier_issue_unread` | An issue ahead of this one in the dispatch order has not had its blockers read. Retried on a later poll. This candidate logs no per-issue record. |
 | `daily_spend_ceiling` | The instance's spend in the UTC day has reached `agent.max_daily_cost_usd`. Logged once when the hold begins, not per candidate. |
 | `weekly_spend_ceiling` | The instance's spend in the UTC week, which starts on Monday at 00:00 UTC, has reached `agent.max_weekly_cost_usd`. Logged once when the hold begins, not per candidate. |
 | `monthly_spend_ceiling` | The instance's spend in the UTC month has reached `agent.max_monthly_cost_usd`. Logged once when the hold begins, not per candidate. |
 
-`sortie --dry-run` reports the blocker reasons (`blocked_by`, `blockers_unresolved`, `blockers_not_read`, and `blockers_incomplete`) per candidate as `skip_reason` (see the [CLI reference](/reference/cli/#--dry-run)) and does not evaluate the spend ceiling, and the [Prometheus metrics reference](/reference/prometheus-metrics/#counters) documents the counter in full.
+`sortie --dry-run` reports the blocker reasons (`blocked_by`, `blockers_unresolved`, `blockers_not_read`, `blockers_incomplete`, and `earlier_issue_unread`) per candidate as `skip_reason` (see the [CLI reference](/reference/cli/#--dry-run)) and does not evaluate the spend ceiling, and the [Prometheus metrics reference](/reference/prometheus-metrics/#counters) documents the counter in full.
 
-The dashboard's **Not dispatched** block and the `held` list of [`GET /api/v1/state`](/reference/http-api/#hold-object) show each held candidate with its reason and what releases it. They also cover holds the counter does not count: a full agent slot limit, no free SSH host, an unconfirmed stage hop, a provider usage limit, and unread comments after a park release.
+The dashboard's **Not dispatched** block and the `held` list of [`GET /api/v1/state`](/reference/http-api/#hold-object) show each held candidate with its reason and what releases it. They also cover holds the counter does not count: a full agent slot limit, no free SSH host, a provider usage limit, and unread comments after a park release. An issue between stages shows its hold, such as an unconfirmed stage hop, in the `between_stages` list instead.
 
 ---
 
@@ -371,11 +565,11 @@ The dashboard's **Not dispatched** block and the `held` list of [`GET /api/v1/st
 
 Sortie uses two retry delay strategies depending on the exit type.
 
-**Continuation retry** (normal worker exit, issue still active):
+**Continuation retry** (normal worker exit on an active issue, when `tracker.handoff_state` is not set or the handoff write fails):
 
 $$delay = 1000 \text{ ms}$$
 
-**Error retry** (worker failure, stall timeout):
+**Error retry** (worker failure, stall timeout, handoff withheld by the [evidence policy](#handoff-evidence)):
 
 $$delay = \min(10000 \times 2^{(attempt - 1)},\ \text{max\_retry\_backoff\_ms})$$
 
@@ -392,38 +586,57 @@ Default `max_retry_backoff_ms`: 300 000 (5 minutes). Configurable via [`agent.ma
 
 A run that a provider usage limit refused with a reset time still ahead waits for that reset when it is later than the delay above, past the cap and for at most 7 days.
 
-When a retry fires but no concurrency slot is available, the entry keeps its attempt number and is rechecked one `polling.interval_ms` later with error `no available orchestrator slots`; it takes no backoff step. A failed tracker read for the issue reschedules at the next attempt number, one backoff step longer.
+When a retry fires but no concurrency slot is available, the entry keeps its attempt number and is rechecked one `polling.interval_ms` later; it takes no backoff step. Its error becomes `no available orchestrator slots`, unless a spend ceiling or usage limit had [put it back](#retryqueued--running) before. A failed tracker read for the issue reschedules at the next attempt number, one backoff step longer.
 
 ---
 
 ## Reconciliation
 
-Reconciliation runs at the start of every poll tick, before dispatch, as one fixed sequence.
+Each poll tick reconciles before it starts new work, also when the [preflight check](#poll-tick) fails. The parts run in the order below.
 
-**Part A: Overdue retry re-arm.** A retry timer event can be dropped if too many arrive at once. An entry whose `due_at` lags the current tick by more than 60 seconds is re-armed with a zero delay, so an undeliverable entry cannot hold the retry slot for the life of the process.
+### Overdue retries
 
-**Part B: Stall detection.** For each running issue, compute elapsed time since the session's latest agent event (or `started_at` if no event has arrived). An event the worker has sent that Sortie has not yet applied counts as the latest, so a session that keeps emitting events is not stopped as stalled while the poll tick is blocked, for example on a long workspace hook. If elapsed exceeds [`agent.stall_timeout_ms`](/reference/workflow-config/), the worker is killed and an exponential backoff retry is scheduled. Disabled when `stall_timeout_ms` is zero or negative.
+A queued retry that is more than 60 seconds past its `due_at` is made due at once.
 
-**Part C: Tracker state refresh.** Fetch current tracker states and labels for all running issue IDs, for every issue carrying a pending reaction, for every issue under a [handoff hold](/reference/reactions/#handoff-hold), and for every issue holding a [stage hop](#stage-hop) record, running or not.
+### Stall detection
+
+Sortie cancels a run whose agent has sent no event for longer than [`agent.stall_timeout_ms`](/reference/workflow-config/#agentstall_timeout_ms), and schedules a retry after the [backoff delay](#backoff-formula). A retry that is already queued stays instead.
+
+The time counts from the latest event, or from `started_at` before the first one. An event that Sortie has received but not yet processed counts too, so a long workspace hook that delays the tick does not make a busy session look stalled. Zero or a negative value turns the check off.
+
+### Tracker state refresh
+
+Sortie reads the states and labels of running issues, and of issues with a pending reaction, a [handoff hold](/reference/reactions/#handoff-hold), or a [stage hop](#stage-hop) record. For a running issue, the state decides:
 
 | Tracker reports | Action |
 |---|---|
-| Terminal state | Cancel worker. Mark workspace for cleanup after worker exits. |
-| Still active | Record the state and labels this tick read as the run's current ones, unless a newer read is already recorded. After the run's own in-progress transition, a read that still shows the state from before it updates the labels only, until a read has shown the new state. Worker continues. |
-| Neither active nor terminal | Cancel worker. No workspace cleanup here; the periodic sweep may remove that workspace later on age. |
-| No state, first reading (GitHub, Gitea, GitLab: an open issue with no state label) | Keep the worker running and log `deferred stop for issue without a state label`. A person's label edit can pass through zero state labels for a moment. |
-| No state, second consecutive reading | Treated as neither active nor terminal: cancel worker, no workspace cleanup. |
-| Fetch fails | Keep all workers running. Retry on next tick. |
+| A state in `tracker.terminal_states`, which a closed issue can be in | Cancel the worker. Remove the workspace after the worker exits. |
+| Active state | The worker continues. The state and labels become the run's current ones. |
+| `tracker.handoff_state`, during a pull request fix or label command | The worker continues. |
+| Any other state, neither active nor terminal | Cancel the worker and keep the workspace. The [sweep](#workspace-sweep) can remove it later. |
+| No state, first reading | The worker continues. Log: `deferred stop for issue without a state label` |
+| No state, second reading in a row | Cancel the worker and keep the workspace. |
+| Nothing, because the read failed | All workers continue until the next tick. |
 
-An issue with no worker whose pending reaction holds a [standing escalation](/reference/reactions/#standing-escalations) is also acted on when the tracker reports it outside `tracker.handoff_state` in a non-terminal state while Sortie does not run, retry, claim, or park it. A direct read of the issue confirms the state, and then every standing escalation of the issue ends and its entries and attempt counters drop. A reading with no state ends them at the second consecutive reading. The same read runs just before the dispatch of a poll candidate that holds a standing escalation. A terminal state releases the issue's escalation records with its pending reactions.
+On GitHub, Gitea, and GitLab, an open issue without a state label reads as having no state. A person who swaps labels can cause that for a moment, which is why one reading is not enough.
 
-A held issue with no worker is read directly when the listing does not show it in the state it was held in. A terminal or missing issue ends the hold with no write, and [a person's move](/reference/reactions/#a-person-moves-the-issue) ends it as that section describes.
+The refresh also acts on issues that have no worker:
 
-A terminal state, or one that is neither active nor terminal, also resets the hop count of an issue holding a stage hop record. A reading with no state resets it only at the second consecutive such reading. A queued retry whose per-issue read shows no state is likewise rescheduled at the first reading and released at the second.
+- **Terminal issue.** Its claim, queued retry, pending reactions, and stored escalations are dropped.
+- **Standing escalation.** It ends when a person [takes the issue back](/reference/reactions/#returning-an-escalated-issue-to-work), which a direct read has to confirm. Sortie makes the same check right before it starts such an issue.
+- **Handoff hold.** When the listing does not show the state the issue was held in, Sortie reads the issue directly. A terminal or missing issue ends the hold without a write. For other moves, see [a person moves the issue](/reference/reactions/#a-person-moves-the-issue).
+- **Stage hop record.** A terminal or inactive state resets the hop count, as does a second reading in a row without a state.
 
-**Part D: Reaction passes.** The eight reaction kinds each get one pass, in this order: CI failure, review comments, bot review, merge conflicts, auto-merge, review label command, fix label command, merge completion. The order is load-bearing in two places: merge-conflict detection runs before auto-merge so a fresh conflict is acted on before auto-merge re-confirms its deferral, and merge completion runs last so a merge performed earlier in the same tick is observed on the same pass. See the [reactions reference](/reference/reactions/) for what each pass does.
+### Reaction passes
 
-**Periodic workspace sweep.** Separately from the per-tick reconciliation above, a sweep runs once every 60 poll ticks and applies two grounds in one pass. The terminal check runs first: it asks the tracker for the state of every workspace key on disk that does not belong to in-flight work, and removes those reported terminal. Whatever it leaves is then evaluated against [`workspace.retention_days`](/reference/workflow-config/#workspace), an opt-in age bound that is off by default and needs no answer from the tracker, so it still removes on a pass where the tracker read failed.
+Each reaction kind gets one pass, in this order: CI failure, review comments, bot review, merge conflicts, auto-merge, review label command, fix label command, merge completion. Under [`--once`](/reference/cli/#--once), no pass runs. See the [reactions reference](/reference/reactions/) for what each pass does.
+
+### Workspace sweep
+
+Once every 60 poll ticks, Sortie removes workspaces that are no longer needed. It skips [protected workspaces](/reference/workflow-config/#protected-workspaces), such as that of a running issue.
+
+1. It asks the tracker for the state of each workspace's issue, and removes the workspaces of terminal issues.
+2. It removes what is older than [`workspace.retention_days`](/reference/workflow-config/#age-based-retention), if that is set. This step needs no tracker and runs even when the read in step 1 failed.
 
 ---
 

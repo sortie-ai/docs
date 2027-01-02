@@ -265,7 +265,7 @@ Nothing checks it in advance. There is no startup preflight and no validator che
 
 ### Restart to apply
 
-This block is read once at startup. A change to `provider`, `target_state`, `poll_interval_ms`, or either tracker prerequisite takes effect only after you restart Sortie; a dynamic reload does not pick it up.
+This block is read once at startup. A change to any of its fields takes effect only after you restart Sortie; a dynamic reload does not pick it up. A change to `tracker.handoff_state` or `tracker.terminal_states` does apply on reload, but Sortie checks `target_state` against them only at startup, so run `sortie validate` after you edit them.
 
 ### Confirm it worked
 

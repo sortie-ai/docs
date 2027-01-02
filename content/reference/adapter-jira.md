@@ -282,6 +282,7 @@ The adapter normalizes Jira API responses to the [issue object](/reference/workf
 | `.issue.title` | `fields.summary` | String, as-is. |
 | `.issue.description` | `fields.description` | v3: ADF JSON flattened to text. v2: raw string in wiki markup, preserved verbatim. |
 | `.issue.priority` | `fields.priority.id` | Parsed as integer. `nil` when absent, empty, or non-numeric. |
+| `.issue.priority_name` | `fields.priority.name` | String, as-is (for example `High`). Empty string when the issue has no priority. |
 | `.issue.state` | `fields.status.name` | String with original casing preserved. |
 | `.issue.branch_name` | _(not available)_ | Empty string. Not exposed via the REST API. |
 | `.issue.url` | _(constructed)_ | `{endpoint}/browse/{key}`. A user name and password written into `endpoint` are left out of the link. |
@@ -387,10 +388,12 @@ The adapter constructs JQL queries for each operation. String values are sanitiz
 ### Candidate query
 
 ```
-project = "<project>" AND status IN ("<state1>", "<state2>") AND (<query_filter>) ORDER BY priority ASC, created ASC
+project = "<project>" AND status IN ("<state1>", "<state2>") AND (<query_filter>) ORDER BY priority DESC, created ASC
 ```
 
 The `AND (<query_filter>)` clause is omitted when `query_filter` is empty.
+
+Sortie takes the [priority order](/reference/workflow-config/#priority-conditions) from this listing, most urgent first, across all its pages. An ID says nothing about a priority's place once a site adds or reorders priorities, so Sortie doesn't compare IDs to order issues. Issues without a priority start last. The adapter reads no list of the site's priority names, so a priority name that Jira doesn't have matches nothing and draws no warning.
 
 ### State fetch query
 

@@ -45,7 +45,7 @@ The workspace directory or `.sortie` turning out to be a symlink, the wrong type
 
 The write that generates `.sortie/mcp.json` runs before the agent session starts, so a workspace whose directory or `.sortie` fails that check at that point fails the run before any agent code executes. The other writes, reads, and removals happen over the course of the run and are not fatal the same way: a rejected operation there is logged and skipped, and the run continues.
 
-These invariants are cheap to enforce, produce zero false positives, and work identically across Linux, macOS, and Windows. They represent the baseline that every Sortie deployment gets regardless of the operator's trust posture or infrastructure choices. The [workflow file reference](/reference/workflow-config/) documents `workspace.root`, hook fields, and timeout defaults; the [workspace management and safety specification](https://github.com/sortie-ai/sortie/blob/main/docs/architecture/09-workspace-management-and-safety.md) contains the full detail.
+These invariants are cheap to enforce, produce zero false positives, and work identically across Linux, macOS, and Windows. They represent the baseline that every Sortie deployment gets regardless of the operator's trust posture or infrastructure choices. The [workflow file reference](/reference/workflow-config/) documents `workspace.root`, hook fields, and timeout defaults; the [security model](/concepts/security/#workspace-isolation-the-hard-invariants) describes what each check rejects and what the checks do not protect against.
 
 ## What Sortie does not isolate
 

@@ -122,7 +122,11 @@ query_filter: "assignee:octocat"
 query_filter: "label:agent-ready assignee:octocat"
 ```
 
-GitHub limits the search endpoint far more tightly than the issues endpoint.
+GitHub limits the search endpoint far more tightly than the issues endpoint. Search also serves at most 1,000 results, so keep the filter narrow enough to stay under that.
+
+## Priority
+
+If your issues have a value in GitHub's `Priority` field, Sortie starts them in the order of that field's options, ahead of issues without a value. This includes an issue marked `Low`. To change the order, or to use priority labels, see [choose which issues start first](/guides/choose-which-issues-start-first/).
 
 ## Configure handoff state
 

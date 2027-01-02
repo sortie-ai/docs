@@ -26,6 +26,7 @@ Step-by-step instructions for configuring, operating, and extending Sortie.
   {{< card link="run-multiple-workflows" title="Multiple Workflows" subtitle="Separate processes for different projects." >}}
   {{< card link="orchestrate-across-repositories" title="Multi-Repo Orchestration" subtitle="One Sortie instance per repository." >}}
   {{< card link="configure-dispatch-rules" title="Dispatch Rules" subtitle="Route issues to agents and templates by label, type, or priority." >}}
+  {{< card link="choose-which-issues-start-first" title="Choose Which Issues Start First" subtitle="When work piles up, start urgent and nearly finished issues before the rest." >}}
   {{< card link="check-issue-readiness" title="Check Issue Readiness" subtitle="Stop vague issues before an agent spends a full session on them." >}}
   {{< card link="run-kiro-cli-in-acp-mode" title="Kiro CLI ACP Mode" subtitle="Connect Kiro CLI to Sortie over ACP." >}}
   {{< card link="run-copilot-cli-in-acp-mode" title="Copilot CLI ACP Mode" subtitle="Run Copilot CLI under Sortie over ACP." >}}
@@ -40,6 +41,8 @@ Step-by-step instructions for configuring, operating, and extending Sortie.
   {{< card link="manage-users" title="Manage Users" subtitle="Add people, choose their roles, send invite links, and reset passwords." >}}
   {{< card link="recover-access" title="Recover Access" subtitle="Get back in after a lost link, a forgotten password, or a disabled administrator." >}}
   {{< card link="create-api-tokens" title="API Tokens" subtitle="Give a script, a CI job, or Prometheus its own token, and replace or revoke it later." >}}
+  {{< card link="declare-service-accounts" title="API Tokens as Code" subtitle="Create CI tokens at deployment from a Kubernetes Secret, file, or variable, then rotate and revoke them." >}}
+  {{< card link="create-personal-api-tokens" title="Personal API Tokens" subtitle="Let your own scripts act as you, without sharing your password." >}}
   {{< card link="open-sortie-to-other-machines" title="Access from Other Machines" subtitle="Use an SSH tunnel, put a proxy in front of Sortie, or let Sortie serve HTTPS." >}}
 {{< /cards >}}
 

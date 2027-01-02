@@ -72,7 +72,7 @@ The adapter carries no default labels. Both lists are written in the workflow, a
 
 An opened issue is dispatched only when it carries a label from `active_states`, so labeling an issue is how you hand it to Sortie. An empty `active_states` dispatches nothing, and validation rejects a workflow with both lists empty. `terminal_states` must name at least one state, because a closed issue that carries no terminal label reads as the first entry; an empty list fails the workflow load.
 
-At the first poll, and again after a reload changes `active_states`, the adapter reads the project's labels, inherited group labels included, and logs a warning, `configured active label missing from tracker labels`, for each active label the project does not hold. `in_progress_state` is not checked, because a transition attaches that label itself.
+At the first poll, and again after a reload changes `active_states`, the adapter reads the project's labels, inherited group labels included, and logs a warning, `configured active label missing from tracker labels`, for each active label the project does not hold. `in_progress_state` is not checked, because a transition attaches that label itself. The same read checks the labels [`dispatch.candidate_order`](/reference/workflow-config/#candidate-order) names, patterns excepted, and logs `candidate order label missing from tracker labels` for each one missing.
 
 ---
 
@@ -267,6 +267,7 @@ The adapter normalizes GitLab issue responses to the [issue object](/reference/w
 | `.issue.title` | `title` | String, as-is. |
 | `.issue.description` | `description` | Markdown pass-through. Empty string when null. |
 | `.issue.priority` | _(not available)_ | Always `nil`. GitLab issues carry no priority field. |
+| `.issue.priority_name` | _(not available)_ | Always empty. Order by priority labels with [`dispatch.candidate_order`](/reference/workflow-config/#candidate-order). |
 | `.issue.state` | `labels` + native `state` | Derived via the [state model](#state-model). Native `state` is `opened` or `closed`. |
 | `.issue.branch_name` | _(not available)_ | Always empty. GitLab issues carry no branch reference field. |
 | `.issue.url` | `web_url` | Stored opaque and never parsed. Points at the work-item path at the researched version; both that form and the issue path resolve. |
@@ -304,7 +305,7 @@ The [comment feed](/reference/workflow-config/#comment_feed) hands the agent the
 
 **Bot accounts.** An account GitLab marks as a bot never counts as a member, whatever its role. This covers the generated users behind project and group access tokens. To deliver a bot's comments, list its username in `include_authors`. The bot marker is read from the user account, once per account for the life of the process.
 
-**When membership cannot be read.** A `401` or `403` from the user or membership route stops further lookups for the rest of that run and logs an error that names the tracker kind; the error is logged once per process. Comments that need a lookup are not delivered during that run. The next run asks again, so a fixed token takes effect without a restart. Until then, listing the author in `include_authors` or setting `authors: all` delivers without the lookup. Any other failure, such as a network error or a `5xx`, withholds the affected comments from that turn, logs `issue comments withheld after author lookup failed`, and tries again on the next turn.
+**When membership cannot be read.** A `401` or `403` from the user or membership route stops further lookups for the rest of that run and logs an error that names the tracker kind; the error is logged once per process. Comments that need a lookup are not delivered during that run. The next run asks again, so access added to the same token takes effect without a restart. A new token value needs a restart, because Sortie reads `api_key` at startup. Until then, listing the author in `include_authors` or setting `authors: all` delivers without the lookup. Any other failure, such as a network error or a `5xx`, withholds the affected comments from that turn, logs `issue comments withheld after author lookup failed`, and tries again on the next turn.
 
 **Changed-comment read.** After the first read of a run, the adapter asks the notes route for notes ordered by `updated_at`, newest first, with `per_page=100` and `activity_filter=only_comments`. It stops after the first page whose oldest note was updated before the previous read point, and returns the notes updated at or after that point. A note edited since the previous read is returned again, and system notes are dropped. The adapter sends no conditional request, because GitLab counts a `304 Not Modified` answer against the rate limit.
 

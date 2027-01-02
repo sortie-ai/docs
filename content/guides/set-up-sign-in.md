@@ -160,6 +160,12 @@ Read the file, then open the address in `setup_page` followed by `#` and the tok
 
 ## Set up without a browser
 
+If only programs need access for now, you need no administrator. [Declare a service account](/guides/declare-service-accounts/) in the workflow with the role `viewer` for a program that reads, or `operator` for one that also triggers work. On a new installation without `server.trust_network`, its token works while sign-in is off, and a caller without a token gets `401` from the dashboard data and the API. `/metrics` is still served without a token under an [accepted host name](/reference/authentication/#callers-without-a-credential). The installation keeps waiting for its first administrator, so a person can use a setup link later, and the program's token keeps working.
+
+Declare an `admin` account when a program has to manage users or service accounts, or when sign-in has to be on from the first start. With sign-in on, `/metrics` needs a credential too unless `server.metrics_anonymous` is `true`. No setup link follows. To let a person sign in later, run `sortie admin user create --role admin NAME` and send them the link from `sortie admin user invite NAME`.
+
+The steps below create a person's account as the first administrator.
+
 To automate an installation, choose the setup token yourself and set it as `SORTIE_SETUP_TOKEN` in the environment of the Sortie process. It needs 32 to 256 characters from `A-Z`, `a-z`, `0-9`, and `-._+/=`. While no administrator exists, a value that breaks this rule stops the start with an error.
 
 ```bash

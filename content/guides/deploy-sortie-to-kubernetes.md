@@ -372,7 +372,7 @@ To set up a cluster without a browser, see [set up without a browser](/guides/se
 
 ### Call the API
 
-A script needs an API token. To read the state, a service account with the role `viewer` is enough. See [how to create a token](/guides/create-api-tokens/#create-a-token) for the other roles. In the pod, create the account and save its token to the file `sortie-token`:
+A script needs an API token. To have the deployment create it, with no command against the running pod, [declare the account in the workflow](/guides/declare-service-accounts/#deploy-it-to-kubernetes). To create one by hand, which is enough to try the API, use a service account with the role `viewer`. See [how to create a token](/guides/create-api-tokens/#create-a-token) for the other roles. In the pod, create the account and save its token to the file `sortie-token`:
 
 ```sh
 kubectl exec deploy/sortie -- sortie admin service-account create --role viewer status-check \
@@ -400,7 +400,7 @@ kubectl apply -f configmap.yaml
 
 The kubelet updates the mounted file, which can take a minute or more. Sortie reads the file again before each poll, so most changes apply without a restart. The log has no `workflow reloaded` line for such an update. If the new file is invalid, Sortie logs `dispatch preflight failed` and starts no new runs until you fix it.
 
-Some settings are read only at start, such as the `server` section, `db_path`, and the tracker connection ([which fields apply when](/reference/workflow-config/#dynamic-reload-1)). After you change one of them, or the Secret, restart Sortie:
+Some settings are read only at start, such as the `server` section, `db_path`, and the tracker connection ([which fields apply when](/reference/workflow-config/#dynamic-reload-1)). The [`access` block](/guides/declare-service-accounts/) is one of them. After you change one of them, or a Secret, restart Sortie:
 
 ```sh
 kubectl rollout restart deployment sortie
@@ -497,7 +497,7 @@ Sortie handles `SIGTERM` for graceful shutdown, and its [shutdown sequence](/ref
 
 **Pod stays in `Pending` state:** The PVC cannot be bound. Check that your cluster has a default storage class or that the PVC names one. `kubectl describe pvc sortie-data` shows the reason.
 
-**Pod is in `CrashLoopBackOff`:** Read the log of the last try with `kubectl logs deploy/sortie --previous`. Common causes are a missing variable in the Secret, an invalid workflow file (test it with `sortie validate WORKFLOW.md`), and a directory that Sortie cannot write to. A wrong image name shows as `ImagePullBackOff` instead.
+**Pod is in `CrashLoopBackOff`:** Read the log of the last try with `kubectl logs deploy/sortie --previous`. Common causes are a missing variable in the Secret, a [declared token](/guides/troubleshoot-common-failures/#sortie-wont-start-after-a-change-to-declared-accounts) that Sortie cannot use, an invalid workflow file (test it with `sortie validate WORKFLOW.md`), and a directory that Sortie cannot write to. A wrong image name shows as `ImagePullBackOff` instead.
 
 **The log says `This project is already running` and the restarts do not end:** Another pod has the same database open. The `holder_host` field of that log line names it. A second Deployment on the same PVC is one cause. `kubectl describe pvc sortie-data` lists the pods that use the volume under `Used By`. Remove the other one, and Sortie starts at its next restart. If the message begins `Another project is using this database`, give each project its own volume.
 

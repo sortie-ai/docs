@@ -79,17 +79,17 @@ Sortie provides [workspace isolation](/concepts/isolation/) and path validation 
 
 ## The spec is the product
 
-Sortie is developed spec-first. The architecture document defines every entity, state machine, algorithm, and validation rule. Any code that drifts from the spec is a bug, not a creative interpretation.
+Sortie is developed spec-first. The specification defines every entity, state machine, algorithm, and validation rule. Any code that drifts from the spec is a bug, not a creative interpretation.
 
 This is unusual for open-source projects but essential for an orchestrator. State machine correctness in Sortie is a safety concern, not an aesthetic preference. A bug in the retry logic could mean an agent retrying the same destructive operation indefinitely. A flaw in reconciliation could mean agents running against issues that humans already resolved.
 
 When you manage autonomous agents touching production codebases, you need the kind of rigor that comes from writing the spec first and coding against it, rather than evolving behavior through ad-hoc commits.
 
-Every non-trivial design change goes through a formal Architecture Decision Record. The ADR documents context, decision, alternatives considered, and consequences.
+Every non-trivial design change is written down with its context, the decision, the alternatives considered, and the consequences.
 
-The foundational ones settled Go as the runtime, SQLite for persistence, adapter interfaces for extensibility, YAML front matter for workflow files, Go `text/template` for prompt rendering, `fsnotify` for file watching, orchestrator-initiated handoff transitions, and the observability model; later records cover each capability added since, from dispatch rules and auto-merge through operator notifications and workspace retention.
+The foundational decisions settled Go as the runtime, SQLite for persistence, adapter interfaces for extensibility, YAML front matter for workflow files, Go `text/template` for prompt rendering, `fsnotify` for file watching, orchestrator-initiated handoff transitions, and the observability model; later ones cover each capability added since, from dispatch rules and auto-merge through operator notifications and workspace retention.
 
-Each ADR names the rejected alternatives and explains why. This transparency is the project's institutional memory. When a future contributor asks why a past choice was made, the answer is written down with full reasoning, not buried in a Slack thread.
+Each decision names the rejected alternatives and explains why. This transparency is the project's institutional memory. When a future contributor asks why a past choice was made, the answer is written down with full reasoning, not buried in a Slack thread.
 
 The trade-off is speed. Spec-first development is slower for shipping features. You write the behavior down before you write the code, then you verify the code matches the behavior. For a CRUD app, that's overkill. For a system that dispatches autonomous agents with retry logic and concurrent state management, it's the cost of correctness.
 
@@ -139,4 +139,3 @@ These boundaries are load-bearing. Every feature request that conflicts with the
 - [Persistence](/concepts/persistence/) for what each instance's database holds
 - [Authentication reference](/reference/authentication/) for roles, tokens, and host names
 - [Run multiple workflows](/guides/run-multiple-workflows/) for operating several instances
-- [Architecture Decision Records](https://github.com/sortie-ai/sortie/tree/main/docs/decisions) for detailed rationale behind each major design choice

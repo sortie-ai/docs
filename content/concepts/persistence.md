@@ -29,7 +29,7 @@ If the orchestrator was mid-retry on five issues with varying backoff delays, a 
 
 **Warm start** is what Sortie does. On restart, Sortie opens its SQLite database and reconstructs state. Retry entries carry `due_at` timestamps: absolute points in time, not relative delays. Entries whose `due_at` has passed fire immediately (they were overdue anyway). Entries whose `due_at` is in the future get timers set for the correct remaining duration. The system recovers the exact backoff position for every pending retry, not an approximation.
 
-Session budget checks query the `run_history` table. Completed sessions are rows in a database, so `max_sessions` enforcement works the same way before and after a restart. An issue that used four of its five sessions still has one left, not five.
+Session budget checks query the `run_history` table. Completed sessions are rows in a database, so `max_sessions` still counts them after a restart. An issue with four of its five sessions on record has one left, not five. A session that a crash or a kill cut off [is not on record](#run-history).
 
 The cumulative token and agent runtime totals load from the database and keep growing, so the totals on the dashboard and in the state API do not start over. [Prometheus counters](/reference/prometheus-metrics/) are different. They live in the process and start from zero, as Prometheus expects of a counter.
 
@@ -39,126 +39,153 @@ What is lost is the run that was in progress, and its agent's conversation. Sort
 
 ## What Sortie persists and why
 
-The durable data falls into categories, each solving a specific problem that in-memory state cannot.
+Sortie stores what it would otherwise repeat or misreport after a restart: the work that is waiting, what each run did and spent, and the decisions it has already acted on. It also stores [who may use the installation](#accounts-and-access).
 
-**Retry entries.** Each entry stores the issue ID, human-readable identifier, attempt number, a `due_at` timestamp in epoch milliseconds, the last error message, the agent session ID a continuation resumes, the agent kind, template, and rule name resolved at the issue's first dispatch, and the issue's place in its [stage chain](/concepts/stage-chains/): the chain identifier, the previous stage, and that stage's outcome.
+### Pending retries
 
-Without the backoff timestamp, exponential backoff is a fiction: it only works within a single process lifetime. Kill the process, and every issue resets to attempt one. With persistence, a process restart at minute three of a five-minute backoff means the timer fires two minutes later.
+A retry entry holds the time the retry is due, so a restart does not begin the delay again. Restart Sortie three minutes into a five-minute backoff, and the retry still fires two minutes later. The entry also keeps the attempt number, the last error, and, for a continuation, the earlier agent session to resume. Sortie deletes it when the retry starts, so if that run is then interrupted, the issue begins again as a first attempt.
 
-Persisting the resolved agent, template, and stage data serves a different need: a retry or a reaction-driven continuation after a restart resumes with the routing the dispatch rules chose originally and renders the same stage data in its prompt, so the agent and prompt stay stable across the life of the claim.
+Routing is stored as well: the agent, prompt template, and dispatch rule chosen at the issue's first dispatch, and its place in its [stage chain](/concepts/stage-chains/), so a later edit of the rules does not by itself reroute the retry. Only if the workflow file no longer has that agent or template does Sortie route the issue again. The template's text and the settings come from the file in force when the retry fires.
 
-**Run history.** One row per completed worker session: issue ID, identifier and display identifier, attempt number, exit type and error message, start and completion timestamps, workflow file, agent adapter used, the dispatch rule and prompt template that routed the run, the model and reasoning level the run was configured with beside the model the runtime reported, workspace path, turns completed, the [self-review audit trail](/guides/configure-self-review/#run-history) when self-review ran, the run's place in its stage chain (the chain identifier, the previous stage and its outcome, and the stage the run's exit targeted with the result of that hop), token counts (input, output, total, cache read, and cache write), a flag recording whether those counts are a measurement at all, the estimated cost of the run and how far it can be trusted, and a flag recording whether the agent ended the run by reporting itself blocked.
+Fixes for a pull request are not stored as retries. At startup, Sortie watches the pull request again with the routing of the issue's latest successful run, within [the limits of that recovery](/guides/resume-sessions-across-restarts/#what-happens-to-handoff-stage-prs). A fix that was cut off can start again if its problem is still there.
 
-An agent that reports no usage produces an unmeasured run, which is a different thing from a run that spent nothing. A second count records the turns that reached the model without a figure covering them, because a run whose figures all arrived can still have spent more than they say. The two gaps are independent, and a total carrying either one is a floor rather than a figure.
+### Run history
 
-Run history is what `max_sessions` is enforced against. The runs on record for an issue are the sessions it has spent, apart from runs that a provider's usage limit stopped, and the count holds across restarts. It also tells you what happened when an agent fails at 2 AM, without digging through logs, and it is the raw material for cost attribution.
+Each agent run that ends gets [a record](/reference/http-api/#get-apiv1runs-run-history) of what ran, how it ended, and what it used. These records are what `max_sessions` counts. A failed CI check that Sortie acts on adds a record that counts too, although no agent ran, so [allow for it in the limit](/reference/reactions/#failing-checks-and-agentmax_sessions). A run that a provider's usage limit stopped is left out only when Sortie knows that it did no work.
 
-**Agent events.** What the agent did during each run: the session it started, the tools it ran and how long they took, the turns it finished or failed with the token totals at each turn's end, and the messages it sent. While a run is in flight its events live in memory. When it ends, Sortie writes them once, together with the run's run history record, and the [HTTP API](/reference/http-api/#get-apiv1runsdispatch_idevents-run-events) serves them.
+**How Sortie ends decides whether a running session is counted.** A clean stop waits for running agents to end and records the runs it interrupts as `cancelled`, and each uses up a session. After a crash or a kill, the run in progress has no record, so it counts against no session, token, or cost budget, and its spend is in no total. The same happens to a run that outlasts the [time limit of a stop](/reference/cli/#signals), or that you abandon with a second stop signal.
 
-Run history says how a run ended; the events say how it got there. Without them, the answer to "why did the third attempt fail?" lives only in whatever logs were kept.
+A record also says how far to trust it. It keeps the model and reasoning level you configured beside the model the agent reported, and it marks whether the token counts are a measurement and how complete the estimated cost is. A total that includes an unmeasured run, or a turn without a usage figure, is [a lower bound](/concepts/spend-measurement/#completeness-and-provenance).
 
-The cost is disk space. A run keeps at most 256 KiB of events. Sortie prunes the events of runs that completed more than 365 days ago as it writes later ones. It also keeps all events together within 2 GiB by removing the oldest runs first, whatever their age. That cap counts the events themselves. Indexes and SQLite's per-row overhead come on top, so a database at the cap measured 3.8 GB with events averaging 250 bytes. SQLite reuses the pages that pruning frees instead of returning them to the file system, so the file does not shrink on its own unless it is compacted with SQLite's `VACUUM`. A long-lived instance should expect its database file to approach 4 GB.
+### Agent events
 
-**Session metadata.** The latest session of each issue: session ID, token counts including cache writes, model, agent PID, timestamps, and estimated cost. The [agent tools](/reference/agent-extensions/) run in their own process and read it to add what the running session has spent to the issue's budget.
+Run history says how a run ended, and agent events say how it got there: the session it started, the tools it used and how long each took, the turns that finished or failed, and the messages the agent sent, each cut to 1,000 characters. A turn's end carries the token totals so far if usage was measured. Without events, a failure leaves you an error message and whatever logs you kept.
 
-**Aggregate metrics.** Cumulative input, output, cache-read, and cache-write tokens, agent runtime, and a count of ended sessions whose usage was never recorded. Without that count, a total that misses some sessions would look complete.
+Events stay in memory during the run. Sortie writes them when it ends, together with its run history record, so a crash loses the events of each run in progress.
 
-**Live stage passes.** The stage passes that hold no retry entry: a running stage session and a budget hold, each with its chain, its rule, and the rule whose hop reached it. They exist for one reader. `sortie stats` runs as a separate process, and its stage funnels count work that has not finished, which only the database can show it. A queued retry needs no copy, because its retry entry already carries the chain and the stage.
+They also decide how large the database gets. Sortie keeps all stored events within 2 GiB by removing those of the oldest runs first, and it removes events of runs that completed more than 365 days ago [as it writes newer ones](/reference/http-api/#get-apiv1runsdispatch_idevents-run-events). Run history is never pruned. The cap leaves out indexes and SQLite's own overhead, and a database at the cap measured 3.8 GB with events averaging 250 bytes, so plan for about 4 GB, and more as run history grows. The file does not shrink by itself, because SQLite reuses freed space until you compact it with `VACUUM`.
 
-These rows are the exception to the rule that state is kept to survive a restart. Sortie empties them at startup and restores nothing from them.
+### Decisions already acted on
 
-**Reaction escalations.** When a pull request reaction hands an issue to a person, Sortie stores the escalation: the issue and reaction kind, why it began, when, what it judged, how many tries it had used, and which pull request it watches. Ending an escalation clears the time and keeps the row, because what the escalation judged is what makes it apply its label and event once.
+Some records keep a restart from repeating work you have paid for or a message already sent.
 
-An escalation is a statement that Sortie has stopped and a person has to act. In memory alone, a restart would silently withdraw it: the reaction would rebuild with a full budget, dispatch another round of fixes against a pull request it had already given up on, and escalate again, posting the label and the comment a second time. Persisting it makes the restart invisible. The escalation stays until a fact Sortie observes ends it: the pull request resolves, the problem clears, or a person moves the issue out of the handoff state. The attempt counters of reactions that have not escalated stay in memory and start again after a restart, apart from the CI fixes of a held handoff.
+- **Escalations.** A [pull request reaction](/reference/reactions/) acts on events such as failing checks, for example by starting a fix run. When it hands an issue to a person instead, Sortie stores that with the tries it used. Otherwise a restart would start more fixes on a pull request it had given up on, then post the label and comment again. A restart can still end an escalation, for example when its reaction is no longer configured. See [standing escalations](/reference/reactions/#standing-escalations).
+- **Handoff holds.** A [handoff hold](/reference/reactions/#handoff-hold) keeps a finished issue in its active state until the checks on its pull request finish. Sortie stores when the wait began and the CI fixes used. Without that record, the issue looks like work to do. If you lose the database, each held issue that is still eligible costs at least one more run.
+- **Progress and notices.** Sortie stores why an issue is waiting for a person, how far it has moved through its stages, and which provider usage limits are in force. It also remembers events it has reacted to, budget holds it has announced, and attention items somebody has acknowledged.
+- **Comments.** Sortie records the tracker comments it posted and those it gave to each agent conversation. The [comment feed](/reference/workflow-config/#comment_feed) then leaves out Sortie's own comments and does not repeat an unchanged one in the same conversation. An edited comment is given again, and a new conversation also gets the earlier ones.
 
-**Handoff holds.** With the [handoff hold](/reference/reactions/#handoff-hold) on, work that is finished can wait a long time for its checks while the issue still looks active in the tracker. Sortie stores the wait, with its start and the fixes it used, because a process that forgot it would find an active issue and pay to do the work again. The same fact is why a lost database costs one more run for each held issue.
+A reaction that has not escalated gets its full limit of fixes again after a restart, because its count is not stored. The CI fixes of a held handoff are the exception.
 
-**Holds and progress.** Why an issue is waiting for a person, how far it has moved through its stages, and which provider usage limits are in force. Sortie also remembers which events it has reacted to, which budget holds it has announced, and which attention items somebody has acknowledged. Forgetting any of these would repeat work or repeat a message.
+If Sortie cannot read the pending retries, it does not start. If it cannot read other parts of this state, it logs the problem and [starts without them](/reference/state-machine/#recovery-at-startup).
 
-**Comments.** Which tracker comments Sortie posted itself and which ones an agent has already received, so an agent is not handed its own words or the same comment twice.
+### Totals and statistics
 
-**Statistics detail.** Usage and cost per turn and per model, how issues ended, and what reactions did. These feed [`sortie stats`](/reference/cli/#stats) and the dashboard's spend figures.
+The cumulative token and runtime totals are saved each time a session ends, with a count of the sessions whose usage was never recorded. That count shows when a total is incomplete. Usage and cost per turn and per model feed [`sortie stats`](/reference/cli/#stats) and the dashboard's spend figures. How issues ended and what reactions did appear with the runs and issues they belong to.
 
-**Accounts and access.** Who may use the installation. It has its own section below.
+A few records describe work in progress, for programs that run beside Sortie. The [agent tools](/reference/agent-extensions/#cost_budget) add the running session's spend to the issue's budget, and `sortie stats` counts stages that have not finished.
 
 ## Accounts and access
 
-The database also holds users and service accounts, their roles, sign-in sessions, API tokens, setup, invite, and reset links, and the [record of operator actions](#run-history-and-the-record-of-operator-actions). That changes what the file is worth.
+The database also holds users and service accounts with their roles, sign-in sessions, API tokens, setup, invite, and reset links, and the [record of operator actions](#run-history-and-the-record-of-operator-actions). So losing, leaking, or restoring it changes who can get in.
 
-**Losing it means a new setup.** The next start creates an empty database and treats it as a new installation. Somebody has to [create the first administrator](/guides/set-up-sign-in/) again, add the users, and issue the tokens. A container that keeps its database outside a volume is new at every start. If the lost database had been created by a release without sign-in, the new one has not, and that changes [what a caller without a credential reaches](/reference/authentication/#callers-without-a-credential). Run history goes too, so session and token budgets start over.
+### If you lose the database
 
-**A copy is sensitive, although no password is in it.** Sortie stores hashes of passwords, API tokens, sessions, and links. Somebody with a copy can try guesses against a password hash for as long as they like, so a weak password can fall. If somebody else got hold of a copy, [reset the password](/guides/manage-users/#reset-a-password) of each user. The old password keeps working until the reset link is used.
+The next start creates an empty database, as on a new installation. Somebody has to [create the first administrator](/guides/set-up-sign-in/), add the users, and issue the tokens again. An [`access` block](/reference/workflow-config/#access) in the workflow file brings back its service accounts with the same token values. Run history goes too, so session, token, and cost budgets start over.
 
-The other hashes call for less. Sortie generates API tokens, session IDs, and invite and reset links as long random values that cannot be guessed from a hash, and it does not accept a hash in place of the value. A setup token you chose with [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables) is the exception. If it is guessable and the installation still has no administrator, choose a new random value, or somebody can use the old one to become the administrator.
+A container that keeps its database outside a volume loses it each time it is replaced. If the lost one came from a release without sign-in, it may have served callers without a credential. A new one [refuses them](/reference/authentication/#callers-without-a-credential) unless `server.trust_network` is `true`.
 
-The copy also names your users and says who did what, and run history holds issue titles, error messages, and text the agents wrote. On Linux and macOS, only the account that runs Sortie can read a new database file. On Windows, the permissions of the folder decide. Give a copy the same protection. Whoever can write to the live file controls the accounts in it, which is part of [who can control Sortie](/concepts/security/#who-can-control-sortie).
+### If somebody gets a copy
 
-**Restoring an old copy restores old access.** Whatever you changed about access after the copy was taken is undone:
+**A copy is sensitive, although no password is in it.** Sortie stores hashes of passwords, API tokens, sessions, and links. Whoever has a copy can guess at a password hash without limit, so a weak password can fall. [Reset the password](/guides/manage-users/#reset-a-password) of each user. The old one works until the reset link is used, which also revokes the user's personal API tokens, so their scripts need new ones.
 
-- A disabled user can sign in again, and the tokens of a disabled service account work again.
-- A revoked API token is accepted again, unless it has expired.
-- A changed password reverts. The old one works and the new one is refused. A changed role reverts too.
-- A session that ended after the copy can work again for whoever still holds its cookie, within the [session limits](/reference/authentication/#sessions) counted from the times in the copy.
-- An invite or reset link that was used after the copy can be used again until it expires.
+API tokens, session IDs, and invite and reset links are long random values that cannot be guessed from a hash, and Sortie does not accept a hash in their place. The exception is a setup token you chose with [`SORTIE_SETUP_TOKEN`](/reference/environment/#setup-variables). If it is guessable and there is no administrator yet, replace it with a random value, or somebody can use it to become the administrator.
 
-The other direction holds as well. Users and tokens created after the copy are gone, so a script with a newer token is refused. A copy taken before the first administrator existed brings back an installation that has none. On an upgraded installation that means sign-in is off again, and callers without a credential are served.
+A copy also names your users, says who did what, and holds issue titles, error messages, and text the agents wrote, so protect it like the live file. On Linux and macOS, only the account that runs Sortie can read a new database. An existing file keeps its permissions, and Sortie warns at startup if every local account can read it. On Windows, the folder's permissions decide. Write access to the live file is [control of its accounts](/concepts/security/#who-can-control-sortie).
 
-So a restore is a security event, not only a data one. Those users have to be disabled and those tokens revoked again. The record of operator actions goes back with everything else and no longer shows what to redo, so you need your own note of it, or the newer database kept aside.
+### If you restore an old copy
+
+Whatever you changed about access after the copy was taken is undone:
+
+- Disabled users can sign in again.
+- API tokens in the copy that you revoked since work again until they expire, including those revoked by a password reset or by disabling a user or service account.
+- Roles and passwords revert. The old password works and the new one is refused.
+- An ended session can work again for whoever still holds its cookie, within the [session limits](/reference/authentication/#sessions) counted from the times in the copy.
+- A used invite or reset link works again until it expires.
+- Users and tokens created since are gone, so a script with a newer token is refused.
+
+A copy from before the first administrator existed brings back an installation without one. If it was upgraded from a release without sign-in, sign-in is off again and callers without a credential are served.
+
+An [`access` block](/reference/workflow-config/#access) repairs its own part. The next start disables or revokes again what you removed from the block, and creates declared tokens that the copy lacks. Its [`revision`](/reference/workflow-config/#access-revision), which orders versions of the block, must not be lower than the one in the copy. Changes made with `sortie admin` or the API stay undone.
+
+So a restore is a security event: disable those users and revoke those tokens again. The record of operator actions goes back too and cannot show you what to redo. Keep the newer database, or your own note.
+
+Before you put the copy in place, stop Sortie and move the newer database away with its `-wal` and `-shm` files, which do not belong to the copy. The commands in [Go back to the previous version](/guides/turn-on-sign-in/#go-back-to-the-previous-version) delete these files instead.
+
+Old work comes back as well. Retries, parked issues, holds, and escalations return to the time of the copy, and runs recorded since then no longer count against a budget.
 
 ## One Sortie per database
 
 One Sortie runs on a database at a time. Each process keeps its running issues in memory, so two on one file would both dispatch the same issue, and each would overwrite the state the other relies on after a restart.
 
-Sortie therefore takes a lock before it opens the database and holds it until it exits. A second start waits a few seconds, in case the first is just stopping, and then gives up with a message that says who holds the database. A crash leaves no stale lock, because the operating system releases it when the process ends. The next start proceeds without any cleanup.
+Sortie therefore takes a lock before it opens the database. A second start waits a few seconds, in case the first is stopping, and then gives up with a message that says who holds the database, or that it is probably a `sortie admin` command. A crash leaves no lock to clean up, because the operating system releases it when the process ends. On Linux and macOS, though, [agents can outlive a crash](/guides/resume-sessions-across-restarts/#what-happens-to-in-flight-sessions).
 
-The lock is a guard against accidents, and it has edges. It does not see a Sortie 1.33.0 or older that is already running, a second name for the same file made with a hard link, or a Sortie on another host when the file system does not share locks between hosts. Nor do Windows and WSL on one database see each other's lock, although both run on one machine. A copy of the database is a separate database with its own lock, so two Sorties that select the same issues both run them. The [state machine reference](/reference/state-machine/#one-sortie-per-database) lists the exact cases.
+The lock guards against accidents, and it has edges. A copy of the database has its own lock, so two Sorties that select the same issues both run them. The lock can also miss a Sortie on another host or one from an old release. The [state machine reference](/reference/state-machine/#one-sortie-per-database) lists the exact cases.
 
-Reading is another matter. [`sortie stats`](/reference/cli/#stats) and the agent tools open the same file read-only, without the lock, beside a running Sortie. SQLite lets them read while Sortie writes.
+Reading is another matter. [`sortie stats`](/reference/cli/#stats) and the agent tools open the same file read-only, without the lock, beside a running Sortie.
 
 ## Run history and the record of operator actions
 
-Both are histories in the same database, and they answer different questions.
+**Run history is about what agents did.** Look there to find out why a run failed or where the budget went, through the dashboard, the HTTP API, or `sortie stats`. Read it with its limits: the messages are the agent's own account of its work, token figures can be a lower bound, and a run in progress when Sortie was killed [leaves no record](#run-history).
 
-**Run history is about what agents did.** For each ended run it says which issue, when, with which agent, model, and workflow file, how it ended, and what it used. The agent events add the path there. The dashboard, the HTTP API, and `sortie stats` read it. It is the place to look when you want to know why a run failed or where the budget went. Read it with its limits. The messages are the agent's own account of its work. Token figures can be a lower bound. A run that was in progress when Sortie was killed leaves no record.
+**The record of operator actions is about what people and programs did to Sortie.** It notes:
 
-**The record of operator actions is about what people and programs did to Sortie.** It notes accounts created and disabled, roles changed, links issued and used, sign-ins and sign-outs, API tokens issued and revoked, sign-in turned on or off, requests to run a retry or check a reaction at once, and acknowledged attention items. Each entry says when, who, and what it concerned, and it is written together with the change it describes. It stays after the thing it describes is gone.
+- accounts created, disabled, or enabled again, and roles changed
+- sign-ins and sign-outs, and sign-in turned on or off
+- API tokens issued and revoked
+- links issued and used; for the setup link that Sortie makes at a start, only its use
+- requests to run a retry or check a reaction at once, and acknowledged attention items
 
-It names accounts by internal ID, not by user name, and holds no password or token. An action taken with [`sortie admin`](/reference/cli/#admin) is attributed to the host, not to a person on that machine. A request without a credential is attributed to the network. It does not record refused sign-ins, refused requests, what somebody looked at, edits to the workflow file, or what people do in the tracker. Sortie does not edit or delete entries, but whoever can write to the database file can, so it is not proof against them.
+Each entry says when, who, and what it concerned. It is written together with the change and stays after its subject is gone. One entry can cover more than one effect: disabling an account also revokes its tokens, and using the setup link also turns sign-in on.
 
-This release has no command, page, or API request that shows this record.
+The record names accounts by internal ID, not by user name, and holds no password or token. It attributes an action taken with [`sortie admin`](/reference/cli/#admin) to the host, not to a person on that machine, a change by an `access` block to the system, and a request served without a credential to the network.
+
+Refused sign-ins, refused requests, what somebody looked at, edits to the workflow file, and what people do in the tracker are not recorded. Sortie does not edit or delete entries, but whoever can write to the database file can. This release has no command, page, or API request that shows it.
 
 ## SQLite as the right tool for this job
 
-The choice of SQLite over alternatives like a database server or flat files is not incidental: it follows directly from the single-binary deployment model.
+Sortie is one binary that you copy and run, and a database server beside it would contradict that. SQLite is a library inside the binary.
 
-**Zero ops.** Sortie targets single-instance deployments on developer machines, CI servers, and small fleet nodes. Requiring a database server contradicts the philosophy that got you here: copy a file, run it, done. SQLite is an embedded library, not a server. The database is one file, `.sortie.db` beside your workflow file unless you set [`db_path`](/reference/workflow-config/#db_path). There is no connection string, no database password, and no network port. File permissions decide who can read it.
+**Zero ops.** There is no connection string, no database password, and no network port. The data is in one main file, `.sortie.db` beside your workflow file unless you set [`db_path`](/reference/workflow-config/#db_path), with companion files whose names start the same way. SQLite's write-ahead log lets another process, such as `sortie stats`, read while Sortie writes. Each committed change is flushed to disk, so a power loss does not bring back a token you revoked.
 
-**Concurrent reads with single-writer semantics.** SQLite's Write-Ahead Logging (WAL) mode lets another process, such as `sortie stats`, read while Sortie writes. Inside Sortie, every read and write goes through one database connection, matching the orchestrator's own single-goroutine state mutation model.
+**The trade-off is real.** With [one process per database](#one-sortie-per-database), you cannot add a second replica on the same file for capacity or failover.
 
-**Forward-only migrations.** Schema changes are numbered SQL files embedded in the binary. On startup, Sortie applies the ones the database lacks, inside transactions. No migration tool, no manual steps. There is no way back. A binary that finds a newer schema than it knows refuses to start, so going back to an earlier release takes a copy from before the upgrade.
+### Upgrades
 
-An upgrade adds places to record things. It cannot recover what was never recorded, so an older run can say less than a newer one, and some blanks look like answers:
+**An upgrade goes one way.** At startup, Sortie updates the database schema itself, with no migration tool and no manual steps. An earlier release refuses to start on a database with a newer schema, so going back takes a copy from before the upgrade and [loses what was recorded since](/guides/turn-on-sign-in/#go-back-to-the-previous-version).
 
-- A run from before Sortie told unreported usage apart from zero usage reads as measured, so it is missing from the count of unmeasured sessions. A run from before Sortie counted turns without a usage figure reads as fully accounted.
-- A run from before cache writes were counted separately shows none, and its input tokens include them.
-- A run from before agent events were kept has no events. Where an agent reported itself blocked before Sortie flagged this, the run can read as a plain success.
-- A run without a recorded cost gets one at the first start after the upgrade, at the rates in force at that start and not on the day it ran.
-- In stage statistics, only the earliest older run of each hop counts as the one the hop started. The time Sortie picked up older work is taken from earlier runs, or is empty.
-- An escalation that was standing during the upgrade that introduced stored escalations is not restored.
+An upgrade cannot recover what was never recorded, so some blanks in older records look like answers:
 
-**Operational simplicity.** A backup is a copy, with one condition. Recent changes sit in a second file, `.sortie.db-wal`, until SQLite folds them into the main file, which a clean stop does. So stop Sortie, then copy every file whose name starts with the database name. A copy of the main file alone, taken while Sortie runs, can miss recent work or even the tables. To back up without stopping, use SQLite's own backup command in `sqlite3`, which produces a consistent copy. The `.sortie/` directory beside the database needs no backup. Moving to another host is the same copy, made after a stop. [Turn on sign-in](/guides/turn-on-sign-in/#copy-the-database) shows the commands.
+- **Usage.** Early releases did not tell unreported usage from zero, so their runs read as measured and are missing from the count of unmeasured sessions. Until Sortie counted turns without a usage figure, it stored runs as if fully accounted. Until it counted cache writes separately, it stored none.
+- **Outcome.** Until Sortie flagged runs whose agent reported itself blocked, such a run could be stored like a plain success, and it still reads as one. Runs from before agent events were kept have no events.
+- **Cost.** A measured run without a recorded cost gets one at the first start after the upgrade if a rate covers it, at the rates of that start and not of the day it ran.
+- **Stages.** For older work in a stage chain, statistics take the first run in a stage, for each pass of an issue through the chain, as the one that the move into it started. The time Sortie picked up the work is the start of the pass's first recorded run, or is empty.
+- **Escalations.** An escalation that was standing during the upgrade that introduced stored escalations is not restored.
 
-**The trade-off is real.** SQLite serializes writes, and Sortie runs as [one process per database](#one-sortie-per-database). You cannot add a second replica for capacity or failover on the same file. For the single-instance deployment target, write serialization is not a bottleneck.
+### Backups
 
-The decision rationale for choosing SQLite is documented in the [SQLite persistence decision record](https://github.com/sortie-ai/sortie/blob/main/docs/decisions/0002-use-sqlite-for-persistence.md).
+**A backup is a copy, with one condition.** Recent changes sit in a second file, `.sortie.db-wal`, until SQLite folds them into the main file. A copy of the main file alone, taken while Sortie runs, can miss recent work or even the tables.
+
+So stop Sortie, then copy every file whose name starts with the database name, as [Turn on sign-in](/guides/turn-on-sign-in/#copy-the-database) shows. A clean stop folds the changes in, unless a reader such as `sortie stats` is still open, and after a crash the second file can remain. To back up without stopping, use the backup command of SQLite's own `sqlite3` tool, which produces a consistent copy.
+
+The `.sortie/` directory beside the database needs no backup. Moving to another host is the same copy, made after a stop. The files in the [workspaces](/concepts/isolation/) are not in the database.
 
 ## What durable state makes possible
 
-Every surface that answers a question about past work reads these tables. None of them could exist over state that dies with the process.
+The dashboard's history, the HTTP API, `sortie stats`, and the agent tools answer questions about past work from this database, so a restart does not empty them.
 
-**Agents reading their own history.** The [`workspace_history` tool](/reference/agent-extensions/#workspace_history) lets an agent query its previous run results on the issue it is working, so "what error did the last attempt hit here?" is a question the agent answers for itself rather than one that needs prompt engineering or manual context injection. Its sibling `cost_budget` reads the same rows to report how much of the token budget the issue has already spent. Both keep working after a restart because the rows do.
+**Agents reading their own history.** With the [`workspace_history` tool](/reference/agent-extensions/#workspace_history), an agent can find out which error the last run of its issue hit, without you writing that into the prompt. [`cost_budget`](/reference/agent-extensions/#cost_budget) reads the same records to report how much of the issue's budget is spent.
 
-**Cost attribution.** Run history stores each run's token counts, model, and whether the coding agent could measure usage at all. A run's cost is priced when its record is written, per model, under the rates in force then (your [`token_rates`](/reference/workflow-config/#token_rates) over the [price table](/reference/workflow-config/#price_table)), and stored beside the tokens with the source and version of those rates. A rate is a fact about the day the work ran, so a later edit of the rates prices the work that follows and leaves the past as it was. [`sortie stats`](/reference/cli/#stats) aggregates that history into spend by outcome, coding agent, dispatch rule, and the other dimensions each run records, and the dashboard shows the same stored figures.
+**Cost attribution.** Sortie prices a run when it writes the record, per model, at the rates in force then, and stores the cost with the source and version of those rates. For a model that no rate covers, it stores the US dollar amount the agent reported, if any. A later edit of [`token_rates`](/reference/workflow-config/#token_rates) prices the work that follows and leaves the past as it was. [`sortie stats`](/reference/cli/#stats) breaks the spend down by outcome, coding agent, dispatch rule, and other dimensions, and the dashboard shows the same stored figures.
 
 ## Further reading
 
