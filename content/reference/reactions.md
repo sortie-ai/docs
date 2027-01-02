@@ -1117,7 +1117,7 @@ A CI fix that starts after the handoff moves the issue as it does without the se
 
 ### One database
 
-The hold is stored in the database of one Sortie. Another Sortie with its own database on the same project sees a held issue in an active state and starts it. A lost database costs one more run for each held issue.
+The hold is stored in the database of one Sortie. Another Sortie with its own database on the same project sees a held issue in an active state and starts it. If the database is lost, each held issue that is still eligible costs at least one more run.
 
 ---
 
