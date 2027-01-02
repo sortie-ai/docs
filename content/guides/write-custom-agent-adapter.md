@@ -831,7 +831,7 @@ A finished adapter is more than the package. Split the work by who can do it: a 
 - The env-gated `integration_test.go` (external `<kind>_test` package, blank import, `SORTIE_<AGENT>_TEST` gate, a test name containing `Integration`, no build tag).
 - An agent Dockerfile `examples/docker/<agent>.Dockerfile`, if the agent is containerized.
 - A sample `examples/WORKFLOW.<agent>.md`, verified with `sortie validate`.
-- In-repo docs: the agent adapter contract section under `docs/architecture/`, its entry in the `docs/architecture.md` index, and `docs/workflow-reference.md` for the kind, the extension block, and the env vars.
+- In-repo docs: the settings block of the new kind under `docs/configuration/`, and the adapter contract under `docs/agents/` if your adapter changes it. Add a new document to the index of `docs/`.
 - Docs-site pages: `concepts/adapter-model.md`, `reference/environment.md`, `reference/workflow-config.md`, a dedicated `reference/adapter-<agent>.md`, a `getting-started/<tracker>-<agent>-end-to-end.md` tutorial, and `guides/use-sortie-in-docker.md` if you added a Dockerfile.
 - A `README.md` mention.
 - A release-pipeline job in `.github/workflows/release.yml` following the `test-integration-<agent>` pattern, wired into the final `release` job's `needs:` list. The job stays inert until the secret it reads is provisioned.

@@ -418,6 +418,5 @@ Bounded failure also limits blast radius from bugs. An agent caught in an infini
 - [Copilot CLI on the Agent Client Protocol](/reference/agent-client-protocol-copilot/) for its permission posture and launch switches
 - [Codex adapter reference](/reference/adapter-codex/) for agent-specific approval and sandbox settings
 - [Error reference](/reference/errors/) for non-retryable error classification
-- [Harness hardening guidance](https://github.com/sortie-ai/sortie/blob/main/docs/architecture/20-security-and-operational-safety.md) in the architecture spec for the full hardening checklist
 - [How to aggregate metrics across instances](/guides/aggregate-metrics-across-instances/) for pulling figures from multiple Sortie processes without any outbound feature
 - [Keep usage data on the host](https://github.com/sortie-ai/sortie/blob/main/docs/decisions/0019-keep-usage-data-on-the-host.md) decision record for the full reasoning behind the outbound-data posture

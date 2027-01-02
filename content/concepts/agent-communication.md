@@ -47,7 +47,9 @@ mkdir -p .sortie && echo "blocked" > .sortie/status
 
 No SDK, no protocol stack, no runtime dependency. If an agent can't do MCP, it doesn't get `tracker_api`, and that's fine. It can still write code, still signal when it's stuck. Graceful degradation, not all-or-nothing.
 
-The [agent-to-orchestrator protocol specification](https://github.com/sortie-ai/sortie/blob/main/docs/agent-to-orchestrator-protocol.md) evaluated six alternative signaling mechanisms: tracker-mediated writes, MCP sidecar calls, A2A protocol messages, Unix sockets, environment variables, and exit codes. File-based signaling was the only approach that satisfied all six design requirements simultaneously: agent-agnostic, fail-safe, advisory, zero-dependency, forward-compatible, and inspectable.
+Other signals that need no protocol do not fit. An environment variable the agent sets stays in its own process and never reaches Sortie. An exit code comes from the agent runtime, not from the agent's judgment of the task, and Codex and Agent Client Protocol runtimes keep one process for the whole session, so there is no exit code to read between turns.
+
+A file also fails safe. Sortie treats a missing, unreadable, or unrecognized value as no signal, and the run goes on as usual. And you can read the signal yourself with `cat .sortie/status`.
 
 ## Data plane: MCP tool calls
 
@@ -231,5 +233,4 @@ Both channels exist because the design optimizes for resilience over simplicity.
 - [Orchestration](/concepts/orchestration/) for retry strategies and reconciliation
 - [Security model](/concepts/security/) for trust boundaries and prompt injection
 - [Architecture overview](/concepts/architecture/) for the adapter-agnostic design principle
-- [A2O protocol specification](https://github.com/sortie-ai/sortie/blob/main/docs/agent-to-orchestrator-protocol.md) for the full normative spec including design rationale and alternatives analysis
 - [ADR-0009: MCP stdio sidecar](https://github.com/sortie-ai/sortie/blob/main/docs/decisions/0009-mcp-stdio-sidecar-for-tool-execution.md) for the execution channel design decision

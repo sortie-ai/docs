@@ -51,11 +51,11 @@ Create `issues.json` with the fields your prompt template uses. Four fields are 
 ]
 ```
 
-`TEST-1` has comments and labels. `TEST-2` has an empty description and a blocker. A `comments` value of `null`, or no `comments` field, means the comments were not fetched. `[]` means the issue has none.
+`TEST-1` has comments and labels. `TEST-2` has an empty description and a blocker. A `comments` value of `null` or `[]`, or no `comments` field, means the issue has no comments.
 
 A comment needs an `author`, a `body`, and a `created_at` in RFC 3339 form. Its `id` is optional: a comment without one gets an identity Sortie derives from its author, time, and text, so the same comment keeps the same identity across reads and restarts. The author is also the comment's identity, because the file has no accounts.
 
-For the full field schema, see the [file-based tasks spec](https://github.com/sortie-ai/sortie/blob/main/docs/file-based-tasks-spec.md).
+An issue can also have `url`, `assignee`, `issue_type`, `branch_name`, `created_at`, `updated_at`, and a `parent` object with an `id` and an `identifier`. They reach the template as the [`.issue` fields](/reference/workflow-config/#issue) of the same names. `priority` must be a whole number: Sortie reads any other value as no priority. It ignores fields it does not know.
 
 ### Configure the workflow
 

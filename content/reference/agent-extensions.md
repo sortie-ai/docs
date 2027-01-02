@@ -79,7 +79,7 @@ If the handoff transition in step 3 fails (network error or permission denied), 
 
 A parked issue is released by one of three gestures: the tracker state changes to something other than the one it was parked in, the parking label is removed after Sortie has seen it on the issue, or a later run for the issue produces observable work. See [how a park ends](/reference/state-machine/#how-a-park-ends) for the full rules. A `needs-human-review` exit with no `tracker.handoff_state` configured performs no tracker write at all, so the issue is immediately eligible for re-dispatch on the next poll.
 
-The full interaction between `.sortie/status` and `tracker.handoff_state` is documented in the [A2O protocol specification](https://github.com/sortie-ai/sortie/blob/main/docs/agent-to-orchestrator-protocol.md).
+The outcomes at the end of a run, in the order Sortie checks them, are in [normal worker exit](/reference/state-machine/#normal-worker-exit).
 
 ### Stop statement
 
@@ -158,10 +158,6 @@ The read after a coding turn deletes nothing, so a recognized value written ther
 An absent or empty file therefore carries two meanings: the agent has written nothing, or Sortie has already acted on what it wrote. A value that an `after_run` hook or a later `cat` finds may be one that Sortie has already acted on, because the read after a coding turn leaves it in place.
 
 Sortie writes `.sortie/.gitignore` (containing `*`) before any session data reaches disk. This prevents credentials in `.sortie/mcp.json` from being committed and blocked by GitHub Push Protection.
-
-### Full specification
-
-The complete normative spec lives in [agent-to-orchestrator-protocol.md](https://github.com/sortie-ai/sortie/blob/main/docs/agent-to-orchestrator-protocol.md) in the main repo.
 
 ---
 
@@ -1053,4 +1049,3 @@ For detailed patterns and worked examples, see [how to use agent tools in prompt
 - [Error reference](/reference/errors/): tracker error kinds with retry behavior
 - [State machine reference](/reference/state-machine/): orchestration states, retry suppression
 - [Prometheus metrics reference](/reference/prometheus-metrics/): `sortie_tool_calls_total` counter
-- [A2O protocol specification](https://github.com/sortie-ai/sortie/blob/main/docs/agent-to-orchestrator-protocol.md): full normative spec
