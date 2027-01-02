@@ -77,7 +77,7 @@ If the handoff transition in step 3 fails (network error or permission denied), 
 4. Releases the issue claim, resets the consecutive handoff-absence count, and releases a park held for consecutive absences. Where `tracker.handoff_evidence` is `off`, no verdict is computed and neither the reset nor the park release happens; resolving the transition target is the declaration's only effect there.
 5. Does **not** schedule a continuation retry.
 
-A parked issue is released by one of three gestures: the tracker state changes to something other than the one it was parked in, the parking label is removed and confirmed gone, or a later run for the issue produces observable work. See [the release rules](/concepts/agent-communication/) for the confirmation guard and the query-filter caveat. A `needs-human-review` exit with no `tracker.handoff_state` configured performs no tracker write at all, so the issue is immediately eligible for re-dispatch on the next poll.
+A parked issue is released by one of three gestures: the tracker state changes to something other than the one it was parked in, the parking label is removed after Sortie has seen it on the issue, or a later run for the issue produces observable work. See [how a park ends](/reference/state-machine/#how-a-park-ends) for the full rules. A `needs-human-review` exit with no `tracker.handoff_state` configured performs no tracker write at all, so the issue is immediately eligible for re-dispatch on the next poll.
 
 The full interaction between `.sortie/status` and `tracker.handoff_state` is documented in the [A2O protocol specification](https://github.com/sortie-ai/sortie/blob/main/docs/agent-to-orchestrator-protocol.md).
 
@@ -151,11 +151,11 @@ This second instruction names only those two values; it says nothing about `no-c
 
 Sortie deletes `.sortie/status` before each new dispatch, so a stale signal from a previous run cannot affect the new one.
 
-Sortie deletes it again at each point in a run where it acts on a recognized value: when a completion signal admits the run to the [self-review phase](/guides/configure-self-review/), and after every review turn and every fix turn inside that phase. Which value was read makes no difference at those points; `blocked`, `needs-human-review`, and `no-change-needed` are all removed.
+Sortie deletes it again at these points in a run: when a completion signal admits the run to the [self-review phase](/guides/configure-self-review/), and after every review turn and every fix turn inside that phase. Which value was read makes no difference at those points; `blocked`, `needs-human-review`, and `no-change-needed` are all removed.
 
 The read after a coding turn deletes nothing, so a recognized value written there stays on disk through teardown on a run that never enters the phase. Every deletion is best-effort and applies the same rejection as the read: a link or wrong-type entry at the workspace directory, `.sortie/`, or `status` leaves the file in place rather than following it; a deletion that fails is logged and changes nothing else about the run.
 
-An absent or empty file therefore carries two meanings: the agent has written nothing, or Sortie has already acted on what it wrote. What an `after_run` hook or a later `cat` finds is a value Sortie has not acted on.
+An absent or empty file therefore carries two meanings: the agent has written nothing, or Sortie has already acted on what it wrote. A value that an `after_run` hook or a later `cat` finds may be one that Sortie has already acted on, because the read after a coding turn leaves it in place.
 
 Sortie writes `.sortie/.gitignore` (containing `*`) before any session data reaches disk. This prevents credentials in `.sortie/mcp.json` from being committed and blocked by GitHub Push Protection.
 
@@ -184,7 +184,7 @@ If the agent block belonging to the session's own agent kind specifies `mcp_conf
 
 A server in the merged configuration whose `enabled` field is `false` reaches no agent kind.
 
-Sortie also appends tool documentation to the first-turn prompt for discoverability alongside MCP `tools/list`. That advertisement is written only for a session that has a channel; a session without one is told nothing about tools. If the agent calls an unrecognized tool name, the MCP server returns an error response and continues the session. It does not stall or crash.
+Sortie also appends tool documentation to the first-turn prompt for discoverability alongside MCP `tools/list`. That advertisement is withheld from a session that Sortie knows to have no channel when it writes the prompt. If the agent calls an unrecognized tool name, the MCP server returns an error response and continues the session. It does not stall or crash.
 
 ### Delivery by agent kind
 
@@ -201,7 +201,7 @@ On an SSH launch only HTTP servers are delivered. Sortie's own server reaches th
 
 A header value from `mcp_config` reaches `claude-code` and `codex` by reference. The configuration names an environment variable, `SORTIE_MCP_HEADER_<n>` with `<n>` numbered from 1 in byte order of server name and then header name, and Sortie sets that variable in the runtime's environment. The value never appears in a command line or in a configuration file. The `agent-client-protocol` kind has no reference form, so it carries the value inside the `session/new` request.
 
-A session that reaches no tools receives no advertisement either, whichever row it falls in. That is what keeps the prompt and the channel consistent: Sortie does not name a tool it cannot deliver.
+A session that Sortie knows to have no tools when it writes the first prompt receives no advertisement either, whichever row it falls in. A gap found later comes [after the advertisement](#when-a-session-runs-without-the-tools).
 
 For a kind whose adapter delivers the configuration in no form at all, an `mcp_config` value in that kind's own block cannot reach the agent. The worker still reads that file and merges its servers into the generated copy, so an unreadable path or a file declaring a `sortie-tools` server still fails the attempt, and what the merge produces goes nowhere.
 
@@ -209,7 +209,7 @@ For a kind whose adapter delivers the configuration in no form at all, an `mcp_c
 
 ### Delivery over SSH
 
-An SSH launch keeps the server on the orchestrator host. This keeps the tracker credential and the rest of the `env` block there, so none of it is sent to the worker host.
+An SSH launch keeps the server on the orchestrator host. The tracker credential and the rest of the `env` block stay there. A variable reaches the worker host only if you send it yourself, for example through [`worker.ssh_pass_env`](/reference/workflow-config/#worker).
 
 1. Sortie starts `sortie mcp-server --http` for the session. The server listens on a loopback port of the orchestrator host and announces it on its standard output.
 2. The `ssh` command that launches the agent adds `-R 127.0.0.1:0:127.0.0.1:<port>`. The worker host's `sshd` allocates a free loopback port and forwards connections on it to the server. Each launch gets its own remote port, so concurrent sessions on one worker host do not collide.
@@ -221,7 +221,7 @@ Because a forward is part of the launch's own SSH connection, the `claude-code` 
 
 Each remote session start also opens one short extra SSH connection that runs `true` with the same forward, to learn whether the worker host accepts it before the agent launches. A forward the worker host refuses therefore declares its gap before the first prompt.
 
-A launch with a forward needs the standard `dd` utility on the worker host, for every kind. The worker host's `sshd` must accept remote port forwarding for the session; with OpenSSH, `AllowTcpForwarding` set to `yes` or `remote`, and no `restrict` option on the key unless it is paired with `port-forwarding`. The forward opens a port on the worker host's loopback interface only. Another user of that host can reach the port but cannot use it without the bearer.
+A launch with a forward needs the standard `dd` utility on the worker host, for every kind. The worker host's `sshd` must accept remote port forwarding for the session; with OpenSSH, `AllowTcpForwarding` set to `yes` or `remote`, and no `restrict` option on the key unless it is paired with `port-forwarding`. Sortie requests a port on the worker host's loopback interface, but the host's `sshd` decides: OpenSSH with `GatewayPorts yes` opens it on all interfaces. Another user of that host can reach the port but cannot use it without the bearer.
 
 SSH options added to a launch that carries a forward:
 

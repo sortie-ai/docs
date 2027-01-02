@@ -119,7 +119,7 @@ Sortie needs `dd` on the host for any launch that carries a variable, which incl
 
 ## Let remote agents use Sortie's tools
 
-An agent on a worker host calls `tracker_api`, `sortie_status`, `workspace_history`, `cost_budget`, and `notify_operator` the same way a local one does. Sortie keeps the tool server on the orchestrator host and gives each remote launch a reverse SSH forward back to it, so the tracker credential never leaves the orchestrator host. This works for every agent kind except `mock`, and for an `agent-client-protocol` runtime that accepts HTTP MCP servers. The host only has to allow the forward.
+An agent on a worker host calls `tracker_api`, `sortie_status`, `workspace_history`, `cost_budget`, and `notify_operator` the same way a local one does. Sortie keeps the tool server on the orchestrator host and gives each remote launch a reverse SSH forward back to it, so the tracker credential stays on the orchestrator host unless you send it yourself, for example by naming its variable in `worker.ssh_pass_env`. This works for every agent kind except `mock`, and for an `agent-client-protocol` runtime that accepts HTTP MCP servers. The host only has to allow the forward.
 
 1. Check that the host's `sshd` allows remote forwarding for the SSH user. With OpenSSH, `AllowTcpForwarding` must be `yes` or `remote`:
 
@@ -201,6 +201,49 @@ hooks:
 ```
 
 The clone sits in `before_run` because a later session of the same issue can run on another host, where `after_create` does not run again. The `git merge --ff-only` brings in what a session on another host pushed, so a host that worked on the issue earlier does not continue from an old copy of the branch. Without `ssh_hosts`, `SORTIE_SSH_HOST` is absent and the `else` branches run, so one `WORKFLOW.md` works locally and remotely.
+
+### What Sortie cannot see on a worker host
+
+Sortie reads the workspace on its own disk and copies nothing back from the worker host. If the hosts do not share the workspace directory at the same path, these features are affected:
+
+| Feature | What happens | What to do |
+|---|---|---|
+| Stop signal in [`.sortie/status`](/reference/agent-extensions/#sortiestatus-file-protocol) | It is lost, and the log does not say so. After `blocked`, the run goes on, and the issue can be handed over as finished. | Share the directory. No hook can bring the signal back in time. |
+| [Pull request reactions](/guides/setup-pr-reactions/), label commands, and [waiting for checks](/guides/wait-for-ci-before-review/) | Sortie finds no pull request, so none of them starts. | Write `.sortie/scm.json` with the hook shown after this table. |
+| [Evidence of work](/reference/state-machine/#handoff-evidence) | Sortie cannot see the agent's changes. It withholds the handoff with `tracker.handoff_evidence: strict`, or when the workspace on its own disk is a Git clone that did not change. | The same hook: the file counts as evidence, in later runs too. |
+| [Self-review](/guides/configure-self-review/) | The diff and the verification commands miss the agent's changes, and its verdict is not found. | Turn self-review off, or share the directory. |
+
+Without a shared directory, an agent can still stop its run if it has the `tracker_api` tool. Tell it in your prompt template to move the issue to a state outside `tracker.active_states`. Sortie then ends the run after that turn, but does not park the issue.
+
+For the pull request features, replace the `after_run` hook with this one. It pushes the branch from the host where the agent worked. Then it opens the pull request and writes `.sortie/scm.json` on the Sortie machine, which needs `gh`:
+
+```yaml
+# WORKFLOW.md (front matter excerpt)
+hooks:
+  after_run: |
+    set -e
+    branch="sortie/$SORTIE_ISSUE_IDENTIFIER"
+    save='git add -A && { git diff --cached --quiet || git commit -qm "sortie: automated changes" >&2; } &&
+      if [ "$(git rev-list --count origin/main..HEAD)" -gt 0 ]; then
+        git push origin HEAD >&2 && git rev-parse HEAD
+      fi'
+    if [ -n "$SORTIE_SSH_HOST" ]; then
+      sha=$(ssh "$SORTIE_SSH_HOST" "cd \"$SORTIE_WORKSPACE\" && $save")
+    else
+      sha=$(sh -c "$save")
+    fi
+    [ -n "$sha" ] || exit 0
+
+    export GH_TOKEN="$SORTIE_GITHUB_TOKEN"   # hooks do not inherit GH_TOKEN
+    url=$(gh pr create --repo acme/backend --head "$branch" --base main \
+      --title "$branch" --body "Automated PR for $SORTIE_ISSUE_IDENTIFIER" ||
+      gh pr view "$branch" --repo acme/backend --json url -q .url)
+    mkdir -p .sortie
+    printf '{"branch":"%s","sha":"%s","pushed_at":"%s","pr_number":%s,"owner":"acme","repo":"backend"}\n' \
+      "$branch" "$sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${url##*/}" > .sortie/scm.json
+```
+
+If the push fails, or the pull request can be neither created nor found, the hook fails without writing the file, and Sortie logs `after_run hook failed`.
 
 ## Start Sortie and verify
 
