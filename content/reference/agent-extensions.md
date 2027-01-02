@@ -759,7 +759,7 @@ The fields below are returned under `data` in the standard success envelope:
 
 `warning_tokens` and `warning_reached` appear together or not at all, so a deployment that never sets `agent.token_warning_percent` gets a result byte-identical to one from before the warning threshold existed. The four money fields follow the same rule for `agent.max_cost_usd`. `agent.token_warning_percent` applies to tokens only, so the tool serves no money warning.
 
-The orchestrator enforces the same ceiling against a fresher figure than this one. `used_tokens` carries the running session's spend as last written to `session_metadata`, at most one write per issue every two seconds, while the check that stops a session in flight adds that session's live in-memory total instead. The reading an agent gets back therefore trails the enforced figure by up to one write interval, and never leads it.
+The orchestrator enforces the same ceiling against a fresher figure than this one. `used_tokens` carries the running session's spend as last written to `session_metadata`, at most one write per issue every two seconds, while the check that stops a session in flight adds that session's live in-memory total instead. No timer starts a write: a usage figure that arrives within two seconds of the last write is normally stored with the next usage event. The reading an agent gets back can therefore trail the enforced figure until that event, which can take longer than the interval, and it does not lead it.
 
 When the sum reaches a non-zero `budget_tokens`, or `used_usd` reaches `budget_usd`, the running session is cancelled and the next re-dispatch for the issue is blocked. See [how to control agent costs](/guides/control-costs/) for the enforcement behavior and budget strategy.
 

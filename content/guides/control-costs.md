@@ -20,7 +20,7 @@ The limits on sessions, tokens, dollars per issue, dollars per day, week, or mon
 
 ## Set a per-turn budget
 
-The most effective cost control is a spending cap on each turn. Of the built-in agent kinds, only `claude-code` has one: `claude-code.max_budget_usd` tells the CLI to stop when the cumulative API cost of that turn reaches the given dollar amount. A turn that hits the cap ends as failed, and the run is retried like any other failed run.
+On Claude Code, cap what a single turn can cost with `claude-code.max_budget_usd`, in US dollars:
 
 ```yaml
 # Claude Code adapter example
@@ -28,17 +28,21 @@ claude-code:
   max_budget_usd: 3
 ```
 
-The other kinds (`codex` and `agent-client-protocol`) have no per-turn money cap. [`agent.max_tokens`](#cap-tokens-per-issue) and [`agent.max_cost_usd`](#cap-an-issues-spend-in-dollars) bound their sessions through the token figure each run reports. A run that reports its spend only in a vendor unit, such as a Kiro CLI run on `agent-client-protocol`, which reports credits, or a run that reports nothing, adds nothing to those ceilings; [bound runs the token and money ceilings do not count](#bound-runs-the-token-and-money-ceilings-do-not-count) covers what limits it instead. OpenCode on `agent-client-protocol`, for example, lets you choose the model but has no budget setting, so its hard limits are `agent.max_tokens`, `agent.max_sessions`, `agent.max_turns`, concurrency caps, and `turn_timeout_ms`. See [OpenCode on the Agent Client Protocol](/reference/agent-client-protocol-opencode/#spend-and-usage) for how its runs are measured.
+Sortie passes the amount to the Claude Code CLI for each turn, and the CLI stops the turn when its API cost reaches it. The turn ends as failed, and Sortie retries the run with backoff, like any other failed run. A [self-review](/guides/configure-self-review/) turn that hits the cap ends the review instead, without failing the run.
 
-The cap applies to each turn, not to the issue. A session runs up to `agent.max_turns` turns, and an issue retries across up to `agent.max_sessions` sessions, so the worst-case money spend per issue is:
+If the setting is absent or `0`, a turn has no money cap of its own. Set one in production, so that a runaway turn stops before it uses up the budget of the whole issue.
+
+**On `codex` and `agent-client-protocol`**, there is no per-turn money cap. Set [`agent.max_tokens`](#cap-tokens-per-issue) or [`agent.max_cost_usd`](#cap-an-issues-spend-in-dollars) instead. Both count the whole issue, through the token figures its runs report. For a runtime that reports none, such as Kiro CLI, [limit runs, turns, and time](#bound-runs-the-token-and-money-ceilings-do-not-count). For OpenCode, see [how its runs are measured](/reference/agent-client-protocol-opencode/#spend-and-usage).
+
+### Estimate the cost of an issue
+
+The cap applies to each turn, not to the issue. A session runs up to `agent.max_turns` coding turns, and an issue gets up to `agent.max_sessions` sessions. Set it first, because its default, `0`, means no limit. Then multiply:
 
 $$
 \text{budget\_per\_turn} \times \text{agent.max\_turns} \times \text{agent.max\_sessions}
 $$
 
-With a $3 per-turn budget, `max_turns: 3`, and `max_sessions: 3`, a single issue can spend at most **$27** before the orchestrator gives up. In practice it spends far less. Most turns don't exhaust the budget, and most issues resolve in one or two sessions.
-
-If the per-turn budget is absent or `0`, the agent runs uncapped. Don't do this in production.
+With a $3 per-turn budget, `max_turns: 3`, and `max_sessions: 3`, that is **$27** for an issue. That is an approximation, not a maximum: [self-review](/guides/configure-self-review/) turns and the [credential check](#know-what-the-credential-check-adds) come on top, as [Calculate your worst case](#calculate-your-worst-case) shows.
 
 ## Cap sessions per issue
 
@@ -55,50 +59,80 @@ Set a real number in production. A value of `0` is fine for local testing.
 
 ## Cap tokens per issue
 
-`agent.max_tokens` is a cumulative per-issue token ceiling. The orchestrator sums the tokens reported for every completed session of an issue from its run history, and once the sum reaches the budget it stops dispatching new sessions: the claim is released, the retry entry is dropped, and the issue stays in its current tracker state. While a session is running, its own spend counts toward that same sum. The default is `0`, which means unlimited.
-
-The count leaves out prompt-cache reads, for every agent kind, so an issue is held and a run stopped later than a count that included them would do it: each session contributes its `total_tokens` less its `cache_read_tokens`, never below zero, and cache writes still count. A long conversation re-reads its history from the cache on every request, so those reads grow with the length of the conversation rather than with the work done, and the ceiling would otherwise fill on conversation length alone. When you pick a value, take the issue's spend from a figure that uses the same count: the **Tokens** meter in the dashboard's [Budget panel](/reference/dashboard/#issue-page), `used_tokens` on a running entry of the JSON API, or `used_tokens` from the `cost_budget` tool. A total that includes cache reads, such as `tokens.total_tokens` or the `sortie_tokens_total` counter, is larger and does not match what the ceiling compares.
+To limit what one issue consumes across all its sessions, set `agent.max_tokens`. The default, `0`, means unlimited.
 
 ```yaml
 agent:
   max_tokens: 1500000
 ```
 
-This cap lives in the orchestrator, not in the agent's own budget field, so it applies whether or not your agent has one. It enforces against what your agent runtime actually reports: a run that reports no token figure adds nothing to the sum, so it can never reach the ceiling. [`sortie validate`](/reference/cli/#validate) warns with `agent.kind.no_usage_reporting`, naming the kind, when an agent kind reports no token usage for any session the configuration produces. It reads the kind, not the runtime a command starts, so a Kiro CLI command on `agent-client-protocol`, whose runs report only credits, draws no warning. See [bound runs the token and money ceilings do not count](#bound-runs-the-token-and-money-ceilings-do-not-count) for those runs.
+Sortie adds up the tokens of the issue's completed sessions and of the running one. When the sum reaches the ceiling, Sortie stops the running session and starts no further one, whether or not the agent has a budget setting of its own. The ceiling is independent of [`max_sessions`](#cap-sessions-per-issue) and [`max_cost_usd`](#cap-an-issues-spend-in-dollars): the first one reached applies.
 
-`max_sessions` bounds how many attempts an issue gets. `max_tokens` and [`max_cost_usd`](#cap-an-issues-spend-in-dollars) are the two orchestrator-level caps on what those attempts consume, in tokens and in dollars. The three ceilings are independent, and whichever is reached first wins.
+An edit applies on the next poll tick without a restart, to running sessions too. If `SORTIE_AGENT_MAX_TOKENS` is set, it [overrides the file](/reference/environment/#configuration-overrides), so change it there. For validation, see the [`agent` section reference](/reference/workflow-config/#agent).
 
-An issue held at any of these ceilings also gets no fix run for failing checks, review comments, or merge conflicts on its pull request. Raising the ceiling releases the fix. A [label command](/guides/use-label-commands/) waits too, and its label stays on the pull request. An issue whose [handoff is held](/guides/wait-for-ci-before-review/) does not wait when a required check fails and no fix is allowed. It goes to review with the escalation label and a comment saying so. Under `max_sessions`, a fix for failing checks needs [a limit at least two above the sessions used](/reference/reactions/#failing-checks-and-agentmax_sessions).
+### Pick a token ceiling
 
-The ceiling binds the session in progress, not only the next one. Each token figure your agent runtime reports goes against the issue's total as it arrives. The moment that total reaches the budget, Sortie cancels the running session.
+The count leaves out prompt-cache reads and includes cache writes. If your agent's own token counter includes cache reads, it reads higher and can pass your ceiling before Sortie stops the session. Base your value on a figure that counts the same way:
 
-Whether the run is then recorded `budget_stopped` depends on what that cancellation catches:
+- **Tokens** in the [budget panel](/reference/dashboard/#budget-panel) of the dashboard's issue page. It shows the issue's tokens even before you set a ceiling.
+- `used_tokens` on a [running entry of the JSON API](#query-the-spend-of-one-issue).
+- `used_tokens` from the `cost_budget` tool.
 
-- A stall, a terminal tracker state, or shutdown that cancels the run first keeps that cancellation's own outcome, `cancelled`, not `budget_stopped`.
-- A run that reaches its own conclusion before the cancellation catches it, with no self-review left to run, keeps the outcome it would have had without the ceiling.
-- Otherwise, the cancellation interrupts the turn in progress, keeps a further turn from starting, or cuts self-review short or keeps it from starting; the run is recorded `budget_stopped`, and a stop landing in or around self-review also skips the handoff transition.
+Don't use `tokens.total_tokens` or the `sortie_tokens_total` counter, which include cache reads too.
 
-When the run is recorded `budget_stopped`, the `error` of the run in the dashboard and the JSON API reads like `Sortie stopped the run because the issue used 1.5M tokens, reaching its limit of 1M.`, the claim is released, and no retry is scheduled.
+### What happens at the token ceiling
 
-How far past the ceiling a session gets depends on how often your adapter reports. A kind whose usage arrival is `incremental` reports once per model API request, so the stop lands within one request of the budget.
+**Between sessions**, Sortie holds the issue. It releases the claim, drops the scheduled retry, and leaves the issue in its tracker state. **Needs attention** in the dashboard shows "Token budget reached", and the issue gets a comment, unless a `tracker_comment` entry in `notifications` leaves out `budget.held` or the [handoff is held](#what-you-see-when-the-ceiling-bites).
 
-A kind declaring `turn_end` reports only once a turn is over, so a long turn can carry the issue well past the ceiling before anything can act on it, and `agent.max_turns` with the per-turn caps above are what bound that. Your adapter's reference page names the declaration in its Adapter registration table.
+While `max_tokens`, `max_cost_usd`, or `max_sessions` holds an issue, its pull request gets no fix run for failing checks, review comments, or merge conflicts, and [label commands](/guides/use-label-commands/) wait. Raise the ceiling to release them. Under `max_sessions`, a fix for failing checks needs [a limit at least two above the sessions used](/reference/reactions/#failing-checks-and-agentmax_sessions). An issue whose handoff is held can [go to review without the fix](/guides/wait-for-ci-before-review/).
 
-Some conditions leave a running session unbounded, and Sortie names each at the dispatch that starts it. A kind whose declaration promises no usage figure gets `token ceiling cannot bound this run`, carrying the kind and its `usage_arrival` value; the settings in [bound runs the token and money ceilings do not count](#bound-runs-the-token-and-money-ceilings-do-not-count) are what bound those sessions.
+**During a session**, Sortie cancels the run as soon as a reported figure brings the issue to the ceiling. The run is recorded `budget_stopped`, the claim is released, and no retry is scheduled. The run's `error` in the dashboard and the JSON API reads like `Sortie stopped the run because the issue used 1.5M tokens, reaching its limit of 1M.`
 
-A failed read of the issue's already-completed spend gets `prior token spend unknown, token ceiling bounds this session only`: the new session still stops at the full budget, but what earlier sessions spent is not counted against it.
+Some runs end differently:
 
-A read failure later, at the moment a stop would be decided, logs `in-flight token ceiling check failed, run continues` once per run and lets the session carry on, unless that session has spent the whole budget by itself, which takes no read to establish and stops it regardless.
+- A stall, a terminal tracker state, or a shutdown that cancels the run first leaves it recorded `cancelled`.
+- A run that finishes by itself before the stop reaches it, with no self-review left to do, keeps its own outcome.
+- A stop that cuts self-review short, or keeps it from starting, is recorded `budget_stopped` and skips the handoff transition.
 
-A run whose agent reported no token usage, including one that reported its spend only in a vendor unit, is recorded unmeasured and contributes nothing to the sum. When such a run ends with `agent.max_tokens` set, Sortie logs `run reported no token usage, token ceiling could not bound it`, naming the kind. A measured sum that reaches the ceiling still blocks, unmeasured runs or not.
+### How far a session can pass the ceiling
 
-A run can also be measured throughout and still spend more than its figures show, when a turn reaches the model without a figure that covers it.
+A session stops at the first usage figure that reaches the ceiling, so the overshoot depends on when the agent kind reports:
 
-When the sum is below the ceiling but either gap leaves it short of the issue's real spend, Sortie dispatches and logs `token budget cannot be fully evaluated, allowing dispatch` naming the issue, the sum, the ceiling, and both counts. A failed token-sum query also allows the dispatch, under a warning of its own.
+| Agent kind | Reports tokens | Can pass the ceiling by |
+|---|---|---|
+| `claude-code`, `codex` | After each model request (`incremental`) | About one model request |
+| `agent-client-protocol` | When a turn ends (`turn_end`) | Up to a whole turn |
 
-Grep your logs for `token budget` and `token ceiling` to catch every record the ceiling emits, and check `used_tokens_complete` on the `cost_budget` tool to see whether the current figure is trustworthy.
+On `agent-client-protocol`, the ceiling cannot act inside a turn. Lower `agent.turn_timeout_ms` to shorten the longest one. Other kinds are listed under [usage reporting by agent kind](/reference/workflow-config/#usage-reporting-by-agent-kind).
 
-Agents can read this budget themselves. The `cost_budget` tool returns cumulative spend and remaining budget mid-session, within a couple of seconds of the figure the orchestrator enforces, so a well-prompted agent wraps up on its own terms instead of being stopped in flight. See [how to use agent tools in prompts](/guides/use-agent-tools-in-prompts/) for the prompt pattern and the [agent extensions reference](/reference/agent-extensions/) for the response schema. For field-level details (validation, env override, reload), see the [`agent` section reference](/reference/workflow-config/#agent).
+### When the token count is incomplete
+
+A run without a token figure adds nothing to the sum, so [bound it in another way](#bound-runs-the-token-and-money-ceilings-do-not-count). A measured run can also have spent more than it shows, when a turn reached the model and no figure covered it.
+
+While the known sum is below the ceiling, Sortie keeps dispatching and logs a warning. Once it reaches the ceiling, the hold applies. `used_tokens_complete` in the JSON API and the `cost_budget` tool says whether the sum is complete.
+
+[`sortie validate`](/reference/cli/#validate) warns with `agent.kind.no_usage_reporting` when `max_tokens` is set for a kind that can never report tokens. No built-in kind draws the warning, not even `agent-client-protocol` with Kiro CLI, which reports only credits.
+
+### Find token ceiling events in the log
+
+```sh
+grep -e 'token budget' -e 'token ceiling' -e 'budget ceiling' -e 'token warning' sortie.log
+```
+
+| Message | Meaning |
+|---|---|
+| `candidate held by budget ceiling` | A poll tick holds the issue. `reason=token_budget` marks this ceiling. |
+| `token budget exhausted, blocking re-dispatch` | A retry came due and found the ceiling reached. |
+| `run stopped by token ceiling` | The ceiling ended a running session. Logged when the run exits. |
+| `token budget cannot be fully evaluated, allowing dispatch` | The sum is below the ceiling but incomplete. The record counts the gaps. |
+| `run reported no token usage, token ceiling could not bound it` | A run ended without a token figure. |
+| `token ceiling cannot bound this run` | A custom agent kind that never reports tokens started a session. |
+| `token budget check failed, proceeding with dispatch` | The earlier spend could not be read, so a due retry starts anyway. |
+| `token budget exhaustion query failed, retaining previous set` | A poll tick could not read the earlier spend. Issues already held stay held. |
+| `prior token spend unknown, token ceiling bounds this session only` | The earlier spend could not be read when a session started. The session can spend the whole ceiling by itself. |
+| `in-flight token ceiling check failed, run continues` | The earlier spend could not be read during a session. The session stops once a later check succeeds or its own spend reaches the ceiling. |
+
+The [logging guide](/guides/monitor-with-logs/#token-budget-exhaustion) shows these records in full.
 
 ### Warn before the ceiling stops a run
 
@@ -139,32 +173,60 @@ To pick a value, read the figure the ceiling compares: the **Cost** meter in the
 
 ### What you see when the ceiling bites
 
-The ceiling is enforced at the same points as the token ceiling. Before a dispatch, Sortie holds the issue: it releases the claim, drops the retry, posts one comment on the issue that states the estimated cost against the ceiling, and shows a "Money budget reached" item under **Needs attention** in the dashboard. The hold clears on the next poll tick after you raise `max_cost_usd` above what the issue has used, or remove it.
+The money ceiling acts at the same points as the [token ceiling](#what-happens-at-the-token-ceiling).
 
-During a session, Sortie cancels the run as soon as a usage figure carries the issue's cost to the ceiling. The run is recorded `budget_stopped`, the `error` of the run in the dashboard and the JSON API reads like `Sortie stopped the run because the issue's estimated cost, $12.40, reached its limit of $10.00.`, the claim is released, and no retry is scheduled. The log carries `run stopped by money ceiling`, and `sortie_runs_stopped_by_budget_total` counts it under reason `money_budget`. The same cancellations that can pre-empt a token stop can pre-empt this one; see [Cap tokens per issue](#cap-tokens-per-issue) for which runs end up recorded `budget_stopped`.
+**Between sessions**, Sortie holds the issue, releases the claim, and drops the retry. You see:
 
-A session stops at the first usage figure after the spend, so a run can pass the ceiling by what the agent spends before that report. A kind whose figures arrive during each turn overshoots by about one model request; a kind whose figures arrive when a turn ends can overshoot by a whole turn. Leave headroom below the amount you cannot afford to exceed.
+- A "Money budget reached" item under **Needs attention** in the dashboard.
+- A comment on the issue with a line such as `Estimated cost: $12.40 of $10.00`, posted by default.
+
+No comment appears if `notifications` has a `tracker_comment` entry that does not [list `budget.held`](/guides/route-notifications/#comment-on-the-issue), or while the issue's [handoff waits for checks](/guides/wait-for-ci-before-review/).
+
+To release the issue, raise `max_cost_usd` above what it has used, or remove the setting. The hold clears on the next poll tick without a restart, unless another ceiling also holds the issue. If `SORTIE_AGENT_MAX_COST_USD` is set, it [overrides the file](/reference/environment/#configuration-overrides), so change it there.
+
+**During a session**, Sortie cancels the run at the first usage figure that brings the issue's cost to the ceiling:
+
+- The run is recorded `budget_stopped`, with the [same exceptions as a token stop](#what-happens-at-the-token-ceiling), and is not retried.
+- Its `error` in the dashboard and the JSON API reads like `Sortie stopped the run because the issue's estimated cost, $12.40, reached its limit of $10.00.`
+- The log has `run stopped by money ceiling`, and `sortie_runs_stopped_by_budget_total` counts the run under reason `money_budget`.
+- While the issue is in an active state, the next poll tick holds it as between sessions, comment included.
+
+An issue can cost more than the ceiling, by what a run spends before that figure arrives: [about one model request](#how-far-a-session-can-pass-the-ceiling) on `claude-code` and `codex`, and up to a whole turn on `agent-client-protocol`. Leave headroom below the amount you cannot afford to exceed.
 
 ### When the cost cannot be fully priced
 
-A model that no rate prices at all is priced from the US dollar amount the agent reported for it, when the agent reports one, and that amount counts toward the ceiling like a priced figure. Otherwise a run whose model no rate prices, a token class with no rate, usage that was not fully reported, or a run with no token figure leaves the figure incomplete. A run whose spend is known only in a vendor unit, such as Kiro CLI credits, has no token figure: Sortie keeps the amount in its own unit and never converts it to dollars. The figure is then a lower bound: the ceiling counts only what Sortie could price. While that lower bound is below the ceiling, Sortie logs `money budget cannot be fully evaluated, allowing dispatch` and dispatches anyway. Once the priced part alone reaches the ceiling, the hold applies, and the comment and the dashboard say "at least" before the amount.
+If no rate prices a model, Sortie uses the US dollar amount the agent reported for it, and that amount counts toward the ceiling. The issue's cost becomes a lower bound when:
 
-For a model that lacks a rate, the remedy is to price it, with a [`token_rates`](/reference/workflow-config/#token_rates) entry or a price table that lists it. Runs recorded before you did so stay unpriced. A run with no token figure gains nothing from a rate; [bound runs the token and money ceilings do not count](#bound-runs-the-token-and-money-ceilings-do-not-count) lists the settings that limit it. To find a model that lacks a rate before a run is recorded, look for a row of [Prices](/reference/dashboard/#prices) whose rates read "not set". To find which model and which token class lacked a rate in a finished run, open its session view: its **Cost per model** panel lists each model and, under **No rate for**, the classes without a rate.
+- a model has neither a rate nor a reported dollar amount
+- a token class has no rate
+- a run's usage was not fully reported
+- a run has no token figure
+
+The ceiling counts the known part. While that is below the ceiling, Sortie dispatches and logs `money budget cannot be fully evaluated, allowing dispatch`. Once the known part reaches the ceiling, the hold applies, and the comment and the attention item say "at least" before the amount.
+
+To close a gap in the prices:
+
+1. Find the model without a rate:
+   - **Before a run**, look for "not set" on [Prices](/reference/dashboard/#prices). It lists the models your workflow names and the ones already used.
+   - **After a run**, open its session view. "unpriced" means no price at all. Hovering an underlined cost names one model and its token classes without a rate, or, if turns were also not fully counted, gives that reason. For a run with several models, check each under **Cost per model**.
+2. Add a [`token_rates`](/reference/workflow-config/#token_rates) entry, or a price table that lists the model. The price counts for future runs. Runs already recorded keep the cost they have.
+
+A rate does not help a run without a token figure. [Limit its runs, turns, and time](#bound-runs-the-token-and-money-ceilings-do-not-count) instead.
 
 ### Check the configuration
 
-[`sortie validate`](/reference/cli/#validate) warns about two settings under which the ceiling cannot hold an issue, and the running service logs the same warnings. Neither blocks dispatch, and `validate` still exits `0`:
+[`sortie validate`](/reference/cli/#validate) warns about two cases in which the ceiling cannot work as intended. Neither blocks dispatch, and `validate` still exits `0`. The running service does not log these warnings, so run `validate` after an edit:
 
-- `agent.max_cost_usd.no_usage_reporting`: an agent kind the workflow dispatches reports no token usage, so its sessions never produce a figure to price. The settings in [bound runs the token and money ceilings do not count](#bound-runs-the-token-and-money-ceilings-do-not-count) are what bound them.
-- `agent.max_cost_usd.no_rate_source`: no price source is configured, so no run can be priced.
+- `agent.max_cost_usd.no_usage_reporting`: an agent kind the workflow dispatches can never report token usage, so its sessions never produce a figure to price. No built-in kind draws this warning, not even for a runtime such as Kiro CLI that reports only credits. The settings in [bound runs the token and money ceilings do not count](#bound-runs-the-token-and-money-ceilings-do-not-count) are what bound them.
+- `agent.max_cost_usd.no_rate_source`: no price source is configured, so no rate prices a run. Costs already recorded, and US dollar amounts the agent reports, still count.
 
-A model that the configured rates do not list draws no warning, because Sortie only learns about it when a run of that model is recorded.
+A model that the configured rates do not list draws no warning. [Find it on **Prices**](#when-the-cost-cannot-be-fully-priced) instead.
 
-Agents can read the money figures themselves: while the ceiling is set, the `cost_budget` tool also returns `used_usd`, `budget_usd`, `remaining_usd`, and `used_usd_complete`. `token_warning_percent` does not apply to the money ceiling. Grep your logs for `money budget` and `money ceiling` to find every record it emits. See the [`agent` section reference](/reference/workflow-config/#agent) for validation, the environment override, and reload behavior.
+Agents can read the money figures themselves: while the ceiling is set, the `cost_budget` tool also returns `used_usd`, `budget_usd`, `remaining_usd`, and `used_usd_complete`. `token_warning_percent` does not apply to the money ceiling. Grep your logs for `money budget`, `money ceiling`, and `budget ceiling` to find its records; `candidate held by budget ceiling` belongs to this ceiling when its `reason` is `money_budget`. See the [`agent` section reference](/reference/workflow-config/#agent) for validation, the environment override, and reload behavior.
 
 ## Cap what the whole instance spends
 
-`agent.max_daily_cost_usd`, `agent.max_weekly_cost_usd`, and `agent.max_monthly_cost_usd` are instance-wide ceilings in US dollars on the estimated cost of everything Sortie runs, across all issues. Use them when you budget a day, a week, or a month rather than an issue: per-issue ceilings leave the total open to however many issues arrive. Each defaults to `0`, which means no ceiling, and you can set any one of them or any combination.
+Per-issue ceilings leave the total open to however many issues arrive. To limit the estimated cost of everything one Sortie instance runs, set a ceiling per day, week, or month, in US dollars:
 
 ```yaml
 agent:
@@ -173,9 +235,17 @@ agent:
   max_monthly_cost_usd: 1500
 ```
 
-Pick the weekly ceiling when you budget by the week, or when the daily ceiling is too tight for a quiet day to offset a busy one and the monthly ceiling is too loose to catch a runaway early. `SORTIE_AGENT_MAX_WEEKLY_COST_USD` overrides it.
+Set any one of them or a combination. Each defaults to `0`, which means no ceiling.
 
-Each window is a UTC calendar day, a UTC week, or a UTC calendar month. The day and the month start at 00:00 UTC on their first day. The week starts on Monday at 00:00 UTC and resets at the next Monday 00:00 UTC. Each window resets at 00:00 UTC, whatever your time zone. The dashboard's own "today" figures follow your browser's time zone instead, so they can cover a different stretch of hours than the daily window. A window's spend is the estimated cost of the runs that ended in it plus the live estimate of the sessions running now. A run counts toward the window it ended in, so a run that crosses midnight counts toward the new day, and a run that crosses Monday 00:00 UTC counts toward the new week. Prices come from the same sources as for [`max_cost_usd`](#cap-an-issues-spend-in-dollars), and the figure is an estimate, not your provider's bill.
+| Setting | Window | Use it when |
+|---|---|---|
+| `agent.max_daily_cost_usd` | UTC calendar day | You want to stop a runaway the same day. |
+| `agent.max_weekly_cost_usd` | Monday 00:00 UTC to the next Monday 00:00 UTC | You budget by the week, or quiet days should offset busy ones and a month is too long to catch a runaway. |
+| `agent.max_monthly_cost_usd` | UTC calendar month | You budget by the month. |
+
+Windows reset at 00:00 UTC, whatever your time zone. The dashboard's own "today" figures follow your browser's time zone, so they can cover other hours than the daily window. Each setting has an [environment override](/reference/environment/#configuration-overrides), such as `SORTIE_AGENT_MAX_WEEKLY_COST_USD`.
+
+A window's spend is the estimated cost of the runs that ended in it, plus the live estimate of the sessions running now. A run counts in full in the window it ended in: one that starts on Sunday at 23:00 UTC and ends on Monday at 01:00 UTC belongs to the new week. Prices come from the same sources as for [`max_cost_usd`](#cap-an-issues-spend-in-dollars), and the figure is an estimate too.
 
 ### What you see when a ceiling is reached
 
@@ -185,24 +255,37 @@ Once a window's spend reaches its ceiling, Sortie starts no new agent session fo
 - **Retries.** A retry that comes due is neither dispatched nor dropped. It keeps its attempt number and its error, and Sortie checks it again after one poll interval. The wait costs no backoff step and none of the issue's sessions. Continuations and pull request follow-ups wait the same way.
 - **Running sessions.** They finish. The ceiling does not stop a session in progress, so a window's total can pass its ceiling by what the running sessions spend. Leave headroom below the amount you cannot afford to exceed, and lower `agent.max_concurrent_agents` if too many sessions can be running when the hold begins.
 
-Sortie shows the hold in these places: a critical "Daily spend ceiling reached", "Weekly spend ceiling reached", or "Monthly spend ceiling reached" item under **Needs attention**, the **Budget** card in the **Usage** section of the dashboard's [Overview](/reference/dashboard/#overview), the **Not dispatched** block of Overview, which lists each eligible issue the hold keeps waiting with the time the window resets, the `spend_ceiling` and `held` members of [`GET /api/v1/state`](/reference/http-api/#get-apiv1state-system-state), and the log records under [Instance spend ceiling](/guides/monitor-with-logs/#instance-spend-ceiling).
+Sortie shows the hold in these places:
 
-A window's hold ends on the first poll tick or retry check after the window resets, after you raise its ceiling above its spend, or after you remove it. An edit to WORKFLOW.md applies on the same terms. Dispatch stays held until every reached window has cleared. The held retries then dispatch with the attempt numbers they kept.
+- **Needs attention** in the dashboard has a critical item: "Daily spend ceiling reached", "Weekly spend ceiling reached", or "Monthly spend ceiling reached".
+- [Overview](/reference/dashboard/#overview) shows it on the **Budget** card under **Usage**. **Not dispatched** lists each eligible issue that waits, with the time the window resets.
+- [`GET /api/v1/state`](/reference/http-api/#get-apiv1state-system-state) has it in `spend_ceiling` and `held`.
+- The log has the [instance spend ceiling](/guides/monitor-with-logs/#instance-spend-ceiling) records.
+
+A window's hold ends on the first poll tick or retry check after the window resets, after you raise its ceiling above its spend, or after you remove it. An edit to WORKFLOW.md applies on the same terms, unless an [environment variable](/reference/environment/#configuration-overrides) such as `SORTIE_AGENT_MAX_DAILY_COST_USD` overrides the setting. Dispatch stays held until every reached window has cleared. The held retries then dispatch with the attempt numbers they kept.
 
 With the ceilings above, suppose Tuesday's spend reaches $100. The daily window holds and clears at 00:00 UTC on Wednesday. Suppose instead that the week's spend reaches $400 on Thursday while the day's spend is still $100. Both the daily and the weekly window hold, and the reason is `weekly_spend_ceiling`, because the week resets later. The daily window clears at 00:00 UTC on Friday, but dispatch stays held until the weekly window clears at 00:00 UTC on Monday, unless you raise `agent.max_weekly_cost_usd` above the week's spend first.
 
 ### When the spend cannot be fully priced
 
-A run whose model no rate prices, a token class with no rate, or usage that was not fully reported leaves the window's figure incomplete, as it does for a single issue. A run that reports no token figure, including one whose spend is known only in a vendor unit, adds nothing to it. The figure is then a lower bound: the ceiling counts only what Sortie could price or measure. While the lower bound is below the ceiling, Sortie logs `spend ceiling cannot be fully evaluated, allowing dispatch` once for the window and dispatches anyway. If the lower bound alone reaches the ceiling, the hold applies: the attention item says "at least" before the amount, the API reports `used_usd_complete` as `false`, and the **Budget** card of the dashboard's **Overview** shows the amount cut and underlined (see [lower bounds and hints](/reference/dashboard/#lower-bounds-and-hints)).
+The [gaps that make an issue's cost incomplete](#when-the-cost-cannot-be-fully-priced) make a window's spend a lower bound too, and the ceiling counts the known part.
 
-For a model that lacks a rate, the remedy is to price it, with a [`token_rates`](/reference/workflow-config/#token_rates) entry or a price table that lists it. Runs recorded before you did so stay unpriced. A run with no token figure is bounded by the settings in [bound runs the token and money ceilings do not count](#bound-runs-the-token-and-money-ceilings-do-not-count).
+**Below the ceiling**, Sortie keeps dispatching and logs `spend ceiling cannot be fully evaluated, allowing dispatch`, normally once per window and again after a restart.
+
+**At the ceiling**, the hold applies, and these places mark the amount as a lower bound:
+
+- The item under **Needs attention** says "at least" before the amount.
+- The **Budget** card on **Overview** shows the amount [cut and underlined](/reference/dashboard/#lower-bounds-and-hints).
+- `used_usd_complete` is `false` for the window in the `spend_ceiling` member of `GET /api/v1/state`.
+
+To close the gap, [add the missing rate](#when-the-cost-cannot-be-fully-priced). For runs without a token figure, [limit runs, turns, and time](#bound-runs-the-token-and-money-ceilings-do-not-count).
 
 ### Check the configuration
 
-[`sortie validate`](/reference/cli/#validate) warns when an instance ceiling cannot work, and the running service logs the same warnings. Neither blocks dispatch, and `validate` still exits `0`. Each warning names the ceiling it concerns, so `agent.max_daily_cost_usd`, `agent.max_weekly_cost_usd`, and `agent.max_monthly_cost_usd` warn separately:
+[`sortie validate`](/reference/cli/#validate) warns when an instance ceiling cannot work as intended. Neither warning blocks dispatch, and `validate` still exits `0`. The running service does not log them. Each warning names the ceiling it concerns, so `agent.max_daily_cost_usd`, `agent.max_weekly_cost_usd`, and `agent.max_monthly_cost_usd` warn separately:
 
-- `agent.max_daily_cost_usd.no_usage_reporting`: an agent kind the workflow dispatches reports no token usage, so the ceiling counts none of that kind's spend. The weekly and monthly ceilings have the matching `agent.max_weekly_cost_usd.no_usage_reporting` and `agent.max_monthly_cost_usd.no_usage_reporting`.
-- `agent.max_daily_cost_usd.no_rate_source`: no price source is configured, so no run can be priced. The weekly and monthly ceilings have the matching `agent.max_weekly_cost_usd.no_rate_source` and `agent.max_monthly_cost_usd.no_rate_source`.
+- `agent.max_daily_cost_usd.no_usage_reporting`: an agent kind the workflow dispatches can never report token usage, so the ceiling counts none of that kind's spend. No built-in kind draws this warning. The weekly and monthly ceilings have the matching `agent.max_weekly_cost_usd.no_usage_reporting` and `agent.max_monthly_cost_usd.no_usage_reporting`.
+- `agent.max_daily_cost_usd.no_rate_source`: no price source is configured, so no rate prices a run. Costs already recorded, and US dollar amounts the agent reports, still count. The weekly and monthly ceilings have the matching `agent.max_weekly_cost_usd.no_rate_source` and `agent.max_monthly_cost_usd.no_rate_source`.
 
 See the [`agent` section reference](/reference/workflow-config/#agent) for validation, the environment overrides, and reload behavior.
 
@@ -226,7 +309,7 @@ agent:
 ```
 
 - [`agent.max_sessions`](#cap-sessions-per-issue) caps the runs an issue gets. A run that a [provider usage limit refused](/guides/configure-retry-behavior/#wait-for-a-provider-usage-limit) is left out of that count only when Sortie knows it did no work.
-- [`agent.max_turns`](#limit-turns-per-session) caps the turns of each run, and `agent.turn_timeout_ms` caps the wall-clock time of each turn. Its default is `3600000` (one hour), and it cannot be turned off. With the values above, an issue gets at most 3 runs of 5 turns of 30 minutes each: 7.5 hours of agent time.
+- [`agent.max_turns`](#limit-turns-per-session) caps the coding turns of each run, and `agent.turn_timeout_ms` caps the wall-clock time of each turn. Its default is `3600000` (one hour), and it cannot be turned off. With the values above, an issue gets at most 3 runs of 5 coding turns of 30 minutes each: 7.5 hours of agent time. [Self-review](/guides/configure-self-review/) turns, if you turn it on, come on top.
 - `agent.stall_timeout_ms` stops a session that has gone silent, and `agent.max_consecutive_absences` parks an issue whose runs leave no evidence of work. See [catch stalled sessions](/guides/configure-retry-behavior/#catch-stalled-sessions) and [park issues stuck in a loop of empty runs](/guides/configure-retry-behavior/#park-issues-stuck-in-a-loop-of-empty-runs).
 - [`agent.max_concurrent_agents`](#throttle-concurrency) caps how many such runs spend at the same time.
 
@@ -261,7 +344,7 @@ agent:
   max_turns: 3
 ```
 
-The default is `20`. For cost-conscious setups, `3`–`5` is a good starting point. Most well-scoped issues resolve in one or two turns. Higher values help with complex multi-step work but increase the spending ceiling.
+The default is `20`. For cost-conscious setups, `3`–`5` is a good starting point. Most well-scoped issues resolve in one or two turns. Higher values help with complex multi-step work but increase the spending ceiling. [Self-review](/guides/configure-self-review/) turns run after this loop and do not count toward `agent.max_turns`.
 
 Some adapters expose a second turn control. Claude Code, for example, has `claude-code.max_turns` which caps agentic steps *within* a single turn. When both are set, they multiply:
 
@@ -269,7 +352,7 @@ $$
 \text{agent.max\_turns} \times \text{adapter\_max\_turns} = \text{total agentic step budget}
 $$
 
-With `agent.max_turns: 3` and `claude-code.max_turns: 50`, the agent gets up to 150 agentic steps per session. Setting the adapter's turn limit too low causes the agent to exit mid-task; too high gives it room to explore tangents. The per-turn budget cap acts as the financial backstop regardless of how many steps run.
+With `agent.max_turns: 3` and `claude-code.max_turns: 50`, the agent gets up to 150 agentic steps per session, self-review aside. Setting the adapter's turn limit too low causes the agent to exit mid-task; too high gives it room to explore tangents. The per-turn budget cap acts as the financial backstop regardless of how many steps run.
 
 Codex and the `agent-client-protocol` kind do not expose a second inner-turn cap in Sortie. One turn runs until the agent ends it or `turn_timeout_ms` fires, so orchestrator-level turn, session, and concurrency limits matter more.
 
@@ -362,7 +445,7 @@ workspace:
 
 ## Calculate your worst case
 
-With the config above, the maximum possible spend per issue:
+With the config above, which leaves self-review off, the coding turns of an issue can spend about this much:
 
 | Factor | Value | Source |
 |---|---|---|
@@ -371,7 +454,13 @@ With the config above, the maximum possible spend per issue:
 | Sessions per issue | 3 | `agent.max_sessions` |
 | **Worst case per issue** | **$27.00** | $3 × 3 × 3 |
 
-The most the issues running at the same time can spend, if each reaches its worst case:
+The product leaves out some spend:
+
+- **Self-review**, when enabled, adds up to `2 × self_review.max_iterations - 1` turns to each session. At the default of `3` iterations, that is 5 more turns, each with its own $3 budget: $3 × (3 + 5) × 3 = $72.
+- **The [credential check](#know-what-the-credential-check-adds)** adds one short request to each attempt that runs it.
+- **A turn** can end slightly over its budget.
+
+The issues running at the same time can together spend about this much, if each reaches its worst case:
 
 | Factor | Value | Source |
 |---|---|---|
@@ -385,21 +474,64 @@ The most the issues running at the same time can spend, if each reaches its wors
 
 `max_daily_cost_usd` bounds the whole instance rather than an issue: with `max_daily_cost_usd: 200`, Sortie starts no session once the UTC day's estimated cost reaches $200. At most two sessions run when that happens, because `max_concurrent_agents` is `2`, so the day's total can pass $200 by what those two spend before they finish.
 
-The per-turn dollar cap bounds each session from inside; the token and dollar budgets bound the issue across sessions. The token check runs inside a session as well as between them, so the overshoot is one usage report rather than one whole session; where the adapter reports only at a turn boundary, the per-turn budget and turn limit are what bound it.
+The per-turn dollar cap bounds each turn; the token and dollar budgets bound the issue across sessions. The token check runs inside a session as well as between them, so the overshoot is one usage report rather than one whole session. On `agent-client-protocol`, which reports when a turn ends and has no per-turn budget, that can be a whole turn, and `agent.turn_timeout_ms` limits how long the turn runs.
 
-These are worst cases in the sense that the system stops itself once it reaches them. Treat them as close bounds rather than hard ceilings: Claude Code checks the dollar cap at a turn boundary, not mid-turn, so an individual turn can finish slightly over its own budget. Real costs will be well below the table because most turns don't exhaust the budget, most sessions succeed early, and `max_budget_usd` is a ceiling, not a target.
+Treat these figures as close estimates, not hard ceilings: self-review and credential check spend comes on top, and Claude Code decides where a turn stops, so a turn can end slightly over its budget. Real costs will be well below the table because most turns don't exhaust the budget, most sessions succeed early, and `max_budget_usd` is a ceiling, not a target.
 
 ## Monitor spending
 
-You need no extra infrastructure to see costs. On a new installation, [set up sign-in](/guides/set-up-sign-in/) first. The dashboard and the API show no figures until then, although Sortie records costs and enforces the ceilings either way.
+Start from your question:
 
-**Dashboard.** The session view of a running or finished session carries an **Est. cost** figure under **Usage**, and the issue page adds the cost to each run card and totals it in the **Budget and cost** panel. While an instance spend ceiling is set, **Overview** also shows each window's spend against its ceiling in the **Budget** card of its **Usage** section. A figure appears once a rate prices the session's model. Sortie ships a price table for common models, so most sessions are priced with no configuration. A model the table does not list, and for which the agent reported no US dollar amount, reads "unpriced", and a cost that is only a lower bound, because a token class has no rate or a turn's usage was not fully reported, is cut and underlined, and hovering it says why the real cost is higher; see [lower bounds and hints](/reference/dashboard/#lower-bounds-and-hints). A run with no token figure reads "not measured" while it runs and "N/A" once it has finished, and hovering the finished figure says why, which tells a missing figure apart from a missing rate. Hovering a cost shows its exact amount, and a finished session lists its cost per model in the **Cost per model** panel and any amount the agent reported in a vendor unit under **Agent reported**. On a subscription, the dollar figures and ceilings are an estimate at API prices, not your bill, and what stops an agent is the provider's plan limit. Read that limit per agent in the **Usage** section of [Overview](/reference/dashboard/#overview), beside the budget.
+| Question | Where to look |
+|---|---|
+| What has this session or issue cost so far? | [Session view or issue page](#read-costs-on-the-dashboard) |
+| How close is the instance to its spend ceiling? | **Budget** card on [Overview](/reference/dashboard/#budget-card) |
+| What did each finished run or issue cost? | [History](/reference/dashboard/#history) |
+| What caused a spike? | [Analytics](#find-what-caused-a-spike) |
+| Which rule, model, or agent costs the most? | [Analytics](#find-what-caused-a-spike) or [`sortie stats`](#report-on-finished-runs) |
+| Which prompt template costs the most? | [`sortie stats`](#report-on-finished-runs) |
+| How much of an issue's budget is left, for a script? | [JSON API](#query-the-spend-of-one-issue) |
+| Is token use rising, and can I get an alert? | [Prometheus](#watch-token-use-in-prometheus) |
+| Did a ceiling hold or stop something? | [Logs](#find-ceiling-events-in-the-logs) |
 
-Finished runs keep their figures. [History](/reference/dashboard/#history) lists the cost of each run and each issue, and [Analytics](/reference/dashboard/#analytics) totals it over a range, charts the spend in bars from 5 minutes to a month by when each agent turn ended, and breaks it down by rule, model, and agent. To see what drove a spike, select its bar: the sessions behind it are listed under the chart, the largest share of the spend first. Both screens open on cost, and their [**Tokens** and **Cost** switch](/reference/dashboard/#tokens-and-cost-switch) shows the tokens instead. For spend in a script or a report, reach for [`sortie stats`](/reference/cli/#stats) below. The HTTP server runs by default on `http://localhost:7678`. See [how figures are written](/reference/dashboard/#how-figures-are-written) for the wording.
+Apart from Prometheus, none of this needs extra infrastructure. On a new installation, [set up sign-in](/guides/set-up-sign-in/) first: until then the dashboard and the API show no figures, unless you configured Sortie to trust the network. Sortie records costs and enforces the ceilings either way.
 
-Sortie prices runs from a price table built into the binary and refreshed by a daily download, so cost estimates need no setup, even with no `token_rates` and no network access. The figure is an estimate from four rates per model, not your provider's bill. To price a model the table does not list, or to change a rate, add the rates to WORKFLOW.md. Set them before the runs you want priced: Sortie prices each run once, when it finishes, so a run that finished without a rate stays unpriced, and a later rate change leaves past costs as they were. An edit applies without a restart.
+Costs are estimates at API prices, not your provider's bill. On a subscription, the provider's plan limit can stop an agent before Sortie's ceilings do. **Usage** on [Overview](/reference/dashboard/#usage-on-overview) shows the plan limits that an agent reports.
 
-**Price a model the table does not list.** Key an entry by the model name your agent reports and set all four rates. Rates are in USD per million tokens, yours to supply and illustrative here:
+### Read costs on the dashboard
+
+The dashboard runs by default on `http://localhost:7678`.
+
+- **Session view**: **Est. cost** under **Usage**, while the session runs and after. A finished session adds **Cost per model** if it used more than one, and **Agent reported** for amounts in a vendor's own unit.
+- **Issue page**: the cost on each run card, and the total in the **Budget and cost** panel.
+
+Instead of a plain amount, a cost can read ([all wordings](/reference/dashboard/#how-figures-are-written)):
+
+| Reading | Meaning |
+|---|---|
+| "unpriced" | No rate prices the model, and the agent reported no US dollar amount for it. |
+| A cut, underlined amount | A [lower bound](/reference/dashboard/#lower-bounds-and-hints). The ceilings still count the known part. Hover it for the reason. |
+| "not measured" | The running session has reported no token figure yet. |
+| "N/A" | The finished run has no token figure. Hover it for the reason. |
+| An amount such as "7.08 cr" | In **History** and on run cards, the agent's own unit in place of a missing cost. |
+
+### Find what caused a spike
+
+1. Open [Analytics](/reference/dashboard/#analytics) and choose a range. It totals the cost and charts it by when each agent turn ended, in bars of 5 minutes to a month.
+2. Select the bar of the spike. The sessions behind it are listed under the chart, the largest share first.
+3. Compare the breakdowns by rule, model, and agent.
+
+**History** and **Analytics** open on cost until you choose tokens with the [**Tokens** and **Cost** switch](/reference/dashboard/#tokens-and-cost-switch).
+
+### Set the prices
+
+Common models need no setup. Sortie prices them from a table built into the binary, which works without network access, and refreshes it with a daily download.
+
+Edit WORKFLOW.md before the runs you want priced: Sortie prices a run [once, when it finishes](/reference/workflow-config/#recorded-costs). An edit applies on the next poll tick without a restart, and past costs stay as they are.
+
+#### Price a model the table does not list
+
+Key an entry by the model name your agent reports, and set all four [rates](/reference/workflow-config/#token_rates) in USD per million tokens. The zeros are placeholders; left in, they price the model at $0.00:
 
 ```yaml
 token_rates:
@@ -410,11 +542,13 @@ token_rates:
     cache_write_per_mtok: 0.00
 ```
 
-Leave a rate out and [`sortie validate`](/reference/cli/#validate) warns with `token_rates.model_incomplete`. The runs that spend that token class are then recorded as partial, so their cost is a lower bound.
+If you leave a rate out, [`sortie validate`](/reference/cli/#validate) warns with `token_rates.model_incomplete`, and a run that spends that token class gets a lower bound as its cost.
 
-To check the entry before a run depends on it, open [Prices](/reference/dashboard/#prices) in the dashboard once the edit has loaded and find the model's row. **Priced by** names the entry, and a rate that reads "not set" is a class that no layer prices.
+To check the entry, find the model's row on [Prices](/reference/dashboard/#prices) once the edit has loaded. **Priced by** reads "Model entry", and no rate reads "not set". The row appears once the workflow names the model as a `model` or a run has used it.
 
-**Override one rate of a listed model.** Set only the rate you want to change. Sortie takes the rest from the table:
+#### Override one rate of a listed model
+
+Set the rate you want to change. Sortie takes the others from the table:
 
 ```yaml
 token_rates:
@@ -422,20 +556,36 @@ token_rates:
     input_per_mtok: 0.00
 ```
 
-**Use your own price table.** If you negotiate prices or need figures that do not change with a release, point `price_table.replace_file` at a file in the [LiteLLM price list format](/reference/workflow-config/#price_table). It replaces the built-in and downloaded tables, so a model your file does not list stays unpriced unless a `token_rates` entry prices it. A relative path is read from the directory of WORKFLOW.md. If the file cannot be loaded, Sortie refuses to start, or keeps the previous configuration on a reload; it never falls back to the built-in table. To keep the table on a server instead, set `price_table.replace_url`; use one of the two, not both. A table from `replace_url` replaces the built-in and downloaded tables only once its first download has passed validation, and they price runs until then. **Prices** shows whether your table is in force.
+Don't use an agent kind such as `claude-code` as the key, unless you want every model of that kind priced alike. `sortie validate` warns about such an entry with `token_rates.per_kind`.
+
+#### Use your own price table
+
+If you negotiated prices, or need figures that don't change with a release, name a file in the [LiteLLM price list format](/reference/workflow-config/#price-table-format):
 
 ```yaml
 price_table:
   replace_file: ./prices.json
 ```
 
-**Stop the price download.** Sortie downloads the current price list at startup and once a day. On a network-restricted or audited deployment, set `price_table.fetch: false` or `SORTIE_PRICE_TABLE_FETCH=false`. The built-in table keeps pricing runs. See [the runtime download](/reference/workflow-config/#runtime-download) for the address, the refresh, and the copy kept beside the database.
+Your file replaces the built-in and downloaded tables, so a model it does not list stays unpriced, unless a `token_rates` entry covers it or the agent reports a US dollar amount for it. A relative path starts at the directory of WORKFLOW.md.
 
-**Turn the built-in table off.** Set `price_table.embedded: false` to price only what `token_rates`, the download, or your own table covers. With no `token_rates` entry and no `price_table.replace_file`, and the download off or not yet accepted, the dashboard shows token counts only.
+If the file cannot be loaded, Sortie refuses to start, or keeps the previous configuration on a reload. There is no fallback to the built-in table.
 
-Avoid keying an entry by an agent kind such as `claude-code` unless you want one rate for every model that kind runs. That entry turns off per-model pricing for the kind, and `sortie validate` warns about it with `token_rates.per_kind`. See the [`token_rates`](/reference/workflow-config/#token_rates) and [`price_table`](/reference/workflow-config/#price_table) references for the full schema and the reload rules.
+To keep the table on a server, set `price_table.replace_url` instead. Setting both is an error. Until the first download from that address has passed validation, the built-in and downloaded tables price runs. **In force** on **Prices** shows whether your table is in use.
 
-**JSON API.** To see what one issue has spent and how much of its budget is left while a session runs, read the issue's running entry:
+#### Stop the price download
+
+Sortie downloads the current price list at startup and once a day. On a restricted or audited network, set `price_table.fetch: false` or `SORTIE_PRICE_TABLE_FETCH=false`. The built-in table keeps pricing runs. See [runtime download](/reference/workflow-config/#runtime-download) for details.
+
+#### Turn the built-in table off
+
+Set [`price_table.embedded: false`](/reference/workflow-config/#price_table) to price runs from `token_rates`, the download, or your own table. With none of those available, **History** and **Analytics** show tokens, and the session view shows the US dollar amount the agent reported, or "unpriced".
+
+### Query the spend of one issue
+
+These calls read an [API token](/guides/create-api-tokens/#create-a-token) with the role `viewer` or higher from the file `sortie-token`. A refused call prints its error.
+
+**While a session runs**, read the issue's running entry for its spend and what is left of its budget:
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
@@ -463,13 +613,19 @@ With `max_tokens: 500000` and `max_sessions: 5`, an issue whose third session is
 }
 ```
 
-`used_tokens` counts the running session as it goes and leaves out cache reads, so it matches the figure the ceiling stops on. `sessions_after_this` is how many more sessions the issue can get once the running one ends: the session budget counts finished sessions only, so the running one is subtracted separately, and `0` or less means this is the last session. A limit that is not configured comes back as `null`, which the `if` turns into a `null` headroom instead of an error.
+| Field | How to read it |
+|---|---|
+| `used_tokens` | The count the ceiling compares: finished sessions plus the running one, without cache reads. |
+| `tokens_left` | `null` without `max_tokens`, or while `used_tokens` is `null` because no spend is known yet. An upper bound while `used_tokens_complete` is `false`. |
+| `sessions_after_this` | Sessions the issue can still get after the running one. `0` or less means this is the last. `null` without `max_sessions`. |
+| `used_tokens_complete` | `false` when some spend went unrecorded, and until the running session reports its first figure. |
+| `issue_estimated_cost_usd` | `null` when `issue_cost_status` is `unpriced` or `unmeasured`, and a lower bound when it is `partial`. |
 
-When `used_tokens_complete` is `false`, some of the issue's spend went unrecorded and `tokens_left` is an upper bound. The cost is `null` unless a rate prices the session's model, and `issue_cost_status` says why. An issue the ceiling already holds has no `running` entry; its `budget_exhausted` entry carries `used_tokens`, `budget_tokens`, and `stopped_in_flight`.
+If every value is `null`, the issue has no running session. When a ceiling holds it, `.budget_exhausted` has the `reason`, `used_tokens`, `budget_tokens`, `used_usd`, and `stopped_in_flight`. A figure Sortie did not read is `null`, such as `used_usd` without `max_cost_usd`.
 
-Replace `/api/v1/MT-649` with `/api/v1/state` and `.running` with `.running[]` to list every running issue. The [HTTP API reference](/reference/http-api/#get-apiv1state-system-state) defines each key and every `cost_status` value.
+To list every running issue, replace `/api/v1/MT-649` with `/api/v1/state` and `.running` with `.running[]`. The [HTTP API reference](/reference/http-api/#get-apiv1state-system-state) defines each key.
 
-What the issue spent across its finished runs is under `history.totals` of the same endpoint, whether or not a session is running, and it is the only spend figure for an issue with no `running` entry:
+**For the finished runs**, read `history.totals`, whether or not a session is running:
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
@@ -477,42 +633,52 @@ printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
   jq '.error // .history.totals'
 ```
 
-The answer is `null` until the issue's first run finishes.
+The answer is `null` until the issue's first run finishes. An issue Sortie does not know prints an `issue_not_found` error.
 
-When `tokens_complete` is `false`, some runs reported no usage, reported their spend only in a vendor unit, or ended a turn before reporting its final usage, and the token figures are lower bounds. `unmeasured_runs` counts the runs with no token figure, `unmeasured_cause` says why, and `vendor_amounts` sums what the issue's runs reported in each unit other than US dollars. To see which runs cost the most, list them:
+When `tokens_complete` is `false`, the token figures are lower bounds, because a run has no token figure or a turn's usage was not fully reported. `unmeasured_runs` counts the runs without a token figure, `unmeasured_cause` says why, and `vendor_amounts` sums what the runs reported in units other than US dollars.
+
+**To see which runs cost the most**, list them and sort by cost:
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$(cat sortie-token)" |
-  curl --fail-with-body -sS -H @- 'http://127.0.0.1:7678/api/v1/runs?issue=MT-649' |
-  jq '.error // (.runs[] | {run_id, status, tokens: .tokens.total_tokens, estimated_cost_usd})'
+  curl --fail-with-body -sS -H @- 'http://127.0.0.1:7678/api/v1/runs?issue=MT-649&limit=200' |
+  jq '.error // ([.runs[] | {run_id, status, tokens: .uncached_tokens, estimated_cost_usd}]
+      | sort_by(.estimated_cost_usd) | reverse | .[])'
 ```
 
-The [run history reference](/reference/http-api/#get-apiv1runs-run-history) defines the filters and every field.
+Runs without a cost come last. The call covers the newest 200 runs; the [run history reference](/reference/http-api/#get-apiv1runs-run-history) explains paging and every field.
 
-**Prometheus.** The `sortie_tokens_total` counter tracks cumulative token consumption with a `type` label (`input`, `output`, `cache_read`, `cache_write`). Cache reads and writes are subsets of input, so don't sum every type. The `model` label splits the counter per model, and a run that used several models counts each model's tokens under that model. A PromQL query for hourly input token rate:
+### Report on finished runs
 
-```promql
-sum(rate(sortie_tokens_total{type="input"}[1h])) by (model)
-```
-
-The [metrics reference](/reference/prometheus-metrics/#the-model-label) defines which model a sample counts under. Set up alerting when token burn exceeds your budget threshold. The [Prometheus guide](/guides/monitor-with-prometheus/) walks through scrape config and alert rules.
-
-**Logs.** Sortie's structured logs record what ran, not what it cost. The only records that carry a dollar figure are the ones the per-issue dollar ceiling writes; see [Money budget](/guides/monitor-with-logs/#money-budget).
-
-Several carry a token count, gated on `agent.max_tokens` being set: `token budget exhausted, blocking re-dispatch` when an issue reaches the ceiling between sessions, `run stopped by token ceiling`, logged once at the run's exit when the ceiling's own cancellation is confirmed to be what ended it, and `token budget cannot be fully evaluated, allowing dispatch` when it has not but the sum is known to fall short of what the issue really spent. Each of those three carries `used_tokens`, the issue's measured cumulative tokens, and `budget_tokens`, the ceiling; the stop record adds `session_tokens`, what the session it cancelled had spent on its own.
-
-When `agent.token_warning_percent` is also set, `token warning threshold reached` carries the same `used_tokens` and `budget_tokens` alongside `warning_tokens`, the configured threshold. Grep for `token budget`, `token ceiling`, and `token warning` to find them.
-
-For the spend figures themselves, reach for `sortie stats` or the `sortie_tokens_total` counter above. The [logging guide](/guides/monitor-with-logs/) covers structured log access.
-
-**`sortie stats`.** The `stats` subcommand reports what finished work actually cost, aggregated from the local database over a range you choose and broken down by outcome, coding agent, dispatch rule, and prompt template. The JSON report also gives the spend per time period, from 5 minutes to a month, by when each agent turn ended.
-
-It is the only one of these surfaces that reports historical spend against completed runs rather than live or per-event figures, which makes it the one to reach for when the question is which dispatch rule or prompt template is burning the budget. It reads the cost recorded with each run, so runs that finished without a rate for their models show token counts and no dollars.
+`sortie stats` sums the recorded cost of finished runs from the local database, over a range you choose:
 
 ```sh
 sortie stats --since 24h WORKFLOW.md
 ```
 
-See the [`stats` subcommand reference](/reference/cli/#stats) for the flags, the range grammar, and every field it reports.
+The report breaks the cost down by outcome, coding agent, dispatch rule, prompt template, and model, among others. Runs without a recorded cost show tokens and no dollars. For a script, add `--format json`, which also gives the spend per period, from 5 minutes to a month. The [`stats` reference](/reference/cli/#stats) has the flags, the range forms, and every field.
 
-**The agent itself.** Mid-session, an agent can call the `cost_budget` tool to read cumulative spend and remaining budget for its issue. The reading trails the figure the orchestrator enforces by at most one throttled write of the running session's spend, two seconds, and never leads it, so an agent acting on it acts early rather than late. Prompt patterns live in [how to use agent tools in prompts](/guides/use-agent-tools-in-prompts/); the response schema is in the [agent extensions reference](/reference/agent-extensions/).
+### Watch token use in Prometheus
+
+`sortie_tokens_total` counts tokens, not dollars. Its `type` label is `input`, `output`, `cache_read`, or `cache_write`. Input already includes both cache types, so don't add up all four.
+
+This query gives the average input tokens per second over the last hour, for each model. For tokens per hour, replace `rate` with `increase`:
+
+```promql
+sum(rate(sortie_tokens_total{type="input"}[1h])) by (model)
+```
+
+A run that used several models counts each model's tokens under [that model](/reference/prometheus-metrics/#the-model-label). For the scrape and for alerts on token use, see [monitor with Prometheus](/guides/monitor-with-prometheus/).
+
+### Find ceiling events in the logs
+
+The log records what ran, not what each run cost. The records of a hold, a stop, or an incomplete count also carry the spend and the limit:
+
+- `used_tokens` and `budget_tokens` in the [token ceiling events](#find-token-ceiling-events-in-the-log)
+- `used_usd` and `budget_usd` in the records of the [issue's money budget](/guides/monitor-with-logs/#money-budget) and of the [instance spend ceilings](/guides/monitor-with-logs/#instance-spend-ceiling)
+
+### Let the agent watch its budget
+
+An agent can call the `cost_budget` tool during a session to read its issue's spend and what is left. Tell it in the prompt to wrap up with room to spare, because the reading can lag behind the figure the ceiling compares. Sortie updates it when usage arrives, normally at most once every two seconds, and a figure that comes sooner waits for the next one.
+
+See [how to use agent tools in prompts](/guides/use-agent-tools-in-prompts/#guide-the-agent-to-watch-the-token-budget) for the prompt pattern, and the [`cost_budget` reference](/reference/agent-extensions/#cost_budget) for the response.
